@@ -63,7 +63,7 @@ case "$format" in
         ;;
     rpm)
         output="$output_directory/wireless-stream-deck-${version}-1.${package_arch}.rpm"
-        cargo generate-rpm --package wsd-app --target "$target" --output "$output"
+        cargo generate-rpm --package crates/wsd-app --target "$target" --output "$output"
         ;;
     appimage)
         if [[ "$package_arch" != "x86_64" ]]; then

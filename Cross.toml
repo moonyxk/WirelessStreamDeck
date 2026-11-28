@@ -2,5 +2,5 @@
 pre-build = [
     "dpkg --add-architecture $CROSS_DEB_ARCH",
     "apt-get update",
-    "apt-get install --yes libgtk-3-dev:$CROSS_DEB_ARCH libayatana-appindicator3-dev:$CROSS_DEB_ARCH libudev-dev:$CROSS_DEB_ARCH libhidapi-dev:$CROSS_DEB_ARCH libxkbcommon-dev:$CROSS_DEB_ARCH libwayland-dev:$CROSS_DEB_ARCH",
+    "apt-get install --yes libgtk-3-dev:$CROSS_DEB_ARCH libudev-dev:$CROSS_DEB_ARCH libhidapi-dev:$CROSS_DEB_ARCH libxkbcommon-dev:$CROSS_DEB_ARCH libwayland-dev:$CROSS_DEB_ARCH",
 ]
