@@ -9,4 +9,5 @@ prompt.txt
 /.env.*
 !/.env.example
 /dist/
+/\.flatpak-builder/
 /packaging/linux/flatpak-source/
