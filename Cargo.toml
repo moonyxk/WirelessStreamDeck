@@ -26,6 +26,7 @@ fastframe-dirs = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
 fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
 fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
 fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+gif = "0.14.2"
 hidapi = "2.6.7"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
 resvg = { version = "0.50.0", default-features = false }

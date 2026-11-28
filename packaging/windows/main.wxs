@@ -35,6 +35,18 @@
       <Component Guid="018D8E44-FA1B-4F91-AB04-84D944D3AABF">
         <File Source="$(var.RootPath)\LICENSE-APACHE" />
       </Component>
+      <Component Guid="7DD6B4A3-0186-42A9-940A-B83E46B1F37C">
+        <File Source="$(var.RootPath)\licenses\FASTFRAME-MIT.txt" />
+      </Component>
+      <Component Guid="35EF6DD8-077C-4FD6-A04E-C26AC5709F20">
+        <File Source="$(var.RootPath)\licenses\INTER-OFL-1.1.txt" />
+      </Component>
+      <Component Guid="AF3A6EA0-DA95-4DD7-996C-52D7BEBF3D63">
+        <File Source="$(var.RootPath)\licenses\LUCIDE-ISC.txt" />
+      </Component>
+      <Component Guid="60F33DB2-BB46-45FC-99DA-7B7E4DCD868F">
+        <File Source="$(var.RootPath)\licenses\ELGATO-MPL-2.0.txt" />
+      </Component>
     </ComponentGroup>
   </Fragment>
 </Wix>

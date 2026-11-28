@@ -51,6 +51,8 @@ Ubuntu 22.04 wird wegen der älteren glibc genutzt (bessere Kompatibilität mit 
 
 ## Paket-Details
 - **Linux-Pakete** enthalten: Binary, `.desktop`, Icons, AppStream-Metainfo, udev-Regel. Die **Pi-.debs** enthalten zusätzlich `wireless-stream-deck.service` (deaktiviert installiert; Aktivierung mit `sudo systemctl enable --now wireless-stream-deck`).
+- Alle Pakete enthalten außerdem die benötigten Fastframe-, Inter-,
+  Lucide-/Feather- und elgato-streamdeck-Lizenztexte aus `/licenses`.
 - **AppImage / tar.gz:** Die udev-Regel muss manuell installiert werden: `sudo cp 70-streamdeck.rules /etc/udev/rules.d/ && sudo udevadm control --reload`.
 - **Flatpak:** Manifest `packaging/linux/io.github.moonyxk.WirelessStreamDeck.yml`. Für den HID-Zugriff ist `--device=all` nötig.
 - **macOS/Windows:** unsigniert. Signierung kann später über Secrets ergänzt werden.

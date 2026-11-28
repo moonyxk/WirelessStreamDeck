@@ -41,3 +41,10 @@ Developer-App-IDs (Spotify, Twitch, Discord) kommen aus Build-Variablen bzw. las
 - Titel: Text, Position (oben/mitte/unten), Größe, Farbe, Umriss
 - Zustände: Toggle-Zustand, Fehler/OK-Feedback (kurz ✓/✗), Live-Status-Overlay
 - Bilder werden beim Speichern auf die Zielgröße skaliert und per SHA-256 dedupliziert.
+
+`wsd-deck` rendert dafür statische Bilder und GIF-Frames einheitlich in RGBA.
+Titel und Status-Overlays verwenden die gebündelte Inter-Schrift aus
+`fastframe-fonts`; Lucide-Icons kommen ausschließlich aus dem gemeinsamen,
+lizenzierten Satz von `fastframe-icons` (unbekannte Namen führen explizit zu
+einem Fehler). Die Animation wird mit ihren Frame-Delays und der GIF-Loopzahl
+gecacht und erst beim Tick des Zielgeräts auf das Deck übertragen.

@@ -18,6 +18,10 @@ modules:
       - install -Dm644 wireless-stream-deck.desktop /app/share/applications/wireless-stream-deck.desktop
       - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg
       - install -Dm644 io.github.moonyxk.WirelessStreamDeck.metainfo.xml /app/share/metainfo/io.github.moonyxk.WirelessStreamDeck.metainfo.xml
+      - install -Dm644 FASTFRAME-MIT.txt /app/share/licenses/wireless-stream-deck/FASTFRAME-MIT.txt
+      - install -Dm644 INTER-OFL-1.1.txt /app/share/licenses/wireless-stream-deck/INTER-OFL-1.1.txt
+      - install -Dm644 LUCIDE-ISC.txt /app/share/licenses/wireless-stream-deck/LUCIDE-ISC.txt
+      - install -Dm644 ELGATO-MPL-2.0.txt /app/share/licenses/wireless-stream-deck/ELGATO-MPL-2.0.txt
     sources:
       - type: file
         path: flatpak-source/wireless-stream-deck
@@ -29,3 +33,11 @@ modules:
         dest-filename: icon.svg
       - type: file
         path: io.github.moonyxk.WirelessStreamDeck.metainfo.xml
+      - type: file
+        path: ../../licenses/FASTFRAME-MIT.txt
+      - type: file
+        path: ../../licenses/INTER-OFL-1.1.txt
+      - type: file
+        path: ../../licenses/LUCIDE-ISC.txt
+      - type: file
+        path: ../../licenses/ELGATO-MPL-2.0.txt

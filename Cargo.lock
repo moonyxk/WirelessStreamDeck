@@ -4454,6 +4454,7 @@ dependencies = [
  "elgato-streamdeck",
  "fastframe-fonts",
  "fastframe-icons",
+ "gif",
  "hidapi",
  "image",
  "resvg",

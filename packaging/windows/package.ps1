@@ -47,6 +47,7 @@ switch ($Format) {
         Copy-Item (Join-Path $RepositoryRoot "README.md") $Staging
         Copy-Item (Join-Path $RepositoryRoot "LICENSE-MIT") $Staging
         Copy-Item (Join-Path $RepositoryRoot "LICENSE-APACHE") $Staging
+        Copy-Item (Join-Path $RepositoryRoot "licenses") $Staging -Recurse
 
         $Archive = Join-Path $OutputDirectory "wireless-stream-deck-$Version-windows-$PackageArchitecture-portable.zip"
         if (Test-Path $Archive) {
