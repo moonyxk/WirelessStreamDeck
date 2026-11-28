@@ -7,8 +7,8 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 |---|---|---|
 | M1a | Grundgerüst | ✅ fertig |
 | M1b | CI und Release | ✅ fertig |
-| M2a | Datenmodell | 🚧 in Arbeit |
-| M2b | Deck | ⏳ offen |
+| M2a | Datenmodell | ✅ fertig |
+| M2b | Deck | 🚧 in Arbeit |
 | M2c | Editor (GUI) | ⏳ offen |
 | M3a | Backend (Supabase + Vercel) | ⏳ offen |
 | M3b | Netzwerk | ⏳ offen |
