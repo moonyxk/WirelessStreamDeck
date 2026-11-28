@@ -23,7 +23,7 @@ impl fmt::Display for ConfigFormatError {
             ),
             Self::UnsupportedSchema(version) => write!(
                 formatter,
-                "config schema {version} is newer than supported schema {CURRENT_SCHEMA_VERSION}"
+                "config schema {version} is not the supported schema {CURRENT_SCHEMA_VERSION}"
             ),
             Self::Json(error) => write!(formatter, "invalid config JSON: {error}"),
         }

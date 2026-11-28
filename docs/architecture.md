@@ -74,16 +74,29 @@ struct Key { action: Action, appearance: KeyAppearance, states: Vec<KeyState>, r
 struct Rev { rev: u64, updated_at: OffsetDateTime /* RFC3339 */, updated_by: DeviceId }
 enum Action { None, Hotkey{..}, Launch{..}, Url{..}, TypeText{..}, Media{..}, Multi{..},
               OpenPage{..}, SwitchProfile{..}, Shell{..}, Http{..}, Toggle, System{..},
-              Obs{..}, Spotify{..}, Twitch{..}, Discord{..}, Plugin{..}, Unknown }
+              Obs{..}, Spotify{..}, Twitch{..}, Discord{..}, Plugin{..} }
 ```
 Für jedes Deck-Modell gibt es ein `DeviceLayout` (Zeilen × Spalten, Bildgröße, Drehregler, Touchstrip). Eine Seite kann für mehrere Modelle genutzt werden: Tasten außerhalb des Rasters werden ausgeblendet.
 
 Die aktuelle Config-Schema-Version ist `1`. `wsd-core` verarbeitet vor der
 Deserialisierung Migrationen, weist bei v0 zum Beispiel ein älteres
-Top-Level-`title` der Tasten-Darstellung zu und lehnt neuere unbekannte
-Schema-Versionen ab. Unbekannte Action-Varianten werden typisiert als
-`Unknown` gelesen, statt Daten aus einer neueren App zu verlieren.
+Top-Level-`title` der Tasten-Darstellung zu und lehnt unbekannte
+Schema-Versionen oder Action-Varianten ab, statt sie still zu überschreiben.
+
+Der Merge läuft hierarchisch: Profile, Seiten, Tasten, Drehregler und Touchstrip
+werden anhand ihres eigenen `Rev` getrennt zusammengeführt. Entscheidend ist
+`(updated_at, updated_by, rev)`; ein neuer Kind-Datensatz kann deshalb auch dann
+gewinnen, wenn die übergeordnete Seite einen älteren Zeitpunkt trägt. Fehlende
+Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Schemas.
 
 ## Konfiguration und Dateien
-- Ort: `fastframe-dirs` (Windows `%APPDATA%\WirelessStreamDeck`, Linux `~/.config/wireless-stream-deck`, macOS `~/Library/Application Support/...`)
+- Ort: `fastframe-dirs` mit den Projektangaben `io.github` / `moonyxk` /
+  `WirelessStreamDeck`. Der konkrete Pfad folgt den Plattform-/XDG-Regeln;
+  unter Windows entspricht er etwa
+  `%APPDATA%\moonyxk\WirelessStreamDeck\config`.
+- `ConfigStore` speichert die Host-Konfiguration atomar als
+  `<fastframe-config-dir>\config.json`. `fastframe-file` schreibt ein temporäres
+  Nachbarfile, synchronisiert es und ersetzt erst dann die bestehende Datei.
+  Portable, installierte und zurückgefallene Verzeichnisse bleiben über
+  `ConfigDirectoryMode` sichtbar, statt einen Fallback still zu verbergen.
 - `settings.json` (Rolle, Raum, Sprache), `config.json` (nur Host), `assets/` (Bilder nach SHA-256), `identity.key` (Ed25519, private Dateirechte), `audit.log` (Host)

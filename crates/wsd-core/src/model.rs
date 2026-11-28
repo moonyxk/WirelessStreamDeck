@@ -438,8 +438,6 @@ pub enum Action {
         #[serde(default)]
         settings: serde_json::Value,
     },
-    #[serde(other)]
-    Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,4 +611,27 @@ pub enum AclGrant {
     Once,
     Timed,
     Permanent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layouts_match_supported_stream_deck_models() {
+        assert_eq!(DeviceLayout::for_model(DeckModel::Original).key_count, 15);
+        assert_eq!(DeviceLayout::for_model(DeckModel::Mk2).key_count, 15);
+        assert_eq!(DeviceLayout::for_model(DeckModel::Mini).key_count, 6);
+        assert_eq!(DeviceLayout::for_model(DeckModel::Xl).key_count, 32);
+        assert_eq!(
+            DeviceLayout::for_model(DeckModel::Neo).touch_button_count,
+            2
+        );
+
+        let plus = DeviceLayout::for_model(DeckModel::Plus);
+        assert_eq!(plus.key_count, 8);
+        assert_eq!(plus.dial_count, 4);
+        assert!(plus.has_touchstrip);
+        assert_eq!(plus.image_size, None);
+    }
 }

@@ -47,7 +47,9 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
 
 ## Live-Sync / Last-Write-Wins
 - Jede Taste, jeder Drehregler, jede Seite und jedes Profil trägt `Rev { rev, updated_at, updated_by }`.
-- Beim Merge gewinnt der höhere `(updated_at, updated_by)`-Wert. `rev` dient zur Erkennung.
+- Beim Merge gewinnt der höhere `(updated_at, updated_by)`-Wert. Sind beide
+  Werte exakt gleich, bricht das höhere `rev` den deterministischen Gleichstand;
+  sonst dient es der Wiederholungs-/Änderungserkennung.
 - Der Host wendet Patches an, persistiert sie und leitet sie mit autoritativem `Rev` weiter. Clients und User übernehmen den Host-Stand.
 - Alle 30 s bzw. bei Änderungen (debounced 2 s) speichert der Host den verschlüsselten Snapshot in `room_configs`. So kann ein User auch arbeiten, während der Host offline ist: Er bearbeitet dann eine Kopie, die beim Wiederverbinden per LWW gemergt wird.
 
