@@ -223,7 +223,7 @@ jobs:
         run: cargo xtask package dmg --target ${{ matrix.target }}
 
       - name: Upload package artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wireless-stream-deck-${{ matrix.artifact }}
           path: |
