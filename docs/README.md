@@ -1,0 +1,19 @@
+# Dokumentation – Wireless Stream Deck
+
+Alle Projekt-Dokumente (außer dem Haupt-`README.md`) liegen in diesem Ordner.
+
+| Dokument | Inhalt |
+|---|---|
+| [plan.md](./plan.md) | Gesamtplan: Ziel, Entscheidungen, Überblick |
+| [milestones.md](./milestones.md) | Meilensteine mit Aufgaben, Abhängigkeiten und Abnahmekriterien |
+| [decisions.md](./decisions.md) | Entscheidungslog (alle Antworten aus der Planungsphase) |
+| [architecture.md](./architecture.md) | Komponenten, Crates, Repo-Struktur, Datenfluss |
+| [roles-and-permissions.md](./roles-and-permissions.md) | Host / Client / User / Admin und Rechte-System |
+| [protocol.md](./protocol.md) | Nachrichtenprotokoll über Supabase Realtime |
+| [security.md](./security.md) | Ende-zu-Ende-Verschlüsselung, Pairing, Bedrohungsmodell |
+| [supabase.md](./supabase.md) | Datenbank-Schema, RLS, Einrichtung |
+| [vercel.md](./vercel.md) | Website, Downloads, `/api/pair` |
+| [hardware.md](./hardware.md) | Unterstützte Stream Decks, virtuelles Deck, Headless-Modus |
+| [actions.md](./actions.md) | Aktionen, Integrationen, Tasten-Darstellung, Plugin-System |
+| [build-and-release.md](./build-and-release.md) | `version.txt`, CI-Workflows, Plattformen, Pakete |
+| [ai-workflow.md](./ai-workflow.md) | Regeln für die (KI-)Entwicklung: Commits, Docs, Vorgehen |

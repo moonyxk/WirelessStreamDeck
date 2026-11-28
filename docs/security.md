@@ -1,0 +1,38 @@
+# Sicherheit
+
+## Bedrohungsmodell
+- **Supabase und Vercel** gelten als *ehrlich, aber neugierig*. Sie dürfen keine Inhalte (Layouts, Befehle, Tokens) lesen oder manipulieren können.
+- **Dritte** kennen eventuell eine Raum-ID, aber nicht das Passwort.
+- **Gepairte Geräte** sind teilweise vertrauenswürdig. Gefährliche Aktionen brauchen trotzdem eine Freigabe (siehe [roles-and-permissions.md](./roles-and-permissions.md)).
+- Der **Host-Rechner** ist vertrauenswürdig.
+
+## Raum, Code und Passwort
+- Der Host erzeugt einen Raum: `room_id` (UUID), ein **Raum-Passwort** (zufällig, 128 Bit, als Base32 anzeigbar) und einen 16-Byte-`salt`.
+- **Pairing-Code** (6 Ziffern, gültig 10 min, einmal pro Gerät verwendbar): Er wird über `/api/pair` auf ein *mit dem Code verschlüsseltes* Paket abgebildet (siehe unten).
+- Alternativ ist ein manueller Beitritt mit **Raum-ID + Passwort** möglich.
+
+### Pairing-Ablauf per Code
+1. Der Host erzeugt `code` (6 Ziffern) und `k_code = Argon2id(code, salt_code)` und verschlüsselt `{room_id, room_password, host_pubkey}` mit `k_code`.
+2. Der Host lädt `{code_hash = SHA-256(code), salt_code, payload, expires_at}` über `/api/pair` hoch.
+3. Das neue Gerät gibt den Code ein (GUI oder Ziffernblock auf dem Deck), ruft `/api/pair?code_hash=…` ab und entschlüsselt lokal.
+4. Das neue Gerät tritt dem Kanal bei, sendet `Hello` mit seinem Public Key, und der Host bestätigt in der GUI („Neues Gerät *Pi-Wohnzimmer* als Client zulassen?“). Headless-Hosts können „automatisch zulassen, solange der Code gültig ist“.
+5. Nach Ablauf bzw. Nutzung wird der Code gelöscht.
+
+Schutz vor Brute-Force: 6 Ziffern sind nur durch **Rate-Limit** (`/api/pair`: 5 Versuche/min/IP, 20 pro Code insgesamt, dann Löschung), eine kurze Gültigkeit und die Bestätigung durch den Host abgesichert.
+
+## Schlüssel
+| Schlüssel | Herleitung | Zweck |
+|---|---|---|
+| `room_key` | Argon2id(room_password, salt, m=64 MiB, t=3, p=1) → 32 B | XChaCha20-Poly1305 für Nachrichten und den Config-Blob |
+| Geräteidentität | Ed25519, zufällig pro Installation | Signaturen, Geräte-ID = Public Key |
+| ACL-Signatur | Ed25519 des Hosts | Rechte-Einträge |
+
+Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnung lokal gespeichert (Dateirechte 0600).
+
+## Weitere Maßnahmen
+- TLS (rustls) für alle Verbindungen
+- Replay-Schutz über `seq` pro Absender + Nonces
+- Integrations-Tokens (Spotify, Twitch, Discord, OBS-Passwort) **nur beim Host**, nicht in der synchronisierten Config
+- Die Supabase-**Anon-Key**-Rechte sind über RLS minimal gehalten. Der **Service-Role-Key** existiert nur in Vercel (serverseitig).
+- Plugins laufen als WASM-Sandbox mit expliziten Capabilities.
+- Raum-Passwort wechseln („Raum neu verschlüsseln“) erzwingt ein erneutes Pairing aller Geräte.

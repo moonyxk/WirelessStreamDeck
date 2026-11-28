@@ -1,0 +1,81 @@
+# Architektur
+
+## Überblick
+```
+ ┌──────────────┐        Supabase Realtime (WSS, E2E-verschlüsselt)        ┌──────────────┐
+ │  CLIENT      │◄────────────────────────────────────────────────────────►│  HOST        │
+ │  (Pi + Deck) │       Kanal: room:<room_id>   Broadcast + Presence        │  (PC)        │
+ │  rendert     │                                                           │  führt aus   │
+ └──────────────┘                         ▲                                 └──────┬───────┘
+                                          │                                        │ lokal: config.json
+ ┌──────────────┐                         │                                        ▼
+ │  USER/ADMIN  │◄────────────────────────┘                           Supabase-DB: room_configs
+ │  (Editor)    │                                                    (verschlüsselter Blob)
+ └──────────────┘
+        ▲  HTTPS
+        │
+ ┌──────┴───────────────┐
+ │ Vercel: Website,     │  /api/pair → Supabase (Service-Role, serverseitig)
+ │ Downloads, /api/pair │
+ └──────────────────────┘
+```
+
+- **Host** ist die *Quelle der Wahrheit* für Konfiguration, ACL und Aktionen.
+- **Clients** und **User** bekommen den Konfigurations-Snapshot vom Host und danach Deltas.
+- **Supabase** sieht nur verschlüsselte Nutzdaten (siehe [security.md](./security.md)).
+
+## Repo-Struktur
+```
+version.txt                  # einzige Versionsquelle
+Cargo.toml                   # Workspace; [workspace.package] version wird synchronisiert
+rust-toolchain.toml
+crates/
+  wsd-core/                  # Datenmodell, Protokoll-Typen, Krypto, Rechte/ACL, LWW-Merge
+  wsd-deck/                  # Hardware + virtuelles Deck, Rendering
+  wsd-net/                   # Supabase Realtime/REST, Pairing, Presence, Sync
+  wsd-actions/               # Aktions-Executor, Integrationen, Plugin-Host
+  wsd-app/                   # Binary `wireless-stream-deck`: GUI + --headless
+xtask/                       # cargo xtask sync-version | package <format>
+web/                         # Vercel-Projekt (Landing, Downloads, /api/pair)
+supabase/migrations/         # SQL-Migrationen
+packaging/
+  windows/                   # WiX (.wxs)
+  linux/                     # .desktop, Icons, udev-Regeln, AppImage, Flatpak-Manifest, rpm
+  macos/                     # Info.plist, dmg-Skript
+  systemd/                   # wireless-stream-deck.service (headless)
+assets/                      # App-Icon, Standard-Tastenbilder, Lucide-Subset
+i18n/                        # de.po, en.po
+docs/                        # diese Dokumentation
+.github/workflows/           # build.yml, release.yml
+```
+
+## Crates im Detail
+| Crate | Wichtige Abhängigkeiten | Verantwortung |
+|---|---|---|
+| `wsd-core` | serde, serde_json, uuid, time, chacha20poly1305, argon2, ed25519-dalek | Modell, Protokoll, Krypto, ACL, Merge – **ohne** I/O, voll testbar |
+| `wsd-deck` | elgato-streamdeck, hidapi, image, gif, resvg (Lucide-SVG), ab_glyph | `DeckDevice`-Trait, Hotplug, Rendering |
+| `wsd-net` | tokio, tokio-tungstenite, reqwest (rustls), serde_json | Realtime-Channel, REST, Pairing, Reconnect |
+| `wsd-actions` | enigo (Eingaben), open, fastframe-now-playing, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
+| `wsd-app` | eframe/egui, fastframe-*, clap, tracing | GUI, Headless-Modus, Verknüpfung aller Crates |
+
+## Laufzeitmodell
+- **Tokio-Runtime** im Hintergrund für Netzwerk, Deck-I/O und Aktionen. Die egui-UI läuft im Haupt-Thread.
+- Kommunikation über Kanäle (`tokio::sync::mpsc`/`watch`): `AppCommand` (UI → Backend) und `AppEvent` (Backend → UI)
+- **Headless** (`--headless` oder automatisch ohne Display): kein eframe, nur Backend + Deck-UI (Status/Pairing auf den Tasten).
+
+## Datenmodell (vereinfacht)
+```rust
+struct Config { schema: u32, profiles: Vec<Profile>, active_profile: ProfileId, devices: Vec<DeviceBinding>, acl: Acl }
+struct Profile { id, name, pages: Vec<Page>, home: PageId }
+struct Page { id, name, keys: BTreeMap<KeyIndex, Key>, dials: BTreeMap<DialIndex, Dial>, touchstrip: Option<Touchstrip> }
+struct Key { action: Action, appearance: KeyAppearance, states: Vec<KeyState> /* Toggle */, meta: Rev }
+struct Rev { rev: u64, updated_at: Timestamp, updated_by: DeviceId }  // Last-Write-Wins
+enum Action { Hotkey{..}, Launch{..}, Url{..}, TypeText{..}, Media{..}, Multi{..}, OpenPage{..},
+              SwitchProfile{..}, Shell{..}, Http{..}, Toggle{..}, System{..}, Obs{..},
+              Spotify{..}, Twitch{..}, Discord{..}, Plugin{..} }
+```
+Für jedes Deck-Modell gibt es ein `DeviceLayout` (Zeilen × Spalten, Bildgröße, Drehregler, Touchstrip). Eine Seite kann für mehrere Modelle genutzt werden: Tasten außerhalb des Rasters werden ausgeblendet.
+
+## Konfiguration und Dateien
+- Ort: `fastframe-dirs` (Windows `%APPDATA%\WirelessStreamDeck`, Linux `~/.config/wireless-stream-deck`, macOS `~/Library/Application Support/...`)
+- `settings.json` (Rolle, Raum, Sprache), `config.json` (nur Host), `assets/` (Bilder nach SHA-256), `identity.key` (Ed25519, private Dateirechte), `audit.log` (Host)

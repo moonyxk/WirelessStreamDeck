@@ -1,0 +1,34 @@
+# Hardware
+
+## Unterstützte Geräte
+| Modell | Tasten | Extras |
+|---|---|---|
+| Stream Deck Original / MK.2 | 15 (5×3) | – |
+| Stream Deck Mini | 6 (3×2) | – |
+| Stream Deck XL | 32 (8×4) | – |
+| Stream Deck Neo | 8 (4×2) | 2 Touch-Tasten + Info-Display |
+| Stream Deck + | 8 (4×2) | 4 Drehregler (drehen/drücken) + Touchstrip |
+
+Die Umsetzung erfolgt über die Crate `elgato-streamdeck` (hidapi). Bildgrößen, Formate und Rotation kommen aus der Crate und werden nicht hart kodiert.
+
+## Stream Deck +
+- **Drehregler** (frei belegbar): je eine Aktion für *links drehen*, *rechts drehen*, *drücken*. Vorlagen: Lautstärke (System/App), Scrollen, Hotkey links/rechts, OBS-Quellen-Lautstärke.
+- **Touchstrip**: pro Regler ein Segment mit Icon, Titel und Wert/Balken. Tippen = Aktion, Wischen = Seite wechseln.
+
+## Virtuelles Deck
+- In der GUI als Panel, wählbares Modell-Layout
+- Funktioniert in jeder Rolle: Host (lokal testen), User (Remote-Auslösen), Client (Deck-Ersatz)
+
+## Headless-Client (z. B. Raspberry Pi ohne Bildschirm)
+- Start: `wireless-stream-deck --headless` oder automatisch, wenn kein Display gefunden wird (Linux: weder `DISPLAY` noch `WAYLAND_DISPLAY` gesetzt)
+- systemd-Dienst `wireless-stream-deck.service` (im Pi-.deb enthalten, läuft als eigener Benutzer `wsd`, Gruppe `plugdev`)
+- **Ablauf auf dem Deck:**
+  1. Kein Deck gefunden → wartet (Hotplug).
+  2. Deck gefunden, nicht gepairt → Tasten zeigen **„Pairing“** und einen **Ziffernblock** (0–9, ⌫, ✓). Der 6-stellige Code vom Host wird **direkt auf dem Deck eingegeben**. Bei Decks mit wenig Tasten (Mini/Neo/+) wird der Ziffernblock auf mehrere Seiten verteilt bzw. per Drehregler gewählt.
+  3. Verbindet sich → Animation, dann das Layout vom Host.
+  4. Verbindung verloren → Statustaste „offline“ und Reconnect.
+- **Systemmenü** über langen Druck (3 s) auf die Taste oben links: Status (IP, Raum, Host online?), Helligkeit, Pairing zurücksetzen, Neustart.
+- Konfiguration alternativ über `/etc/wireless-stream-deck/settings.toml` (Raum-ID + Passwort) für vorab eingerichtete Geräte.
+
+## Linux-Zugriffsrechte
+udev-Regel `packaging/linux/70-streamdeck.rules` (Vendor `0fd9`, `MODE="0660", GROUP="plugdev", TAG+="uaccess"`). Sie wird mit allen Linux-Paketen installiert. Für AppImage und tar.gz gibt es eine Anleitung in [build-and-release.md](./build-and-release.md).

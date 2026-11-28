@@ -1,0 +1,50 @@
+# Entscheidungslog
+
+Antworten aus der Planungsphase (Stand: 2026-11-28). Wer eine Entscheidung ändert, ergänzt hier einen neuen Eintrag, statt alte zu löschen.
+
+## Grundlagen
+| Thema | Entscheidung |
+|---|---|
+| Name | Wireless Stream Deck |
+| Sprache | Rust |
+| GUI | egui (eframe) + fastframe-Crates (https://fastframe.dev/) |
+| App-Struktur | Ein Programm, die Rolle wird beim Start bzw. in den Einstellungen gewählt |
+| Rollen | Host (genau 1) führt aus und darf bearbeiten. Client (n) hat das Deck. User (n) bearbeitet remote wie der Host, auf seinem Gerät wird aber nichts ausgeführt. |
+| Admin | Stufe innerhalb der User-Rolle (*User* / *Admin*), wird vom Host vergeben |
+| Mengen | 1 Host : mehrere Clients/Decks : mehrere User |
+| Headless-Client | Ja. Erkennt selbst, ob ein Deck angeschlossen ist, zeigt Verbindungsdetails (Pairing-Code/Status) auf den Tasten und wird über das Deck bedient. |
+| Virtuelles Deck | Ja, in der GUI (zum Testen und als Ersatz-Deck) |
+
+## Verbindung und Daten
+| Thema | Entscheidung |
+|---|---|
+| Transport | Supabase Realtime + Vercel für API und Website |
+| Auth | Kein Account. Pairing per 6-stelligem Code bzw. Raum-ID + Passwort |
+| Konfliktlösung | Live-Sync, letzte Änderung gewinnt |
+| Speicherung | Lokal beim Host (Datei) + verschlüsselter Sync über die Supabase-Tabelle |
+| Sicherheit | E2E-verschlüsselt. Shell und andere sensible Aktionen erfordern eine Anfrage, die nur Host **oder** Admin annehmen dürfen. Freigabe auch befristet (z. B. 30 min), danach erneut anfragen. |
+| Vercel | Landingpage + Downloads + kleine API (Pairing, Rate-Limit) |
+| Supabase-Setup | SQL-Migrationen liegen im Repo, der Projektinhaber führt sie aus und trägt URL/Key als Secret ein |
+
+## Funktionen
+| Thema | Entscheidung |
+|---|---|
+| Hardware | Original/MK.2 (15), Mini (6), XL (32), + (Drehregler + Touchstrip), Neo |
+| Stream Deck + | Drehregler frei belegbar (Lautstärke, Scrollen, Hotkey links/rechts) + Touchstrip-Anzeige |
+| Aktionen | Alle: Hotkey, Programm/Datei/Skript, URL, Text, Medien, Multi-Action, Ordner/Seiten, Shell, HTTP/Webhook, OBS, Toggle, Discord, Spotify, Twitch, Plugins. Ziel ist eine *möglichst große Auswahl*, also auch Systemfunktionen. |
+| Darstellung | Eigene Bilder (PNG/JPG), animierte GIFs, Lucide-Icons, Text/Titel, Live-Status |
+| Profile | Ja, mit Umschalten über eine Taste |
+| App-Sprache | Deutsch + Englisch (fastframe-i18n) |
+
+## Build, Release, Repo
+| Thema | Entscheidung |
+|---|---|
+| Plattformen | Windows x64, Windows ARM64, Linux x64, Linux ARM64, Linux ARMv7, macOS Apple Silicon |
+| Pakete | .msi + portable .zip, .deb, .rpm, AppImage, Flatpak, .tar.gz, .dmg, Pi-.deb (arm64 + armhf) mit systemd-Dienst |
+| Version | `version.txt` ist die einzige Quelle und wird überallhin übernommen |
+| Release | Bei Änderung von `version.txt` auf main: Tag + Release mit allen Paketen |
+| Repo | https://github.com/moonyxk/WirelessStreamDeck, lokal `C:\.vscode\REPOS\WirelessStreamDeck` (einziger Projektordner) |
+| Git | Nur `main`, direkte gezielte Commits, **ohne Co-authored-by**, globale Git-Identität |
+| Docs | Alle Docs in `/docs`, außer README |
+| Lizenz | MIT OR Apache-2.0 |
+| Vorgehen | Meilensteine (siehe [milestones.md](./milestones.md)) |

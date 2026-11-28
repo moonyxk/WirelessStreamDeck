@@ -1,0 +1,131 @@
+# Meilensteine
+
+Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. Innerhalb eines Meilensteins wird in **kleinen, gezielten Commits** gearbeitet (siehe [ai-workflow.md](./ai-workflow.md)).
+
+## Status
+| # | Meilenstein | Status |
+|---|---|---|
+| M1a | Grundgerüst | ⏳ offen |
+| M1b | CI und Release | ⏳ offen |
+| M2a | Datenmodell | ⏳ offen |
+| M2b | Deck | ⏳ offen |
+| M2c | Editor (GUI) | ⏳ offen |
+| M3a | Backend (Supabase + Vercel) | ⏳ offen |
+| M3b | Netzwerk | ⏳ offen |
+| M4 | Rechte-System | ⏳ offen |
+| M5 | Basis-Aktionen | ⏳ offen |
+| M6 | Integrationen | ⏳ offen |
+| M7 | Plugins, Auto-Update, Autostart | ⏳ offen |
+
+## Abhängigkeiten
+```
+M1a Grundgerüst ──► M1b CI
+      │
+      ▼
+M2a Datenmodell ──► M2b Deck ──► M2c Editor
+      │
+      ▼
+M3a Backend ──► M3b Netzwerk ──► M4 Rechte ──► M5 Basis-Aktionen ──┬──► M6 Integrationen
+                                                                   └──► M7 Plugins + Update
+```
+(M3b braucht M2a und M3a.)
+
+---
+
+## M1a – Grundgerüst
+**Aufgaben**
+- Cargo-Workspace mit den Crates `wsd-core`, `wsd-deck`, `wsd-net`, `wsd-actions`, `wsd-app` und `xtask` (siehe [architecture.md](./architecture.md))
+- `version.txt` (Startwert `0.1.0`) und `cargo xtask sync-version` (+ `--check` für die CI)
+- `LICENSE-MIT`, `LICENSE-APACHE`, `README.md` (kurz, verlinkt `/docs`)
+- `.gitignore`, `rustfmt.toml`, `rust-toolchain.toml`
+- `wsd-app` startet ein leeres eframe-Fenster bzw. mit `--headless` eine Log-Ausgabe
+
+**Abnahme:** `cargo build`, `cargo test`, `cargo xtask sync-version --check` laufen lokal durch.
+
+## M1b – CI und Release
+**Aufgaben**
+- `.github/workflows/build.yml`: fmt, clippy (`-D warnings`), Tests, Build-Matrix aller Targets, Pakete als Artefakte
+- `.github/workflows/release.yml`: Trigger bei Änderung von `version.txt` auf `main` → Version prüfen → Pakete bauen → Tag `v<version>` → GitHub-Release mit allen Dateien
+- `packaging/` mit WiX (msi), cargo-deb, cargo-generate-rpm, AppImage, Flatpak-Manifest, dmg-Skript, systemd-Unit und udev-Regeln
+
+**Abnahme:** Ein Push baut alle Targets grün. Ein Test-Bump von `version.txt` (z. B. `0.1.1`) erzeugt ein Release mit allen Anhängen.
+
+## M2a – Datenmodell
+**Aufgaben**
+- `wsd-core`: `Config` → `Profile` → `Page` → `Key`/`Dial`/`Touchstrip`, `Action` (enum, erweiterbar), `KeyAppearance`, `DeviceLayout`
+- Jede Taste bekommt `rev` + `updated_at` + `updated_by` für Last-Write-Wins
+- serde (JSON) mit Schema-Version und Migrationen
+- Lokale Speicherung über `fastframe-dirs` + `fastframe-file` (atomar)
+
+**Abnahme:** Unit-Tests für Serialisierung, Migration und LWW-Merge.
+
+## M2b – Deck
+**Aufgaben**
+- `wsd-deck`: Geräteerkennung + Hotplug (`elgato-streamdeck`, `hidapi`) für Original/MK.2, Mini, XL, Neo und +
+- Trait `DeckDevice` (physisch + virtuell), Events: Taste runter/hoch, Drehregler drehen/drücken, Touch/Swipe
+- Renderer: Bild, GIF-Animation, Lucide-Icon, Text, Hintergrundfarbe, Live-Status-Overlay
+- udev-Regeln für Linux
+
+**Abnahme:** Ein angeschlossenes Deck zeigt eine Testseite an, Eingaben erscheinen im Log. Das virtuelle Deck funktioniert ohne Hardware.
+
+## M2c – Editor (GUI)
+**Aufgaben**
+- Start-Assistent: Rolle wählen (Host/Client/User)
+- Editor: Deck-Raster passend zum Modell, Drag&Drop, Aktionsauswahl, Icon-/Bildauswahl, Profile/Seiten verwalten
+- Virtuelles Deck als Panel
+- i18n DE/EN (`fastframe-i18n`), Theme hell/dunkel (`fastframe-theme`), Tray (`fastframe-tray`), Einzelinstanz (`fastframe-instance`), Logs (`fastframe-log`)
+
+**Abnahme:** Lokal (ohne Netz) lässt sich ein Layout bearbeiten und speichern, und es erscheint auf dem Deck.
+
+## M3a – Backend (Supabase + Vercel)
+**Aufgaben**
+- `supabase/migrations/0001_init.sql`: Tabellen, RLS, Funktionen (siehe [supabase.md](./supabase.md))
+- `web/` (Vercel): Landingpage, Download-Seite (GitHub Releases API), `/api/pair` + `/api/rooms` mit Rate-Limit (siehe [vercel.md](./vercel.md))
+- Anleitung zum Einrichten von Secrets und Umgebungsvariablen
+
+**Abnahme:** Nachdem der Projektinhaber die Migration ausgeführt hat, kann per `curl` ein Raum angelegt und ein Code aufgelöst werden.
+
+## M3b – Netzwerk
+**Aufgaben**
+- `wsd-net`: Supabase-Realtime-Client (Phoenix-Protokoll über `tokio-tungstenite`), Reconnect, Heartbeat
+- E2E-Krypto und Geräteidentität (siehe [security.md](./security.md))
+- Pairing-Ablauf, Presence (wer ist online, welche Rolle)
+- Protokoll-Nachrichten (siehe [protocol.md](./protocol.md)), Live-Sync mit LWW, Asset-Übertragung in Chunks
+- Headless-Client: Deck erkennen → Pairing und Status auf den Tasten, Bedienung über das Deck (siehe [hardware.md](./hardware.md))
+- systemd-Dienst für den Pi
+
+**Abnahme:** Host auf PC A und Client auf PC/Pi B koppeln sich per Code. Ein Tastendruck auf B wird auf A geloggt. Eine Layout-Änderung von User C erscheint sofort bei A und B.
+
+## M4 – Rechte-System
+**Aufgaben**
+- Aktionen nach Risiko einstufen (siehe [roles-and-permissions.md](./roles-and-permissions.md))
+- Anfrage-Dialog bei Host und Admins, Freigabe einmalig, befristet (15/30/60 min, frei wählbar) oder dauerhaft, Ablehnen, Widerrufen
+- Vom Host signierte ACL, Ablauf und erneute Anfrage
+- Admin-Stufe vergeben und entziehen, Geräte kicken bzw. sperren
+- Audit-Log beim Host
+
+**Abnahme:** Eine Shell-Taste eines Users wird erst nach Freigabe ausgeführt und nach Ablauf wieder gesperrt.
+
+## M5 – Basis-Aktionen
+**Aufgaben** (Details in [actions.md](./actions.md))
+- Hotkey, Programm/Datei/Skript, URL, Text tippen, Medien, Multi-Action mit Delays, Ordner/Seiten, Profilwechsel, Shell, HTTP/Webhook, Toggle, System (Sperren, Sleep, Audiogerät, App-Lautstärke, Fenster …), Live-Status (Uhrzeit, Toggle)
+- Stream Deck +: Drehregler-Aktionen + Touchstrip-Anzeige
+
+**Abnahme:** Jede Aktion hat einen Test bzw. eine dokumentierte manuelle Prüfung auf Windows, Linux und macOS.
+
+## M6 – Integrationen
+**Aufgaben**
+- OBS (obs-websocket v5): Szene, Quelle ein/aus, Aufnahme/Stream starten/stoppen, Mute, Status-Feedback auf der Taste
+- Spotify (Web API, OAuth PKCE), Twitch (Helix + EventSub: Marker, Clip, Chat, Werbung …), Discord (RPC: Mute/Deafen, Voice)
+- Speicherung der Tokens nur beim Host (verschlüsselt)
+
+**Abnahme:** Jede Integration lässt sich in der GUI verbinden, und die Aktionen funktionieren mit Status-Feedback.
+
+## M7 – Plugins, Auto-Update, Autostart
+**Aufgaben**
+- Plugin-System auf WASM-Basis (`wasmtime`, sandboxed, Capabilities). Plugin-Aktionen gelten automatisch als „sensibel“.
+- Auto-Update über `fastframe-update` (GitHub Releases)
+- Autostart über `fastframe-autostart`
+- Plugin-API in `docs/plugin-api.md`
+
+**Abnahme:** Ein Beispiel-Plugin funktioniert. Die App aktualisiert sich von Version N auf N+1.
