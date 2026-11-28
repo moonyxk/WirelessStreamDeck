@@ -5,7 +5,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 ## Status
 | # | Meilenstein | Status |
 |---|---|---|
-| M1a | Grundgerüst | ⏳ offen |
+| M1a | Grundgerüst | ✅ fertig |
 | M1b | CI und Release | ⏳ offen |
 | M2a | Datenmodell | ⏳ offen |
 | M2b | Deck | ⏳ offen |

@@ -1,0 +1,12 @@
+[package]
+name = "wsd-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Shared data model, protocol, cryptography, and permissions for Wireless Stream Deck"
+
+[lib]
+path = "src/lib.rs"

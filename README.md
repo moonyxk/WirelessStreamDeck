@@ -6,4 +6,17 @@ Geschrieben in Rust mit [egui](https://www.egui.rs/) und [fastframe](https://fas
 
 📚 Die Dokumentation liegt in [`docs/`](./docs/README.md). Plan: [docs/plan.md](./docs/plan.md), Meilensteine: [docs/milestones.md](./docs/milestones.md).
 
+## Entwicklung
+
+```powershell
+cargo build
+cargo test
+cargo run -p wsd-app
+cargo run -p wsd-app -- --headless
+cargo xtask sync-version --check
+```
+
+Die Version wird ausschließlich in `version.txt` gepflegt und mit `cargo xtask sync-version`
+synchronisiert.
+
 Lizenz: MIT OR Apache-2.0

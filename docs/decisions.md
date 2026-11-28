@@ -48,3 +48,10 @@ Antworten aus der Planungsphase (Stand: 2026-11-28). Wer eine Entscheidung ände
 | Docs | Alle Docs in `/docs`, außer README |
 | Lizenz | MIT OR Apache-2.0 |
 | Vorgehen | Meilensteine (siehe [milestones.md](./milestones.md)) |
+
+## Ergänzungen der Umsetzung
+| Thema | Entscheidung |
+|---|---|
+| egui/eframe | Version 0.37; die native App startet über die dokumentierte `eframe::run_native`-API. |
+| Rust-Anforderung | Der Workspace verlangt Rust 1.98 oder neuer und folgt dem stabilen Toolchain-Kanal. |
+| fastframe-Verteilung | `fastframe` ist noch nicht auf crates.io veröffentlicht. Beim Einsatz werden alle fastframe-Crates über einen gemeinsamen Git-Release-Tag eingebunden. |

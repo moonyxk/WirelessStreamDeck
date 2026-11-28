@@ -1,1 +1,10 @@
 prompt.txt
+
+/target/
+/node_modules/
+/web/node_modules/
+/web/.next/
+/.vercel/
+/.env
+/.env.*
+!/.env.example

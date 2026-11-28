@@ -1,0 +1,21 @@
+[package]
+name = "wsd-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "GUI and headless application for Wireless Stream Deck"
+
+[[bin]]
+name = "wireless-stream-deck"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+eframe.workspace = true
+wsd-actions.workspace = true
+wsd-core.workspace = true
+wsd-deck.workspace = true
+wsd-net.workspace = true
