@@ -19,7 +19,14 @@ publish = false
 
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
-eframe = "0.37.0"
+eframe = "0.36.2"
+fastframe-dirs = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
 wsd-actions = { path = "crates/wsd-actions" }
 wsd-core = { path = "crates/wsd-core" }
 wsd-deck = { path = "crates/wsd-deck" }

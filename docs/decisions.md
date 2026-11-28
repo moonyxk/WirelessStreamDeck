@@ -55,6 +55,7 @@ Antworten aus der Planungsphase (Stand: 2026-11-28). Wer eine Entscheidung ände
 | egui/eframe | Version 0.37; die native App startet über die dokumentierte `eframe::run_native`-API. |
 | Rust-Anforderung | Der Workspace verlangt Rust 1.98 oder neuer und folgt dem stabilen Toolchain-Kanal. |
 | fastframe-Verteilung | `fastframe` ist noch nicht auf crates.io veröffentlicht. Beim Einsatz werden alle fastframe-Crates über einen gemeinsamen Git-Release-Tag eingebunden. |
+| fastframe/egui-Ausrichtung | Der gemeinsame fastframe-Tag ist `v0.17.1`; dieser baut auf egui/eframe 0.36.2. Der Workspace bleibt deshalb auf 0.36.2, statt 0.37 parallel einzusetzen und ab M2c inkompatible egui-Typen zu erzeugen. |
 | macOS-Runner | `macOS-14` ist im aktuellen Runner-Katalog nicht mehr als nativer Apple-Silicon-Runner geführt. Der Release-Build verwendet deshalb `macos-latest` mit dem ARM64-Target. |
 | WiX-Version | MSI-Pakete werden mit WiX 6.0.2 gebaut. WiX 7 erzwingt zusätzlich eine explizite OSMF-EULA-Bestätigung; das Projekt akzeptiert für CI keine neue Lizenzbedingung im Namen des Projektinhabers. |
 | ARMv7-Sysroot | Das offizielle Cross-ARMv7-Image basiert noch auf Ubuntu Xenial und bietet `libayatana-appindicator3-dev` nicht als ARMHF-Paket. Dieses nur für den späteren Tray benötigte Paket wird dort nicht vorinstalliert; bei M2c wird vor dem ARMv7-Bau ein getesteter Fallback gewählt, falls fastframe-tray es verlangt. |
