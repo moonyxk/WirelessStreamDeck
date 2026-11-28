@@ -1,0 +1,30 @@
+app-id: io.github.moonyxk.WirelessStreamDeck
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+command: wireless-stream-deck
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=all
+modules:
+  - name: wireless-stream-deck
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 wireless-stream-deck /app/bin/wireless-stream-deck
+      - install -Dm644 wireless-stream-deck.desktop /app/share/applications/wireless-stream-deck.desktop
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg
+      - install -Dm644 io.github.moonyxk.WirelessStreamDeck.metainfo.xml /app/share/metainfo/io.github.moonyxk.WirelessStreamDeck.metainfo.xml
+    sources:
+      - type: file
+        path: flatpak-source/wireless-stream-deck
+        dest-filename: wireless-stream-deck
+      - type: file
+        path: wireless-stream-deck.desktop
+      - type: file
+        path: ../../assets/icon.svg
+        dest-filename: icon.svg
+      - type: file
+        path: io.github.moonyxk.WirelessStreamDeck.metainfo.xml

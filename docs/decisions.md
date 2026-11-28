@@ -55,3 +55,5 @@ Antworten aus der Planungsphase (Stand: 2026-11-28). Wer eine Entscheidung ände
 | egui/eframe | Version 0.37; die native App startet über die dokumentierte `eframe::run_native`-API. |
 | Rust-Anforderung | Der Workspace verlangt Rust 1.98 oder neuer und folgt dem stabilen Toolchain-Kanal. |
 | fastframe-Verteilung | `fastframe` ist noch nicht auf crates.io veröffentlicht. Beim Einsatz werden alle fastframe-Crates über einen gemeinsamen Git-Release-Tag eingebunden. |
+| macOS-Runner | `macOS-14` ist im aktuellen Runner-Katalog nicht mehr als nativer Apple-Silicon-Runner geführt. Der Release-Build verwendet deshalb `macos-latest` mit dem ARM64-Target. |
+| WiX-Version | MSI-Pakete werden mit WiX 6.0.2 gebaut. WiX 7 erzwingt zusätzlich eine explizite OSMF-EULA-Bestätigung; das Projekt akzeptiert für CI keine neue Lizenzbedingung im Namen des Projektinhabers. |

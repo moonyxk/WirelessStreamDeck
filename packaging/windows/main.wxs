@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?define ProductVersion = "0.1.0" ?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Id="WirelessStreamDeck"
+      Name="Wireless Stream Deck"
+      Manufacturer="Wireless Stream Deck contributors"
+      Version="$(var.ProductVersion)"
+      Language="1031"
+      Scope="perMachine"
+      UpgradeCode="B0B4F8CE-879A-4F63-8F8F-BB9DAFF9AF7A">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Wireless Stream Deck is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Wireless Stream Deck" />
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Wireless Stream Deck" Level="1">
+      <ComponentGroupRef Id="ApplicationFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
+      <Component Guid="D7E0A3DF-D9F1-4E30-8F58-D23D8E721826">
+        <File Id="ApplicationExecutable" Source="$(var.BinaryPath)" KeyPath="yes" />
+      </Component>
+      <Component Guid="53D65C82-7B9A-4BC4-ACB2-C9B7EF78B5C0">
+        <File Source="$(var.RootPath)\README.md" />
+      </Component>
+      <Component Guid="A12CB95E-0C06-4A38-9A17-F4B0CF3F08A4">
+        <File Source="$(var.RootPath)\LICENSE-MIT" />
+      </Component>
+      <Component Guid="018D8E44-FA1B-4F91-AB04-84D944D3AABF">
+        <File Source="$(var.RootPath)\LICENSE-APACHE" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

@@ -12,22 +12,23 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let mut args = env::args().skip(1);
-    if args.next().as_deref() != Some("sync-version") {
-        return Err("usage: cargo xtask sync-version [--check]".into());
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    match args.first().map(String::as_str) {
+        Some("sync-version") => sync_version(&args[1..]),
+        Some("package") => package(&args[1..]),
+        _ => Err("usage: cargo xtask sync-version [--check] | cargo xtask package <format> [--target <triple>]".into()),
     }
+}
 
-    let check = match args.next().as_deref() {
-        Some("--check") if args.next().is_none() => true,
-        None => false,
+fn sync_version(args: &[String]) -> Result<(), String> {
+    let check = match args {
+        [] => false,
+        [flag] if flag == "--check" => true,
         _ => return Err("usage: cargo xtask sync-version [--check]".into()),
     };
 
     let root = repository_root()?;
-    let version = fs::read_to_string(root.join("version.txt"))
-        .map_err(|error| format!("failed to read version.txt: {error}"))?
-        .trim()
-        .to_owned();
+    let version = read_version(&root)?;
 
     if !is_valid_semver(&version) {
         return Err(format!("version.txt contains invalid SemVer: {version:?}"));
@@ -68,6 +69,94 @@ fn run() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn package(args: &[String]) -> Result<(), String> {
+    let format = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| "usage: cargo xtask package <format> [--target <triple>]".to_owned())?;
+    let target = match &args[1..] {
+        [] => host_target()?,
+        [flag, target] if flag == "--target" => target.clone(),
+        _ => return Err("usage: cargo xtask package <format> [--target <triple>]".into()),
+    };
+
+    let root = repository_root()?;
+    fs::create_dir_all(root.join("dist"))
+        .map_err(|error| format!("failed to create dist directory: {error}"))?;
+
+    let mut command = if cfg!(windows) {
+        if !matches!(format, "msi" | "portable-zip") {
+            return Err(format!("format {format:?} is not supported on Windows"));
+        }
+        let mut command = Command::new("powershell.exe");
+        command
+            .arg("-NoProfile")
+            .arg("-File")
+            .arg(root.join("packaging/windows/package.ps1"))
+            .arg("-Format")
+            .arg(format)
+            .arg("-Target")
+            .arg(target)
+            .arg("-OutputDirectory")
+            .arg("dist");
+        command
+    } else if cfg!(target_os = "macos") {
+        if format != "dmg" {
+            return Err(format!("format {format:?} is not supported on macOS"));
+        }
+        let mut command = Command::new("bash");
+        command
+            .arg(root.join("packaging/macos/create-dmg.sh"))
+            .arg(target)
+            .arg("dist");
+        command
+    } else {
+        if !matches!(format, "deb" | "rpm" | "appimage" | "flatpak" | "tar-gz") {
+            return Err(format!("format {format:?} is not supported on Linux"));
+        }
+        let mut command = Command::new("bash");
+        command
+            .arg(root.join("packaging/linux/package.sh"))
+            .arg(format)
+            .arg(target)
+            .arg("dist");
+        command
+    };
+
+    command.current_dir(&root);
+    let status = command
+        .status()
+        .map_err(|error| format!("failed to start package command: {error}"))?;
+    if !status.success() {
+        return Err(format!("package command failed with status {status}"));
+    }
+
+    Ok(())
+}
+
+fn host_target() -> Result<String, String> {
+    let output = Command::new("rustc")
+        .args(["-vV"])
+        .output()
+        .map_err(|error| format!("failed to query the Rust host target: {error}"))?;
+    if !output.status.success() {
+        return Err("rustc failed while querying the host target".into());
+    }
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|error| format!("rustc host metadata is not UTF-8: {error}"))?;
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::to_owned)
+        .ok_or_else(|| "rustc host metadata has no host target".into())
+}
+
+fn read_version(root: &Path) -> Result<String, String> {
+    fs::read_to_string(root.join("version.txt"))
+        .map(|contents| contents.trim().to_owned())
+        .map_err(|error| format!("failed to read version.txt: {error}"))
 }
 
 fn repository_root() -> Result<PathBuf, String> {

@@ -1,0 +1,16 @@
+[Unit]
+Description=Wireless Stream Deck headless client
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=wsd
+Group=plugdev
+ExecStart=/usr/bin/wireless-stream-deck --headless
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+if ! getent group plugdev >/dev/null 2>&1; then
+    groupadd --system plugdev
+fi
+
+if ! getent passwd wsd >/dev/null 2>&1; then
+    useradd --system \
+        --home-dir /var/lib/wireless-stream-deck \
+        --create-home \
+        --shell /usr/sbin/nologin \
+        --gid plugdev \
+        wsd
+elif ! id -nG wsd | tr ' ' '\n' | grep -qx plugdev; then
+    usermod --append --groups plugdev wsd
+fi
+
+udevadm control --reload-rules 2>/dev/null || true
+udevadm trigger 2>/dev/null || true
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+
+exit 0

@@ -37,7 +37,7 @@
 | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `.deb` (cargo-deb), `.rpm` (cargo-generate-rpm), AppImage, Flatpak (`.flatpak`-Bundle), `.tar.gz` |
 | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `.deb` (Pi, arm64, inkl. systemd-Dienst), `.tar.gz` |
 | `armv7-unknown-linux-gnueabihf` | `ubuntu-22.04` + `cross` | `.deb` (Pi, armhf, inkl. systemd-Dienst), `.tar.gz` |
-| `aarch64-apple-darwin` | `macos-14` | `.dmg` (create-dmg) |
+| `aarch64-apple-darwin` | `macos-latest` | `.dmg` |
 
 Ubuntu 22.04 wird wegen der älteren glibc genutzt (bessere Kompatibilität mit Raspberry Pi OS / Debian 12).
 
@@ -62,4 +62,15 @@ cargo run -p wsd-app                 # GUI
 cargo run -p wsd-app -- --headless   # headless
 cargo xtask package deb              # einzelnes Paket lokal
 ```
+
+`cargo xtask package` erkennt das Host-Target automatisch und akzeptiert für
+Cross-Builds `--target <rust-triple>`. Unterstützt werden `portable-zip`, `msi`,
+`deb`, `rpm`, `appimage`, `flatpak`, `tar-gz` und `dmg` auf dem jeweils passenden
+Betriebssystem.
+
+Das manuelle Auslösen von `release.yml` bietet **Build and verify only / `dry_run`**.
+So kann die vollständige Artefaktmenge geprüft werden, ohne `version.txt` zu ändern
+oder einen Release-Tag anzulegen. Der reguläre Release bleibt an die Änderung von
+`version.txt` auf `main` gebunden.
+
 Linux-Build-Abhängigkeiten (endgültige Liste in M1): `libudev-dev libhidapi-dev libxkbcommon-dev libgtk-3-dev libayatana-appindicator3-dev pkg-config`

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wireless Stream Deck
+Comment=Control an Elgato Stream Deck over the internet
+Exec=wireless-stream-deck
+Icon=io.github.moonyxk.WirelessStreamDeck
+Terminal=false
+Categories=Utility;AudioVideo;
+StartupNotify=true

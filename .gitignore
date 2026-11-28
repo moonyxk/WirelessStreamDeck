@@ -8,3 +8,5 @@ prompt.txt
 /.env
 /.env.*
 !/.env.example
+/dist/
+/packaging/linux/flatpak-source/

@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 description = "GUI and headless application for Wireless Stream Deck"
+readme = "../../README.md"
 
 [[bin]]
 name = "wireless-stream-deck"
@@ -19,3 +20,43 @@ wsd-actions.workspace = true
 wsd-core.workspace = true
 wsd-deck.workspace = true
 wsd-net.workspace = true
+
+[package.metadata.deb]
+name = "wireless-stream-deck"
+maintainer = "Wireless Stream Deck contributors <noreply@github.com>"
+copyright = "2026, Wireless Stream Deck contributors"
+license-file = ["../../LICENSE-MIT", "0"]
+depends = "$auto"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/wireless-stream-deck", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/wireless-stream-deck/README.md", "644"],
+    ["../../LICENSE-MIT", "usr/share/doc/wireless-stream-deck/LICENSE-MIT", "644"],
+    ["../../LICENSE-APACHE", "usr/share/doc/wireless-stream-deck/LICENSE-APACHE", "644"],
+    ["../../packaging/linux/wireless-stream-deck.desktop", "usr/share/applications/wireless-stream-deck.desktop", "644"],
+    ["../../packaging/linux/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", "usr/share/metainfo/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", "644"],
+    ["../../assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg", "644"],
+    ["../../packaging/linux/70-streamdeck.rules", "lib/udev/rules.d/70-streamdeck.rules", "644"],
+]
+
+[package.metadata.deb.variants.pi]
+name = "wireless-stream-deck"
+maintainer-scripts = "../../packaging/linux/debian"
+merge-assets.append = [
+    ["../../packaging/systemd/wireless-stream-deck.service", "lib/systemd/system/wireless-stream-deck.service", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "wireless-stream-deck"
+release = "1"
+assets = [
+    { source = "target/release/wireless-stream-deck", dest = "/usr/bin/wireless-stream-deck", mode = "755" },
+    { source = "../../README.md", dest = "/usr/share/doc/wireless-stream-deck/README.md", mode = "644", doc = true },
+    { source = "../../LICENSE-MIT", dest = "/usr/share/doc/wireless-stream-deck/LICENSE-MIT", mode = "644", doc = true },
+    { source = "../../LICENSE-APACHE", dest = "/usr/share/doc/wireless-stream-deck/LICENSE-APACHE", mode = "644", doc = true },
+    { source = "../../packaging/linux/wireless-stream-deck.desktop", dest = "/usr/share/applications/wireless-stream-deck.desktop", mode = "644" },
+    { source = "../../packaging/linux/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", dest = "/usr/share/metainfo/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", mode = "644" },
+    { source = "../../assets/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg", mode = "644" },
+    { source = "../../packaging/linux/70-streamdeck.rules", dest = "/usr/lib/udev/rules.d/70-streamdeck.rules", mode = "644" },
+]
