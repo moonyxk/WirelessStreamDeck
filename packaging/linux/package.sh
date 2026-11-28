@@ -56,10 +56,20 @@ case "$format" in
     deb)
         output="$output_directory/wireless-stream-deck_${version}_${deb_arch}.deb"
         variant=()
-        if [[ "$target" != "x86_64-unknown-linux-gnu" ]]; then
+        strip=()
+        if [[ "$target" == "armv7-unknown-linux-gnueabihf" ]]; then
+            variant=(--variant pi-armv7)
+            strip=(--no-strip)
+        elif [[ "$target" == "aarch64-unknown-linux-gnu" ]]; then
             variant=(--variant pi)
         fi
-        cargo deb --package wsd-app --target "$target" --no-build --output "$output" "${variant[@]}"
+        cargo deb \
+            --package wsd-app \
+            --target "$target" \
+            --no-build \
+            --output "$output" \
+            "${variant[@]}" \
+            "${strip[@]}"
         ;;
     rpm)
         output="$output_directory/wireless-stream-deck-${version}-1.${package_arch}.rpm"
@@ -75,6 +85,7 @@ case "$format" in
         cp "$binary" "$app_dir/usr/bin/wireless-stream-deck"
         cp "$repository_root/packaging/linux/wireless-stream-deck.desktop" "$app_dir/usr/share/applications/"
         cp "$repository_root/assets/icon.svg" "$app_dir/usr/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg"
+        cp "$repository_root/assets/icon.svg" "$app_dir/io.github.moonyxk.WirelessStreamDeck.svg"
         cp "$app_dir/usr/share/applications/wireless-stream-deck.desktop" "$app_dir/"
         ln -s usr/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg "$app_dir/.DirIcon"
         cat > "$app_dir/AppRun" <<'APP_RUN'

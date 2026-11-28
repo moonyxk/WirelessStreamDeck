@@ -47,6 +47,14 @@ merge-assets.append = [
     ["../../packaging/systemd/wireless-stream-deck.service", "lib/systemd/system/wireless-stream-deck.service", "644"],
 ]
 
+[package.metadata.deb.variants.pi-armv7]
+name = "wireless-stream-deck"
+depends = "libc6 (>= 2.17), libgcc-s1"
+maintainer-scripts = "../../packaging/linux/debian"
+merge-assets.append = [
+    ["../../packaging/systemd/wireless-stream-deck.service", "lib/systemd/system/wireless-stream-deck.service", "644"],
+]
+
 [package.metadata.generate-rpm]
 name = "wireless-stream-deck"
 release = "1"

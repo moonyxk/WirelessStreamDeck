@@ -5,5 +5,5 @@ Comment=Control an Elgato Stream Deck over the internet
 Exec=wireless-stream-deck
 Icon=io.github.moonyxk.WirelessStreamDeck
 Terminal=false
-Categories=Utility;AudioVideo;
+Categories=Utility;
 StartupNotify=true
