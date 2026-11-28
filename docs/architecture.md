@@ -65,16 +65,24 @@ docs/                        # diese Dokumentation
 
 ## Datenmodell (vereinfacht)
 ```rust
-struct Config { schema: u32, profiles: Vec<Profile>, active_profile: ProfileId, devices: Vec<DeviceBinding>, acl: Acl }
-struct Profile { id, name, pages: Vec<Page>, home: PageId }
-struct Page { id, name, keys: BTreeMap<KeyIndex, Key>, dials: BTreeMap<DialIndex, Dial>, touchstrip: Option<Touchstrip> }
-struct Key { action: Action, appearance: KeyAppearance, states: Vec<KeyState> /* Toggle */, meta: Rev }
-struct Rev { rev: u64, updated_at: Timestamp, updated_by: DeviceId }  // Last-Write-Wins
-enum Action { Hotkey{..}, Launch{..}, Url{..}, TypeText{..}, Media{..}, Multi{..}, OpenPage{..},
-              SwitchProfile{..}, Shell{..}, Http{..}, Toggle{..}, System{..}, Obs{..},
-              Spotify{..}, Twitch{..}, Discord{..}, Plugin{..} }
+struct Config { schema: u32, profiles: Vec<Profile>, active_profile: ProfileId,
+                devices: Vec<DeviceBinding>, acl: Acl }
+struct Profile { id, name, pages: Vec<Page>, home: PageId, rev: Rev }
+struct Page { id, name, keys: BTreeMap<KeyIndex, Key>, dials: BTreeMap<DialIndex, Dial>,
+              touchstrip: Option<Touchstrip>, rev: Rev }
+struct Key { action: Action, appearance: KeyAppearance, states: Vec<KeyState>, rev: Rev }
+struct Rev { rev: u64, updated_at: OffsetDateTime /* RFC3339 */, updated_by: DeviceId }
+enum Action { None, Hotkey{..}, Launch{..}, Url{..}, TypeText{..}, Media{..}, Multi{..},
+              OpenPage{..}, SwitchProfile{..}, Shell{..}, Http{..}, Toggle, System{..},
+              Obs{..}, Spotify{..}, Twitch{..}, Discord{..}, Plugin{..}, Unknown }
 ```
 Für jedes Deck-Modell gibt es ein `DeviceLayout` (Zeilen × Spalten, Bildgröße, Drehregler, Touchstrip). Eine Seite kann für mehrere Modelle genutzt werden: Tasten außerhalb des Rasters werden ausgeblendet.
+
+Die aktuelle Config-Schema-Version ist `1`. `wsd-core` verarbeitet vor der
+Deserialisierung Migrationen, weist bei v0 zum Beispiel ein älteres
+Top-Level-`title` der Tasten-Darstellung zu und lehnt neuere unbekannte
+Schema-Versionen ab. Unbekannte Action-Varianten werden typisiert als
+`Unknown` gelesen, statt Daten aus einer neueren App zu verlieren.
 
 ## Konfiguration und Dateien
 - Ort: `fastframe-dirs` (Windows `%APPDATA%\WirelessStreamDeck`, Linux `~/.config/wireless-stream-deck`, macOS `~/Library/Application Support/...`)

@@ -1,11 +1,12 @@
+pub mod migration;
+pub mod model;
+
+pub use migration::{CURRENT_SCHEMA_VERSION, ConfigFormatError};
+pub use model::{
+    Acl, AclEntry, AclGrant, Action, ActionStep, AssetReference, Color, Config, DeckModel,
+    DeviceBinding, DeviceId, DeviceLayout, Dial, HttpMethod, IntegrationOperation, Key,
+    KeyAppearance, KeyState, MediaCommand, Page, PageId, Profile, ProfileId, Rev, Shell,
+    SystemCommand, TextPosition, Touchstrip, TouchstripSegment,
+};
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[cfg(test)]
-mod tests {
-    use super::VERSION;
-
-    #[test]
-    fn reports_the_workspace_version() {
-        assert_eq!(VERSION, "0.1.0");
-    }
-}
