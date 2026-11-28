@@ -9,7 +9,15 @@
 | Stream Deck Neo | 8 (4×2) | 2 Touch-Tasten + Info-Display |
 | Stream Deck + | 8 (4×2) | 4 Drehregler (drehen/drücken) + Touchstrip |
 
-Die Umsetzung erfolgt über die Crate `elgato-streamdeck` (hidapi). Bildgrößen, Formate und Rotation kommen aus der Crate und werden nicht hart kodiert.
+Die Umsetzung erfolgt über die Crate `elgato-streamdeck` 0.14.0 und
+`hidapi` 2.6.7. Bildgrößen, Formate und Rotation kommen aus dem Treiber und
+werden nicht hart kodiert. Die Linux-Regel enthält die vom Treiber
+unterstützten Elgato-Produkt-IDs und gilt für USB- sowie hidraw-Knoten.
+
+`wsd-deck` liest Eingaben über `DeviceStateReader` in einem eigenen
+I/O-Pfad und übersetzt die Rohzustände in langlebige Tasten-, Drehregler- und
+Touch-Ereignisse. Der gleiche `DeckDevice`-Vertrag wird vom virtuellen Deck
+implementiert, sodass Editor und Tests ohne USB-Hardware laufen.
 
 ## Stream Deck +
 - **Drehregler** (frei belegbar): je eine Aktion für *links drehen*, *rechts drehen*, *drücken*. Vorlagen: Lautstärke (System/App), Scrollen, Hotkey links/rechts, OBS-Quellen-Lautstärke.
