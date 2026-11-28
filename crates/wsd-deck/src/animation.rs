@@ -8,6 +8,7 @@ pub enum AnimationLoop {
     Count(u32),
 }
 
+#[derive(Debug)]
 pub struct AnimationPlayback {
     animation: RenderedAnimation,
     started_at: Instant,

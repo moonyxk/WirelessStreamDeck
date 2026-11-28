@@ -30,6 +30,10 @@ implementiert, sodass Editor und Tests ohne USB-Hardware laufen.
 ## Headless-Client (z. B. Raspberry Pi ohne Bildschirm)
 - Start: `wireless-stream-deck --headless` oder automatisch, wenn kein Display gefunden wird (Linux: weder `DISPLAY` noch `WAYLAND_DISPLAY` gesetzt)
 - systemd-Dienst `wireless-stream-deck.service` (im Pi-.deb enthalten, läuft als eigener Benutzer `wsd`, Gruppe `plugdev`)
+- Diagnose eines angeschlossenen physischen Decks:
+  `wireless-stream-deck --deck-test --deck-test-seconds 10`.
+  Der Befehl rendert pro Taste Bild/Text/Icon, protokolliert Tasten-, Drehregler-
+  und Touch-Eingaben und leert die Testseite danach wieder.
 - **Ablauf auf dem Deck:**
   1. Kein Deck gefunden → wartet (Hotplug).
   2. Deck gefunden, nicht gepairt → Tasten zeigen **„Pairing“** und einen **Ziffernblock** (0–9, ⌫, ✓). Der 6-stellige Code vom Host wird **direkt auf dem Deck eingegeben**. Bei Decks mit wenig Tasten (Mini/Neo/+) wird der Ziffernblock auf mehrere Seiten verteilt bzw. per Drehregler gewählt.
