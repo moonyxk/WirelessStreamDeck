@@ -4,6 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use thiserror::Error;
+use wsd_core::IntegrationOperation;
 use wsd_core::{Action, HttpMethod, MediaCommand, PageId, ProfileId, Shell, SystemCommand};
 
 use crate::platform::{PlatformBackend, platform_key};
@@ -21,6 +22,18 @@ pub enum ActionOutcome {
     SwitchProfile(ProfileId),
     Toggle,
     SetDeckBrightness(u8),
+    Integration {
+        provider: IntegrationProvider,
+        operation: IntegrationOperation,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IntegrationProvider {
+    Obs,
+    Spotify,
+    Twitch,
+    Discord,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,10 +203,26 @@ where
                 *brightness_percent,
             ))),
             Action::System { command } => self.backend.system(command).map(ActionReport::completed),
-            Action::Obs { .. } => Err(ActionError::IntegrationUnavailable("OBS")),
-            Action::Spotify { .. } => Err(ActionError::IntegrationUnavailable("Spotify")),
-            Action::Twitch { .. } => Err(ActionError::IntegrationUnavailable("Twitch")),
-            Action::Discord { .. } => Err(ActionError::IntegrationUnavailable("Discord")),
+            Action::Obs { operation } => Ok(ActionReport::outcome(ActionOutcome::Integration {
+                provider: IntegrationProvider::Obs,
+                operation: operation.clone(),
+            })),
+            Action::Spotify { operation } => {
+                Ok(ActionReport::outcome(ActionOutcome::Integration {
+                    provider: IntegrationProvider::Spotify,
+                    operation: operation.clone(),
+                }))
+            }
+            Action::Twitch { operation } => Ok(ActionReport::outcome(ActionOutcome::Integration {
+                provider: IntegrationProvider::Twitch,
+                operation: operation.clone(),
+            })),
+            Action::Discord { operation } => {
+                Ok(ActionReport::outcome(ActionOutcome::Integration {
+                    provider: IntegrationProvider::Discord,
+                    operation: operation.clone(),
+                }))
+            }
             Action::Plugin { .. } => Err(ActionError::PluginUnavailable),
         }
     }
@@ -412,13 +441,19 @@ mod tests {
             .unwrap();
         assert_eq!(report.outcomes.len(), 2);
         assert!(matches!(
-            executor.execute(&Action::Obs {
-                operation: IntegrationOperation {
-                    name: "scene".into(),
-                    parameters: BTreeMap::new(),
-                },
-            }),
-            Err(ActionError::IntegrationUnavailable("OBS"))
+            executor
+                .execute(&Action::Obs {
+                    operation: IntegrationOperation {
+                        name: "scene".into(),
+                        parameters: BTreeMap::new(),
+                    },
+                })
+                .unwrap()
+                .outcomes[0],
+            ActionOutcome::Integration {
+                provider: IntegrationProvider::Obs,
+                ..
+            }
         ));
     }
 

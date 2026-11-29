@@ -9,15 +9,25 @@ publish.workspace = true
 description = "Action execution, integrations, and plugins for Wireless Stream Deck"
 
 [dependencies]
+base64.workspace = true
 enigo.workspace = true
+fastframe-file.workspace = true
+getrandom.workspace = true
+futures-util.workspace = true
+obws.workspace = true
 open.workspace = true
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
+uuid.workspace = true
 wsd-core.workspace = true
 wsd-net.workspace = true
 
 [dev-dependencies]
-uuid.workspace = true
+tempfile.workspace = true

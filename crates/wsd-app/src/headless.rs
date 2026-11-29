@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 use wsd_actions::{
-    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, PermissionStatus,
+    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
+    IntegrationEvent, IntegrationJob, IntegrationProvider, IntegrationWorker, PermissionStatus,
     change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
@@ -29,6 +30,15 @@ const LONG_PRESS: Duration = Duration::from_secs(3);
 
 pub struct HeadlessOptions {
     pub pair_code: Option<String>,
+}
+
+fn integration_config(settings: &AppSettings) -> IntegrationConfig {
+    IntegrationConfig {
+        spotify_client_id: settings.integrations.spotify_client_id.clone(),
+        twitch_client_id: settings.integrations.twitch_client_id.clone(),
+        discord_client_id: settings.integrations.discord_client_id.clone(),
+        ..IntegrationConfig::default()
+    }
 }
 
 #[derive(Default)]
@@ -110,6 +120,8 @@ struct HeadlessState {
     pending_toggles: BTreeMap<String, (ActionOrigin, usize)>,
     pending_brightness: Option<u8>,
     held_key_actions: BTreeMap<(String, String, u8), Action>,
+    pending_integrations: BTreeMap<String, PendingHeadlessIntegration>,
+    next_integration_refresh: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +138,14 @@ struct HeadlessPendingPermission {
     scopes: Vec<String>,
     received_at: Instant,
     deferred: Option<HeadlessDeferred>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingHeadlessIntegration {
+    remaining: usize,
+    requester: String,
+    messages: Vec<String>,
+    failed: bool,
 }
 
 struct HeadlessActionRequest {
@@ -191,6 +211,8 @@ impl HeadlessState {
             pending_toggles: BTreeMap::new(),
             pending_brightness: None,
             held_key_actions: BTreeMap::new(),
+            pending_integrations: BTreeMap::new(),
+            next_integration_refresh: Instant::now(),
         }
     }
 }
@@ -206,6 +228,17 @@ pub fn run_headless(
     let identity = DeviceIdentity::load_or_create(&paths.identity_file())?;
     let local_device_id = identity.device_id();
     let action_worker = ActionWorker::new().map_err(std::io::Error::other)?;
+    let integration_worker = match settings.role {
+        Some(AppRole::Host) => Some(
+            IntegrationWorker::new(
+                paths.integration_key_file(),
+                paths.integration_vault_file(),
+                integration_config(&settings),
+            )
+            .map_err(std::io::Error::other)?,
+        ),
+        _ => None,
+    };
     println!(
         "Wireless Stream Deck {} is running in headless mode.",
         env!("CARGO_PKG_VERSION")
@@ -313,8 +346,32 @@ pub fn run_headless(
                 &mut state,
                 network.as_ref(),
                 &local_device_id,
+                integration_worker.as_ref(),
                 finished,
             );
+        }
+        let integration_events = integration_worker
+            .as_ref()
+            .map(IntegrationWorker::poll)
+            .unwrap_or_default();
+        for event in integration_events {
+            handle_integration_event(paths, &mut state, network.as_ref(), &local_device_id, event);
+        }
+        if settings.role == Some(AppRole::Host)
+            && Instant::now() >= state.next_integration_refresh
+            && let Some(worker) = integration_worker.as_ref()
+        {
+            state.next_integration_refresh = Instant::now() + Duration::from_secs(30);
+            for provider in [
+                IntegrationProvider::Obs,
+                IntegrationProvider::Spotify,
+                IntegrationProvider::Twitch,
+                IntegrationProvider::Discord,
+            ] {
+                if let Err(error) = worker.status(provider) {
+                    state.status = format!("{provider:?}: {error}");
+                }
+            }
         }
         for id in registry.ids() {
             let Some(deck) = registry.get_mut(&id) else {
@@ -1090,6 +1147,7 @@ fn handle_headless_action_finished(
     state: &mut HeadlessState,
     network: Option<&NetworkWorker>,
     local_device_id: &str,
+    integration_worker: Option<&IntegrationWorker>,
     finished: ActionFinished,
 ) {
     let mut message: String;
@@ -1099,6 +1157,7 @@ fn handle_headless_action_finished(
             if message.is_empty() {
                 message = "action completed".into();
             }
+            let mut integration_requests = Vec::new();
             for outcome in report.outcomes {
                 match outcome {
                     ActionOutcome::Completed(_) => {}
@@ -1159,6 +1218,10 @@ fn handle_headless_action_finished(
                         state.pending_brightness = Some(percent);
                         state.render_dirty = true;
                     }
+                    ActionOutcome::Integration {
+                        provider,
+                        operation,
+                    } => integration_requests.push((provider, operation)),
                 }
             }
             if let Some((origin, toggle_state)) = state.pending_toggles.remove(&finished.request_id)
@@ -1171,7 +1234,49 @@ fn handle_headless_action_finished(
                 state,
                 format!("action completed for {}: {message}", finished.requester),
             );
-            ActionResultStatus::Ok
+            if !integration_requests.is_empty() {
+                let mut pending = PendingHeadlessIntegration {
+                    remaining: 0,
+                    requester: finished.requester.clone(),
+                    messages: vec![message.clone()],
+                    failed: false,
+                };
+                if let Some(worker) = integration_worker {
+                    for (provider, operation) in integration_requests {
+                        match worker.execute(IntegrationJob {
+                            request_id: finished.request_id.clone(),
+                            requester: finished.requester.clone(),
+                            provider,
+                            operation,
+                        }) {
+                            Ok(()) => pending.remaining += 1,
+                            Err(error) => {
+                                pending.failed = true;
+                                pending.messages.push(error);
+                            }
+                        }
+                    }
+                } else {
+                    pending.failed = true;
+                    pending
+                        .messages
+                        .push("integration worker is unavailable".into());
+                }
+                if pending.remaining > 0 {
+                    state
+                        .pending_integrations
+                        .insert(finished.request_id.clone(), pending);
+                    return;
+                }
+                message = pending.messages.join("; ");
+                if pending.failed {
+                    ActionResultStatus::Error
+                } else {
+                    ActionResultStatus::Ok
+                }
+            } else {
+                ActionResultStatus::Ok
+            }
         }
         Err(error) => {
             state.pending_toggles.remove(&finished.request_id);
@@ -1207,6 +1312,95 @@ fn handle_headless_action_finished(
                 message: Some(message),
             },
         );
+    }
+}
+
+fn handle_integration_event(
+    paths: &AppPaths,
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    local_device_id: &str,
+    event: IntegrationEvent,
+) {
+    match event {
+        IntegrationEvent::Connected(provider, message)
+        | IntegrationEvent::Status(provider, message) => {
+            state.status = format!("{provider:?}: {message}");
+            state.render_dirty = true;
+            send_message(
+                network,
+                "*",
+                Message::RenderHint {
+                    profile_id: Some(state.config.active_profile),
+                    page_id: Some(state.active_page),
+                    status: vec![state.status.clone()],
+                },
+            );
+        }
+        IntegrationEvent::Error(_, error) => {
+            state.status = error;
+            state.render_dirty = true;
+        }
+        IntegrationEvent::Finished(finished) => {
+            let Some(mut pending) = state.pending_integrations.remove(&finished.request_id) else {
+                log::warn!(
+                    "integration result without pending action: {}",
+                    finished.request_id
+                );
+                return;
+            };
+            match finished.result {
+                Ok(result) => {
+                    pending.messages.push(result.message);
+                    if let Some(status) = result.status.first() {
+                        pending.messages.push(status.clone());
+                        state.status = status.clone();
+                    }
+                }
+                Err(error) => {
+                    pending.failed = true;
+                    pending.messages.push(error);
+                }
+            }
+            pending.remaining = pending.remaining.saturating_sub(1);
+            if pending.remaining > 0 {
+                state
+                    .pending_integrations
+                    .insert(finished.request_id, pending);
+                return;
+            }
+            let message = pending.messages.join("; ");
+            let status = if pending.failed {
+                ActionResultStatus::Error
+            } else {
+                ActionResultStatus::Ok
+            };
+            record_headless_audit(paths, state, format!("integration action: {message}"));
+            state.status = message.clone();
+            state.render_dirty = true;
+            if status == ActionResultStatus::Ok {
+                send_message(
+                    network,
+                    "*",
+                    Message::RenderHint {
+                        profile_id: Some(state.config.active_profile),
+                        page_id: Some(state.active_page),
+                        status: vec![message.clone()],
+                    },
+                );
+            }
+            if pending.requester != local_device_id {
+                send_message(
+                    network,
+                    &pending.requester,
+                    Message::ActionResult {
+                        request_id: finished.request_id,
+                        status,
+                        message: Some(message),
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -1575,11 +1769,15 @@ fn render_deck(
             page: state.active_page,
             index: key,
         };
-        let appearance = state
+        let mut appearance = state
             .toggle_states
             .get(&origin)
             .and_then(|index| page.states.get(*index))
-            .map_or(&page.appearance, |state| &state.appearance);
+            .map_or(&page.appearance, |state| &state.appearance)
+            .clone();
+        if key == 0 && is_integration_status(&state.status) {
+            appearance.live_status = Some(state.status.clone());
+        }
         let bytes = appearance
             .image
             .as_ref()
@@ -1596,7 +1794,7 @@ fn render_deck(
                 KeyMedia::Raster(bytes)
             }
         });
-        render_key(deck, renderer, key, width, height, appearance, media)?;
+        render_key(deck, renderer, key, width, height, &appearance, media)?;
     }
     if let Some((touch_width, touch_height)) = deck.touchstrip_size() {
         match page.as_ref().and_then(|page| page.touchstrip.as_ref()) {
@@ -1640,6 +1838,13 @@ fn render_deck(
         }
     }
     Ok(())
+}
+
+fn is_integration_status(status: &str) -> bool {
+    let status = status.trim().to_ascii_lowercase();
+    ["obs", "spotify", "twitch", "discord"]
+        .iter()
+        .any(|provider| status.starts_with(provider))
 }
 
 fn render_menu(
@@ -2275,6 +2480,7 @@ mod tests {
             &mut state,
             None,
             "host",
+            None,
             ActionFinished {
                 request_id: "request".into(),
                 requester: "host".into(),

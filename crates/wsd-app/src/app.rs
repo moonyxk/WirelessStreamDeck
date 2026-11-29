@@ -13,13 +13,15 @@ use fastframe_tray::Tray;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use wsd_actions::{
-    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, PermissionStatus,
-    change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
+    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
+    IntegrationEvent, IntegrationFinished, IntegrationJob, IntegrationProvider, IntegrationWorker,
+    ObsCredentials, PermissionStatus, change_scopes, consume_once, permission_status,
+    remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
-    DeckModel, DeviceId, HttpMethod, Key, MediaCommand, Page, PageId, Profile, Rev, Shell,
-    TextPosition,
+    DeckModel, DeviceId, HttpMethod, IntegrationOperation, Key, MediaCommand, Page, PageId,
+    Profile, Rev, Shell, TextPosition,
 };
 use wsd_deck::{DeckDevice, DeckEvent, KeyMedia, Renderer, VirtualDeck};
 use wsd_net::{
@@ -55,6 +57,15 @@ fn initial_network_revision() -> u64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
         .try_into()
         .unwrap_or(1)
+}
+
+fn integration_config(settings: &AppSettings) -> IntegrationConfig {
+    IntegrationConfig {
+        spotify_client_id: settings.integrations.spotify_client_id.clone(),
+        twitch_client_id: settings.integrations.twitch_client_id.clone(),
+        discord_client_id: settings.integrations.discord_client_id.clone(),
+        ..IntegrationConfig::default()
+    }
 }
 
 pub struct WirelessStreamDeckApp {
@@ -101,6 +112,13 @@ pub struct WirelessStreamDeckApp {
     pending_toggles: BTreeMap<String, (ActionOrigin, usize)>,
     held_key_actions: BTreeMap<(String, String, u8), Action>,
     next_live_refresh: Instant,
+    integration_worker: Option<IntegrationWorker>,
+    pending_integrations: BTreeMap<String, PendingIntegration>,
+    integration_status: BTreeMap<IntegrationProvider, String>,
+    obs_password: String,
+    discord_client_secret: String,
+    next_integration_refresh: Instant,
+    live_integration_status: Option<String>,
 }
 
 impl WirelessStreamDeckApp {
@@ -155,6 +173,19 @@ impl WirelessStreamDeckApp {
         };
         let (save_failure_sender, save_failures) = std::sync::mpsc::channel();
         let action_worker = ActionWorker::new().map_err(|error| error.to_string())?;
+        let integration_worker = match startup.settings.role {
+            Some(AppRole::Host) => IntegrationWorker::new(
+                startup.paths.integration_key_file(),
+                startup.paths.integration_vault_file(),
+                integration_config(&startup.settings),
+            )
+            .map(Some)
+            .unwrap_or_else(|error| {
+                append_warning(&mut startup_warning, error);
+                None
+            }),
+            _ => None,
+        };
         if let Some(tray) = startup.tray.as_mut() {
             tray.attach();
         }
@@ -225,6 +256,13 @@ impl WirelessStreamDeckApp {
             pending_toggles: BTreeMap::new(),
             held_key_actions: BTreeMap::new(),
             next_live_refresh: Instant::now(),
+            integration_worker,
+            pending_integrations: BTreeMap::new(),
+            integration_status: BTreeMap::new(),
+            obs_password: String::new(),
+            discord_client_secret: String::new(),
+            next_integration_refresh: Instant::now(),
+            live_integration_status: None,
         })
     }
 
@@ -243,6 +281,7 @@ impl WirelessStreamDeckApp {
         self.network_peers.clear();
         self.pending_peers.clear();
         self.pending_permissions.clear();
+        self.restart_integration_worker();
         let Some(role) = self.settings.role else {
             self.network_status = self.t("Offline workspace");
             return;
@@ -264,6 +303,23 @@ impl WirelessStreamDeckApp {
                 self.network_status = error.clone();
                 self.startup_warning = Some(error);
             }
+        }
+    }
+
+    fn restart_integration_worker(&mut self) {
+        self.integration_worker = None;
+        self.pending_integrations.clear();
+        self.integration_status.clear();
+        if self.settings.role != Some(AppRole::Host) {
+            return;
+        }
+        match IntegrationWorker::new(
+            self.paths.integration_key_file(),
+            self.paths.integration_vault_file(),
+            integration_config(&self.settings),
+        ) {
+            Ok(worker) => self.integration_worker = Some(worker),
+            Err(error) => self.startup_warning = Some(error),
         }
     }
 
@@ -709,6 +765,7 @@ impl WirelessStreamDeckApp {
                 if message.is_empty() {
                     message = "action completed".into();
                 }
+                let mut integration_requests = Vec::new();
                 for outcome in report.outcomes {
                     match outcome {
                         ActionOutcome::Completed(_) => {}
@@ -777,6 +834,10 @@ impl WirelessStreamDeckApp {
                             }
                             self.render_dirty = true;
                         }
+                        ActionOutcome::Integration {
+                            provider,
+                            operation,
+                        } => integration_requests.push((provider, operation)),
                     }
                 }
                 if let Some((origin, state)) = self.pending_toggles.remove(&finished.request_id) {
@@ -787,7 +848,48 @@ impl WirelessStreamDeckApp {
                     "action completed for {}: {message}",
                     finished.requester
                 ));
-                ActionResultStatus::Ok
+                if !integration_requests.is_empty() {
+                    let mut pending = PendingIntegration {
+                        remaining: 0,
+                        requester: finished.requester.clone(),
+                        messages: vec![message.clone()],
+                        failed: false,
+                    };
+                    if let Some(worker) = self.integration_worker.as_ref() {
+                        for (provider, operation) in integration_requests {
+                            match worker.execute(IntegrationJob {
+                                request_id: finished.request_id.clone(),
+                                requester: finished.requester.clone(),
+                                provider,
+                                operation,
+                            }) {
+                                Ok(()) => pending.remaining += 1,
+                                Err(error) => {
+                                    pending.failed = true;
+                                    pending.messages.push(error);
+                                }
+                            }
+                        }
+                    } else {
+                        pending.failed = true;
+                        pending
+                            .messages
+                            .push("integration worker is unavailable".into());
+                    }
+                    if pending.remaining > 0 {
+                        self.pending_integrations
+                            .insert(finished.request_id.clone(), pending);
+                        return;
+                    }
+                    message = pending.messages.join("; ");
+                    if pending.failed {
+                        ActionResultStatus::Error
+                    } else {
+                        ActionResultStatus::Ok
+                    }
+                } else {
+                    ActionResultStatus::Ok
+                }
             }
             Err(error) => {
                 self.pending_toggles.remove(&finished.request_id);
@@ -810,6 +912,105 @@ impl WirelessStreamDeckApp {
         if finished.requester != self.local_device_id {
             self.send_network_message(
                 &finished.requester,
+                Message::ActionResult {
+                    request_id: finished.request_id,
+                    status,
+                    message: Some(message),
+                },
+            );
+        }
+    }
+
+    fn handle_integration_event(&mut self, event: IntegrationEvent) {
+        match event {
+            IntegrationEvent::Connected(provider, message)
+            | IntegrationEvent::Status(provider, message) => {
+                if provider == IntegrationProvider::Obs {
+                    self.obs_password.clear();
+                } else if provider == IntegrationProvider::Discord {
+                    self.discord_client_secret.clear();
+                }
+                self.integration_status.insert(provider, message.clone());
+                self.network_status = message.clone();
+                self.live_integration_status = Some(message.clone());
+                self.render_dirty = true;
+                self.send_network_message(
+                    "*",
+                    Message::RenderHint {
+                        profile_id: Some(self.config.active_profile),
+                        page_id: Some(self.active_page),
+                        status: vec![self.network_status.clone()],
+                    },
+                );
+            }
+            IntegrationEvent::Error(provider, error) => {
+                self.integration_status
+                    .insert(provider, format!("error: {error}"));
+                self.network_status = error;
+            }
+            IntegrationEvent::Finished(finished) => {
+                self.handle_integration_finished(finished);
+            }
+        }
+    }
+
+    fn handle_integration_finished(&mut self, finished: IntegrationFinished) {
+        let Some(mut pending) = self.pending_integrations.remove(&finished.request_id) else {
+            self.startup_warning = Some(format!(
+                "integration result without pending action: {}",
+                finished.request_id
+            ));
+            return;
+        };
+        match finished.result {
+            Ok(result) => {
+                pending.messages.push(result.message);
+                if let Some(status) = result.status.first() {
+                    self.integration_status
+                        .insert(finished.provider, status.clone());
+                    pending.messages.push(status.clone());
+                }
+            }
+            Err(error) => {
+                pending.failed = true;
+                pending.messages.push(error);
+            }
+        }
+        pending.remaining = pending.remaining.saturating_sub(1);
+        if pending.remaining > 0 {
+            self.pending_integrations
+                .insert(finished.request_id, pending);
+            return;
+        }
+        let message = pending.messages.join("; ");
+        let status = if pending.failed {
+            ActionResultStatus::Error
+        } else {
+            ActionResultStatus::Ok
+        };
+        self.push_event_log(message.clone());
+        self.record_audit(format!(
+            "{} integration action for {}: {message}",
+            if pending.failed {
+                "failed"
+            } else {
+                "completed"
+            },
+            pending.requester
+        ));
+        if status == ActionResultStatus::Ok {
+            self.send_network_message(
+                "*",
+                Message::RenderHint {
+                    profile_id: Some(self.config.active_profile),
+                    page_id: Some(self.active_page),
+                    status: vec![message.clone()],
+                },
+            );
+        }
+        if pending.requester != self.local_device_id {
+            self.send_network_message(
+                &pending.requester,
                 Message::ActionResult {
                     request_id: finished.request_id,
                     status,
@@ -1473,6 +1674,9 @@ impl WirelessStreamDeckApp {
                 if let Some(status) = status.first() {
                     self.network_status = status.clone();
                     self.push_event_log(format!("host: {status}"));
+                    if is_integration_status(status) {
+                        self.live_integration_status = Some(status.clone());
+                    }
                 }
                 self.render_dirty = true;
             }
@@ -1788,6 +1992,31 @@ impl WirelessStreamDeckApp {
         for finished in actions {
             self.handle_action_finished(finished);
         }
+        let integrations = self
+            .integration_worker
+            .as_ref()
+            .map(IntegrationWorker::poll)
+            .unwrap_or_default();
+        for event in integrations {
+            self.handle_integration_event(event);
+        }
+        if self.settings.role == Some(AppRole::Host)
+            && Instant::now() >= self.next_integration_refresh
+            && let Some(worker) = self.integration_worker.as_ref()
+        {
+            self.next_integration_refresh = Instant::now() + Duration::from_secs(30);
+            for provider in [
+                IntegrationProvider::Obs,
+                IntegrationProvider::Spotify,
+                IntegrationProvider::Twitch,
+                IntegrationProvider::Discord,
+            ] {
+                if let Err(error) = worker.status(provider) {
+                    self.integration_status
+                        .insert(provider, format!("error: {error}"));
+                }
+            }
+        }
         let network_updates = self
             .network
             .as_mut()
@@ -1901,7 +2130,12 @@ impl WirelessStreamDeckApp {
                 page: self.active_page,
                 index: key,
             };
-            let appearance = self.runtime_key_appearance(key_data, &origin);
+            let mut appearance = self.runtime_key_appearance(key_data, &origin).clone();
+            if key == 0
+                && let Some(status) = self.live_integration_status.as_deref()
+            {
+                appearance.live_status = Some(status.to_owned());
+            }
             let media_bytes = appearance
                 .image
                 .as_ref()
@@ -1919,7 +2153,7 @@ impl WirelessStreamDeckApp {
             match self.renderer.render(
                 u32::from(width),
                 u32::from(height),
-                appearance,
+                &appearance,
                 media,
                 appearance.live_status.as_deref(),
             ) {
@@ -3100,6 +3334,107 @@ impl WirelessStreamDeckApp {
                 }
             }
         }
+        if self.settings.role == Some(AppRole::Host) {
+            ui.separator();
+            ui.heading(self.t("Integrations"));
+            let mut integration_settings_changed = false;
+            integration_settings_changed |= ui
+                .text_edit_singleline(&mut self.settings.integrations.obs_host)
+                .on_hover_text("OBS host")
+                .changed();
+            integration_settings_changed |= ui
+                .add(
+                    egui::DragValue::new(&mut self.settings.integrations.obs_port)
+                        .range(1..=65535)
+                        .prefix("OBS port "),
+                )
+                .changed();
+            integration_settings_changed |= ui
+                .text_edit_singleline(&mut self.settings.integrations.spotify_client_id)
+                .on_hover_text("Spotify client ID")
+                .changed();
+            integration_settings_changed |= ui
+                .text_edit_singleline(&mut self.settings.integrations.twitch_client_id)
+                .on_hover_text("Twitch client ID")
+                .changed();
+            integration_settings_changed |= ui
+                .text_edit_singleline(&mut self.settings.integrations.discord_client_id)
+                .on_hover_text("Discord client ID")
+                .changed();
+            if integration_settings_changed {
+                self.mark_settings_dirty();
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.obs_password)
+                    .password(true)
+                    .hint_text("OBS password"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.discord_client_secret)
+                    .password(true)
+                    .hint_text("Discord client secret"),
+            );
+            ui.horizontal(|ui| {
+                if ui.button(self.t("Reload integrations")).clicked() {
+                    self.restart_integration_worker();
+                }
+                if ui.button(self.t("Connect OBS")).clicked() {
+                    match self.integration_worker.as_ref().map(|worker| {
+                        worker.connect_obs(ObsCredentials {
+                            host: self.settings.integrations.obs_host.clone(),
+                            port: self.settings.integrations.obs_port,
+                            password: self.obs_password.clone(),
+                        })
+                    }) {
+                        Some(Ok(())) => self.network_status = self.t("Connecting OBS"),
+                        Some(Err(error)) => self.network_status = error,
+                        None => self.network_status = self.t("Integrations unavailable"),
+                    }
+                }
+                for (provider, label) in [
+                    (IntegrationProvider::Spotify, self.t("Connect Spotify")),
+                    (IntegrationProvider::Twitch, self.t("Connect Twitch")),
+                ] {
+                    if ui.button(label).clicked() {
+                        match self
+                            .integration_worker
+                            .as_ref()
+                            .map(|worker| worker.connect(provider))
+                        {
+                            Some(Ok(())) => {
+                                self.network_status =
+                                    format!("{} {provider:?}", self.t("Connecting"))
+                            }
+                            Some(Err(error)) => self.network_status = error,
+                            None => self.network_status = self.t("Integrations unavailable"),
+                        }
+                    }
+                }
+                if ui.button(self.t("Connect Discord")).clicked() {
+                    match self.integration_worker.as_ref().map(|worker| {
+                        worker.connect_discord(
+                            self.settings.integrations.discord_client_id.clone(),
+                            self.discord_client_secret.clone(),
+                            "http://127.0.0.1:17932/callback".into(),
+                        )
+                    }) {
+                        Some(Ok(())) => self.network_status = self.t("Connecting Discord"),
+                        Some(Err(error)) => self.network_status = error,
+                        None => self.network_status = self.t("Integrations unavailable"),
+                    }
+                }
+            });
+            for provider in [
+                IntegrationProvider::Obs,
+                IntegrationProvider::Spotify,
+                IntegrationProvider::Twitch,
+                IntegrationProvider::Discord,
+            ] {
+                if let Some(status) = self.integration_status.get(&provider) {
+                    ui.label(format!("{provider:?}: {status}"));
+                }
+            }
+        }
         if self.settings.role == Some(AppRole::Host) || self.is_admin {
             ui.separator();
             ui.heading(self.t("Permission requests"));
@@ -3323,6 +3658,14 @@ struct PendingPermission {
     deferred: Option<DeferredPermission>,
 }
 
+#[derive(Clone, Debug)]
+struct PendingIntegration {
+    remaining: usize,
+    requester: String,
+    messages: Vec<String>,
+    failed: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Editor,
@@ -3341,6 +3684,10 @@ enum ActionKind {
     Multi,
     Shell,
     Http,
+    Obs,
+    Spotify,
+    Twitch,
+    Discord,
 }
 
 fn action_kind(action: &Action) -> ActionKind {
@@ -3354,6 +3701,10 @@ fn action_kind(action: &Action) -> ActionKind {
         Action::Multi { .. } => ActionKind::Multi,
         Action::Shell { .. } => ActionKind::Shell,
         Action::Http { .. } => ActionKind::Http,
+        Action::Obs { .. } => ActionKind::Obs,
+        Action::Spotify { .. } => ActionKind::Spotify,
+        Action::Twitch { .. } => ActionKind::Twitch,
+        Action::Discord { .. } => ActionKind::Discord,
         _ => ActionKind::None,
     }
 }
@@ -3395,6 +3746,30 @@ fn default_action(kind: ActionKind) -> Action {
             headers: BTreeMap::new(),
             body: String::new(),
         },
+        ActionKind::Obs => Action::Obs {
+            operation: IntegrationOperation {
+                name: "set_scene".into(),
+                parameters: BTreeMap::new(),
+            },
+        },
+        ActionKind::Spotify => Action::Spotify {
+            operation: IntegrationOperation {
+                name: "play_pause".into(),
+                parameters: BTreeMap::new(),
+            },
+        },
+        ActionKind::Twitch => Action::Twitch {
+            operation: IntegrationOperation {
+                name: "marker".into(),
+                parameters: BTreeMap::new(),
+            },
+        },
+        ActionKind::Discord => Action::Discord {
+            operation: IntegrationOperation {
+                name: "toggle_mute".into(),
+                parameters: BTreeMap::new(),
+            },
+        },
     }
 }
 
@@ -3413,6 +3788,10 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
             ActionKind::Multi => "Multi".into(),
             ActionKind::Shell => translate("Shell"),
             ActionKind::Http => translate("HTTP"),
+            ActionKind::Obs => "OBS".into(),
+            ActionKind::Spotify => "Spotify".into(),
+            ActionKind::Twitch => "Twitch".into(),
+            ActionKind::Discord => "Discord".into(),
         })
         .show_ui(ui, |ui| {
             for choice in [
@@ -3425,6 +3804,10 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
                 ActionKind::Multi,
                 ActionKind::Shell,
                 ActionKind::Http,
+                ActionKind::Obs,
+                ActionKind::Spotify,
+                ActionKind::Twitch,
+                ActionKind::Discord,
             ] {
                 let label = match choice {
                     ActionKind::None => "None",
@@ -3436,6 +3819,10 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
                     ActionKind::Multi => "Multi",
                     ActionKind::Shell => "Shell",
                     ActionKind::Http => "HTTP",
+                    ActionKind::Obs => "OBS",
+                    ActionKind::Spotify => "Spotify",
+                    ActionKind::Twitch => "Twitch",
+                    ActionKind::Discord => "Discord",
                 };
                 if ui
                     .selectable_label(kind == choice, translate(label))
@@ -3558,7 +3945,43 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
                 });
             changed |= ui.text_edit_multiline(body).changed();
         }
+        Action::Obs { operation }
+        | Action::Spotify { operation }
+        | Action::Twitch { operation }
+        | Action::Discord { operation } => {
+            changed |= edit_integration_operation(ui, operation);
+        }
         _ => {}
+    }
+    changed
+}
+
+fn edit_integration_operation(ui: &mut egui::Ui, operation: &mut IntegrationOperation) -> bool {
+    let mut changed = ui
+        .text_edit_singleline(&mut operation.name)
+        .on_hover_text("Operation name")
+        .changed();
+    let mut parameters = match serde_json::to_string_pretty(&operation.parameters) {
+        Ok(parameters) => parameters,
+        Err(error) => {
+            log::error!("could not display integration parameters: {error}");
+            return changed;
+        }
+    };
+    let edited = ui
+        .text_edit_multiline(&mut parameters)
+        .on_hover_text("JSON parameters, for example {\"scene\":\"Intro\"}")
+        .changed();
+    if edited {
+        match serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&parameters) {
+            Ok(value) => {
+                operation.parameters = value;
+                changed = true;
+            }
+            Err(error) => {
+                ui.colored_label(egui::Color32::YELLOW, format!("Invalid JSON: {error}"));
+            }
+        }
     }
     changed
 }
@@ -3603,6 +4026,13 @@ fn dynamic_live_status(status: Option<&str>) -> bool {
             .as_deref(),
         Some("clock" | "{clock}" | "date" | "{date}")
     )
+}
+
+fn is_integration_status(status: &str) -> bool {
+    let status = status.trim().to_ascii_lowercase();
+    ["obs", "spotify", "twitch", "discord"]
+        .iter()
+        .any(|provider| status.starts_with(provider))
 }
 
 #[cfg(test)]
@@ -3993,5 +4423,50 @@ mod tests {
             index: 1,
         };
         assert_eq!(app.toggle_states.get(&origin), Some(&1));
+    }
+
+    #[test]
+    fn integration_results_replace_immediate_action_success() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        app.handle_action_finished(ActionFinished {
+            request_id: "integration-request".into(),
+            requester: "remote-device".into(),
+            origin: ActionOrigin::None,
+            result: Ok(wsd_actions::ActionReport::outcome(
+                ActionOutcome::Integration {
+                    provider: IntegrationProvider::Spotify,
+                    operation: wsd_core::IntegrationOperation {
+                        name: "status".into(),
+                        parameters: BTreeMap::new(),
+                    },
+                },
+            )),
+        });
+        assert!(app.pending_integrations.contains_key("integration-request"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let events = app
+                .integration_worker
+                .as_ref()
+                .map(IntegrationWorker::poll)
+                .unwrap_or_default();
+            for event in events {
+                app.handle_integration_event(event);
+            }
+            if !app.pending_integrations.contains_key("integration-request") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "integration action did not complete"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            app.event_log
+                .iter()
+                .any(|event| event.contains("not connected") || event.contains("Spotify"))
+        );
     }
 }

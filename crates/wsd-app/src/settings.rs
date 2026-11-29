@@ -52,6 +52,34 @@ pub struct NetworkSettings {
     pub device_name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IntegrationSettings {
+    pub obs_host: String,
+    pub obs_port: u16,
+    pub spotify_client_id: String,
+    pub twitch_client_id: String,
+    pub discord_client_id: String,
+}
+
+impl Default for IntegrationSettings {
+    fn default() -> Self {
+        Self {
+            obs_host: "127.0.0.1".into(),
+            obs_port: 4455,
+            spotify_client_id: option_env!("WSD_SPOTIFY_CLIENT_ID")
+                .unwrap_or_default()
+                .into(),
+            twitch_client_id: option_env!("WSD_TWITCH_CLIENT_ID")
+                .unwrap_or_default()
+                .into(),
+            discord_client_id: option_env!("WSD_DISCORD_CLIENT_ID")
+                .unwrap_or_default()
+                .into(),
+        }
+    }
+}
+
 impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
@@ -77,6 +105,7 @@ pub struct AppSettings {
     pub theme: ThemePreference,
     pub virtual_model: DeckModel,
     pub network: NetworkSettings,
+    pub integrations: IntegrationSettings,
 }
 
 impl Default for AppSettings {
@@ -87,6 +116,7 @@ impl Default for AppSettings {
             theme: ThemePreference::System,
             virtual_model: DeckModel::Mk2,
             network: NetworkSettings::default(),
+            integrations: IntegrationSettings::default(),
         }
     }
 }
@@ -144,6 +174,16 @@ impl AppPaths {
     #[must_use]
     pub fn audit_file(&self) -> PathBuf {
         self.dirs.state.join("audit.log")
+    }
+
+    #[must_use]
+    pub fn integration_key_file(&self) -> PathBuf {
+        self.dirs.config.join("integrations.key")
+    }
+
+    #[must_use]
+    pub fn integration_vault_file(&self) -> PathBuf {
+        self.dirs.config.join("integrations.vault")
     }
 
     #[must_use]
@@ -230,6 +270,7 @@ mod tests {
             theme: ThemePreference::Dark,
             virtual_model: DeckModel::Plus,
             network: NetworkSettings::default(),
+            integrations: IntegrationSettings::default(),
         };
         let bytes = AppPaths::encode_settings(&settings).unwrap();
         assert_eq!(
