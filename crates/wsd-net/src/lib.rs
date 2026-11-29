@@ -2,6 +2,7 @@ pub mod crypto;
 pub mod error;
 pub mod identity;
 pub mod pairing;
+pub mod permissions;
 pub mod protocol;
 pub mod realtime;
 pub mod secure;
@@ -16,6 +17,7 @@ pub use pairing::{
     PairingCode, PairingRequest, PairingResolveResponse, ResolvedRoom, RoomSecrets, pair_code_hash,
     validate_pairing_code,
 };
+pub use permissions::{acl_signature_message, sign_acl_entry, verify_acl_entry};
 pub use protocol::{
     ActionResultStatus, AssetChunk, ConfigChange, Envelope, Message, PermissionDecision, Role,
     UserLevel,

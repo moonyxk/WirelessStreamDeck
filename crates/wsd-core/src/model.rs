@@ -588,6 +588,10 @@ impl Default for DeviceBinding {
 pub struct Acl {
     #[serde(default)]
     pub entries: Vec<AclEntry>,
+    #[serde(default)]
+    pub admins: Vec<DeviceId>,
+    #[serde(default)]
+    pub blocked: Vec<DeviceId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

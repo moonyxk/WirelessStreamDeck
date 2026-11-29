@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use wsd_core::{Config, DeckModel, DeviceId, Dial, Key, Page, Profile, Touchstrip};
+use wsd_core::{AclEntry, Config, DeckModel, DeviceId, Dial, Key, Page, Profile, Touchstrip};
 
 pub const PROTOCOL_VERSION: u8 = 1;
 
@@ -171,7 +171,7 @@ pub enum Message {
         scope: String,
     },
     AclUpdate {
-        entries: Vec<String>,
+        entries: Vec<AclEntry>,
     },
     SetAdmin {
         device_id: DeviceId,
