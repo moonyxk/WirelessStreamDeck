@@ -38,5 +38,12 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   Pipe-formige Signatur über Raum, Revision, Nonce und Ciphertext.
 - Integrations-Tokens (Spotify, Twitch, Discord, OBS-Passwort) **nur beim Host**, nicht in der synchronisierten Config
 - Die Supabase-**Anon-Key**-Rechte sind über RLS minimal gehalten. Der **Service-Role-Key** existiert nur in Vercel (serverseitig).
+- Geräte speichern ihren 32-Byte-Ed25519-Schlüssel in `identity.key` mit
+  privaten Dateirechten. Die öffentliche ID ist kanonisches Base64; private
+  Schlüssel werden nie synchronisiert oder protokolliert.
+- Transport-Nachrichten verwenden XChaCha20-Poly1305 mit
+  `v|from|to|seq` als Associated Data und binden denselben Umschlag
+  zusätzlich mit Ed25519. Zufällige 24-Byte-Nonces werden pro Nachricht neu
+  erzeugt.
 - Plugins laufen als WASM-Sandbox mit expliziten Capabilities.
 - Raum-Passwort wechseln („Raum neu verschlüsseln“) erzwingt ein erneutes Pairing aller Geräte.

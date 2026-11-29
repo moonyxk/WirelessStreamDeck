@@ -13,6 +13,9 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
 ```
 - `ct` = XChaCha20-Poly1305 über die serialisierte `Message`, mit dem Raumschlüssel. `from`, `to` und `seq` laufen als Associated Data mit.
 - `sig` = Ed25519-Signatur des Absenders über `v|from|to|seq|nonce|ct`
+- Ein Empfänger akzeptiert nur `to == eigene Geräte-ID` oder Broadcast (`*`).
+  Der `from`-Wert muss zur verifizierenden Ed25519-ID passen; unbekannte
+  Absender werden vor der Entschlüsselung verworfen.
 - `seq` steigt pro Absender monoton. Empfänger verwerfen Wiederholungen (Replay-Schutz).
 - Größenlimit pro Nachricht: 64 KiB. Größere Daten werden in Chunks verschickt.
 
