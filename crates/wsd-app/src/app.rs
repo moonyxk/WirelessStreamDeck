@@ -13,8 +13,8 @@ use fastframe_tray::Tray;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use wsd_actions::{
-    PermissionStatus, change_scopes, consume_once, permission_status, remove_expired,
-    sensitive_scopes,
+    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, PermissionStatus,
+    change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
@@ -68,6 +68,7 @@ pub struct WirelessStreamDeckApp {
     renderer: Renderer,
     virtual_deck: VirtualDeck,
     textures: BTreeMap<u8, egui::TextureHandle>,
+    touchstrip_texture: Option<egui::TextureHandle>,
     render_dirty: bool,
     file_writer: Writer,
     save_failures: Receiver<String>,
@@ -95,6 +96,11 @@ pub struct WirelessStreamDeckApp {
     pending_permissions: BTreeMap<String, PendingPermission>,
     permission_minutes: u64,
     audit_log: VecDeque<String>,
+    action_worker: ActionWorker,
+    toggle_states: BTreeMap<ActionOrigin, usize>,
+    pending_toggles: BTreeMap<String, (ActionOrigin, usize)>,
+    held_key_actions: BTreeMap<(String, String, u8), Action>,
+    next_live_refresh: Instant,
 }
 
 impl WirelessStreamDeckApp {
@@ -148,6 +154,7 @@ impl WirelessStreamDeckApp {
             None => None,
         };
         let (save_failure_sender, save_failures) = std::sync::mpsc::channel();
+        let action_worker = ActionWorker::new().map_err(|error| error.to_string())?;
         if let Some(tray) = startup.tray.as_mut() {
             tray.attach();
         }
@@ -185,6 +192,7 @@ impl WirelessStreamDeckApp {
             renderer,
             virtual_deck,
             textures: BTreeMap::new(),
+            touchstrip_texture: None,
             render_dirty: true,
             file_writer: Writer::new(),
             save_failures,
@@ -212,6 +220,11 @@ impl WirelessStreamDeckApp {
             pending_permissions: BTreeMap::new(),
             permission_minutes: 30,
             audit_log,
+            action_worker,
+            toggle_states: BTreeMap::new(),
+            pending_toggles: BTreeMap::new(),
+            held_key_actions: BTreeMap::new(),
+            next_live_refresh: Instant::now(),
         })
     }
 
@@ -535,17 +548,31 @@ impl WirelessStreamDeckApp {
         request_id: String,
         description: String,
         action: Option<Action>,
-    ) {
-        let scopes = match action.as_ref().map(sensitive_scopes).transpose() {
-            Ok(Some(scopes)) => scopes,
-            Ok(None) => Vec::new(),
+        origin: ActionOrigin,
+        toggle_state: Option<usize>,
+    ) -> bool {
+        let Some(action) = action else {
+            self.send_network_message(
+                from,
+                Message::ActionResult {
+                    request_id,
+                    status: ActionResultStatus::Error,
+                    message: Some("no action is configured".into()),
+                },
+            );
+            return false;
+        };
+        let scopes = match sensitive_scopes(&action) {
+            Ok(scopes) => scopes,
             Err(error) => {
                 self.network_status = error.to_string();
                 self.record_audit(format!("invalid action scope from {from}: {error}"));
-                return;
+                return false;
             }
         };
-        if let Err((scope, status)) = self.authorize_scopes(from, &scopes) {
+        if from != self.local_device_id
+            && let Err((scope, status)) = self.authorize_scopes(from, &scopes)
+        {
             if status == PermissionStatus::Expired {
                 self.send_network_message(
                     from,
@@ -563,18 +590,233 @@ impl WirelessStreamDeckApp {
                     message: Some(format!("approval required ({permission_id})")),
                 },
             );
-            return;
+            return false;
         }
         self.push_event_log(format!("{from}: {description} authorized"));
         self.record_audit(format!("authorized input from {from}: {description}"));
-        self.send_network_message(
-            from,
-            Message::ActionResult {
-                request_id,
-                status: ActionResultStatus::Ok,
-                message: Some("input authorized".into()),
-            },
-        );
+        if let Some(toggle_state) = toggle_state {
+            self.pending_toggles
+                .insert(request_id.clone(), (origin.clone(), toggle_state));
+        }
+        if let Err(error) = self.action_worker.execute(ActionJob {
+            request_id: request_id.clone(),
+            requester: from.to_owned(),
+            action,
+            origin,
+        }) {
+            self.pending_toggles.remove(&request_id);
+            self.send_network_message(
+                from,
+                Message::ActionResult {
+                    request_id,
+                    status: ActionResultStatus::Error,
+                    message: Some(error),
+                },
+            );
+            false
+        } else {
+            true
+        }
+    }
+
+    fn prepare_key_action(&self, key: u8) -> (ActionOrigin, Option<Action>, Option<usize>) {
+        let origin = ActionOrigin::Key {
+            profile: self.config.active_profile,
+            page: self.active_page,
+            index: key,
+        };
+        let Some(binding) = self.current_page().and_then(|page| page.keys.get(&key)) else {
+            return (origin, None, None);
+        };
+        if binding.action != Action::Toggle {
+            return (origin, Some(binding.action.clone()), None);
+        }
+        if binding.states.is_empty() {
+            return (origin, None, None);
+        }
+        let state =
+            (self.toggle_states.get(&origin).copied().unwrap_or(0) + 1) % binding.states.len();
+        (
+            origin,
+            binding.states.get(state).map(|state| state.action.clone()),
+            Some(state),
+        )
+    }
+
+    fn runtime_key_appearance<'a>(
+        &'a self,
+        key: &'a Key,
+        origin: &ActionOrigin,
+    ) -> &'a wsd_core::KeyAppearance {
+        self.toggle_states
+            .get(origin)
+            .and_then(|index| key.states.get(*index))
+            .map_or(&key.appearance, |state| &state.appearance)
+    }
+
+    fn has_dynamic_live_status(&self) -> bool {
+        self.config.profiles.iter().any(|profile| {
+            profile.pages.iter().any(|page| {
+                page.keys.values().any(|key| {
+                    dynamic_live_status(key.appearance.live_status.as_deref())
+                        || key.states.iter().any(|state| {
+                            dynamic_live_status(state.appearance.live_status.as_deref())
+                        })
+                }) || page
+                    .dials
+                    .values()
+                    .any(|dial| dynamic_live_status(dial.appearance.live_status.as_deref()))
+                    || page.touchstrip.as_ref().is_some_and(|strip| {
+                        strip.segments.iter().any(|segment| {
+                            dynamic_live_status(segment.appearance.live_status.as_deref())
+                        })
+                    })
+            })
+        })
+    }
+
+    fn handle_host_release(
+        &mut self,
+        from: &str,
+        request_id: String,
+        action: Action,
+        origin: ActionOrigin,
+    ) {
+        if matches!(action, Action::Hotkey { hold: true, .. })
+            && let Err(error) = self.action_worker.release(ActionJob {
+                request_id: request_id.clone(),
+                requester: from.to_owned(),
+                action,
+                origin,
+            })
+        {
+            self.send_network_message(
+                from,
+                Message::ActionResult {
+                    request_id,
+                    status: ActionResultStatus::Error,
+                    message: Some(error),
+                },
+            );
+        }
+    }
+
+    fn handle_action_finished(&mut self, finished: ActionFinished) {
+        let mut message: String;
+        let status = match finished.result {
+            Ok(report) => {
+                message = report.message();
+                if message.is_empty() {
+                    message = "action completed".into();
+                }
+                for outcome in report.outcomes {
+                    match outcome {
+                        ActionOutcome::Completed(_) => {}
+                        ActionOutcome::OpenPage(page) => {
+                            if self
+                                .current_profile()
+                                .is_some_and(|profile| profile.page(page).is_some())
+                            {
+                                self.active_page = page;
+                                self.render_dirty = true;
+                            } else {
+                                message = "page does not exist in the active profile".into();
+                            }
+                        }
+                        ActionOutcome::SwitchProfile(profile) => {
+                            if self
+                                .config
+                                .profiles
+                                .iter()
+                                .any(|candidate| candidate.id == profile)
+                            {
+                                self.config.active_profile = profile;
+                                self.set_page_from_profile();
+                                message = "profile switched".into();
+                            } else {
+                                message = "profile does not exist".into();
+                            }
+                        }
+                        ActionOutcome::Toggle => {
+                            if let ActionOrigin::Key {
+                                profile,
+                                page,
+                                index,
+                            } = &finished.origin
+                                && self
+                                    .config
+                                    .profiles
+                                    .iter()
+                                    .find(|candidate| candidate.id == *profile)
+                                    .and_then(|profile| profile.page(*page))
+                                    .and_then(|page| page.keys.get(index))
+                                    .is_some_and(|key| !key.states.is_empty())
+                            {
+                                let state_count = self
+                                    .config
+                                    .profiles
+                                    .iter()
+                                    .find(|candidate| candidate.id == *profile)
+                                    .and_then(|profile| profile.page(*page))
+                                    .and_then(|page| page.keys.get(index))
+                                    .map_or(1, |key| key.states.len());
+                                let next = (self
+                                    .toggle_states
+                                    .get(&finished.origin)
+                                    .copied()
+                                    .unwrap_or(0)
+                                    + 1)
+                                    % state_count;
+                                self.toggle_states.insert(finished.origin.clone(), next);
+                                self.render_dirty = true;
+                            }
+                        }
+                        ActionOutcome::SetDeckBrightness(percent) => {
+                            if let Err(error) = self.virtual_deck.set_brightness(percent) {
+                                message = error.to_string();
+                            }
+                            self.render_dirty = true;
+                        }
+                    }
+                }
+                if let Some((origin, state)) = self.pending_toggles.remove(&finished.request_id) {
+                    self.toggle_states.insert(origin, state);
+                    self.render_dirty = true;
+                }
+                self.record_audit(format!(
+                    "action completed for {}: {message}",
+                    finished.requester
+                ));
+                ActionResultStatus::Ok
+            }
+            Err(error) => {
+                self.pending_toggles.remove(&finished.request_id);
+                message = error.clone();
+                self.record_audit(format!("action failed for {}: {error}", finished.requester));
+                ActionResultStatus::Error
+            }
+        };
+        self.push_event_log(message.clone());
+        if status == ActionResultStatus::Ok {
+            self.send_network_message(
+                "*",
+                Message::RenderHint {
+                    profile_id: Some(self.config.active_profile),
+                    page_id: Some(self.active_page),
+                    status: vec![message.clone()],
+                },
+            );
+        }
+        if finished.requester != self.local_device_id {
+            self.send_network_message(
+                &finished.requester,
+                Message::ActionResult {
+                    request_id: finished.request_id,
+                    status,
+                    message: Some(message),
+                },
+            );
+        }
     }
 
     fn receive_permission_request(
@@ -876,137 +1118,184 @@ impl WirelessStreamDeckApp {
             return;
         }
         match (role, message) {
-                (
-                    AppRole::Host,
-                    Message::Hello {
-                        role: peer_role,
-                        device_name,
-                        deck_models,
-                        public_key,
-                        app_version,
-                    },
-                ) => {
-                    let second_host = peer_role == Role::Host;
-                    let incompatible = app_version != env!("CARGO_PKG_VERSION");
-                    if self
-                        .config
-                        .acl
-                        .blocked
-                        .iter()
-                        .any(|device| device.as_str() == from)
-                    {
-                        self.send_network_message(
-                            &from,
-                            Message::Reject {
-                                reason: "blocked".into(),
-                            },
-                        );
-                        self.record_audit(format!("blocked device attempted to join: {from}"));
-                        return;
-                    }
-                    if public_key != from {
-                        self.startup_warning = Some("Hello sender identity did not match".into());
-                        return;
-                    }
-                    if second_host || incompatible {
-                        let reason = if second_host {
-                            "second host"
-                        } else {
-                            "version"
-                        };
-                        self.send_network_message(&from, Message::Reject { reason: reason.into() });
-                        return;
-                    }
-                    if self.network_peers.contains_key(&from) {
-                        self.welcome_network_peer(&from, peer_role);
-                    } else {
-                        self.pending_peers.insert(
-                            from.clone(),
-                            PendingPeer {
-                                role: peer_role,
-                                device_name,
-                                deck_models,
-                                app_version,
-                            },
-                        );
-                        self.network_status = self.t("Device approval required");
-                        self.push_event_log(format!(
-                            "approval required for {} ({peer_role:?})",
-                            self.pending_peers[&from].device_name
-                        ));
-                    }
-                }
-                (AppRole::Host, Message::ConfigSnapshotRequest) => {
+            (
+                AppRole::Host,
+                Message::Hello {
+                    role: peer_role,
+                    device_name,
+                    deck_models,
+                    public_key,
+                    app_version,
+                },
+            ) => {
+                let second_host = peer_role == Role::Host;
+                let incompatible = app_version != env!("CARGO_PKG_VERSION");
+                if self
+                    .config
+                    .acl
+                    .blocked
+                    .iter()
+                    .any(|device| device.as_str() == from)
+                {
                     self.send_network_message(
                         &from,
-                        Message::ConfigSnapshot {
-                            config: self.config.clone(),
-                            revision: self.network_revision,
+                        Message::Reject {
+                            reason: "blocked".into(),
                         },
                     );
+                    self.record_audit(format!("blocked device attempted to join: {from}"));
+                    return;
                 }
-                (AppRole::Host, Message::ConfigPatch { changes, revision }) => {
-                    self.apply_host_config_patch(&from, changes, revision);
+                if public_key != from {
+                    self.startup_warning = Some("Hello sender identity did not match".into());
+                    return;
                 }
-                (AppRole::Host, Message::AssetRequest { sha256 }) => {
-                    if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
-                        self.send_network_asset(&from, sha256, bytes);
+                if second_host || incompatible {
+                    let reason = if second_host {
+                        "second host"
                     } else {
-                        log::warn!("asset {sha256} requested by {from} is not available");
-                    }
+                        "version"
+                    };
+                    self.send_network_message(
+                        &from,
+                        Message::Reject {
+                            reason: reason.into(),
+                        },
+                    );
+                    return;
                 }
-                (
-                    AppRole::Host,
-                    Message::PermissionRequest {
-                        request_id,
-                        scope,
-                        description,
+                if self.network_peers.contains_key(&from) {
+                    self.welcome_network_peer(&from, peer_role);
+                } else {
+                    self.pending_peers.insert(
+                        from.clone(),
+                        PendingPeer {
+                            role: peer_role,
+                            device_name,
+                            deck_models,
+                            app_version,
+                        },
+                    );
+                    self.network_status = self.t("Device approval required");
+                    self.push_event_log(format!(
+                        "approval required for {} ({peer_role:?})",
+                        self.pending_peers[&from].device_name
+                    ));
+                }
+            }
+            (AppRole::Host, Message::ConfigSnapshotRequest) => {
+                self.send_network_message(
+                    &from,
+                    Message::ConfigSnapshot {
+                        config: self.config.clone(),
+                        revision: self.network_revision,
                     },
-                ) => self.receive_permission_request(from, request_id, scope, description),
-                (
-                    AppRole::Host,
-                    Message::PermissionDecision {
-                        request_id,
-                        decision,
-                    },
-                ) => self.process_host_permission_decision(
-                    &request_id,
+                );
+            }
+            (AppRole::Host, Message::ConfigPatch { changes, revision }) => {
+                self.apply_host_config_patch(&from, changes, revision);
+            }
+            (AppRole::Host, Message::AssetRequest { sha256 }) => {
+                if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
+                    self.send_network_asset(&from, sha256, bytes);
+                } else {
+                    log::warn!("asset {sha256} requested by {from} is not available");
+                }
+            }
+            (
+                AppRole::Host,
+                Message::PermissionRequest {
+                    request_id,
+                    scope,
+                    description,
+                },
+            ) => self.receive_permission_request(from, request_id, scope, description),
+            (
+                AppRole::Host,
+                Message::PermissionDecision {
+                    request_id,
                     decision,
-                    from,
-                ),
-                (AppRole::Host, Message::KeyEvent {
+                },
+            ) => self.process_host_permission_decision(&request_id, decision, from),
+            (
+                AppRole::Host,
+                Message::KeyEvent {
                     deck_id,
                     key,
                     pressed,
                     timestamp_ms,
-                }) => {
-                    let action = pressed
-                        .then(|| {
-                            self.current_page()
-                                .and_then(|page| page.keys.get(&key))
-                                .map(|binding| binding.action.clone())
-                        })
-                        .flatten();
-                    self.handle_host_input(
-                        &from,
-                        format!("{from}:{timestamp_ms}:{key}"),
-                        format!(
-                            "deck {deck_id} key {key} {} at {timestamp_ms}",
-                            if pressed { "down" } else { "up" }
-                        ),
-                        action,
-                    );
+                },
+            ) => {
+                let (origin, mut action, toggle_state) = self.prepare_key_action(key);
+                let held_id = (from.clone(), deck_id.clone(), key);
+                if !pressed {
+                    action = self.held_key_actions.remove(&held_id);
                 }
-                (AppRole::Host, Message::DialEvent {
+                let request_id = format!("{from}:{timestamp_ms}:{key}");
+                if pressed {
+                    let held_action = match action.clone() {
+                        Some(action @ Action::Hotkey { hold: true, .. }) => Some(action),
+                        _ => None,
+                    };
+                    let queued = self.handle_host_input(
+                        &from,
+                        request_id,
+                        format!("deck {deck_id} key {key} down at {timestamp_ms}"),
+                        action,
+                        origin,
+                        toggle_state,
+                    );
+                    if queued && let Some(action) = held_action {
+                        self.held_key_actions.insert(held_id, action);
+                    }
+                } else if let Some(action) = action {
+                    self.handle_host_release(&from, request_id, action, origin);
+                }
+            }
+            (
+                AppRole::Host,
+                Message::DialEvent {
                     deck_id,
                     dial,
                     rotation,
                     pressed,
                     timestamp_ms,
-                }) => self.push_event_log(format!(
-                    "{from}: deck {deck_id} dial {dial}, rotate {rotation:?}, pressed {pressed:?}, at {timestamp_ms}"
-                )),
-                (AppRole::Host, Message::TouchEvent {
+                },
+            ) => {
+                let origin = ActionOrigin::Dial {
+                    profile: self.config.active_profile,
+                    page: self.active_page,
+                    index: dial,
+                };
+                let binding = self
+                    .current_page()
+                    .and_then(|page| page.dials.get(&dial))
+                    .cloned();
+                let action = if pressed == Some(true) {
+                    binding.and_then(|dial| dial.press)
+                } else if rotation.is_some_and(|delta| delta > 0) {
+                    binding.and_then(|dial| dial.turn_right)
+                } else if rotation.is_some_and(|delta| delta < 0) {
+                    binding.and_then(|dial| dial.turn_left)
+                } else {
+                    None
+                };
+                if action.is_some() {
+                    self.handle_host_input(
+                        &from,
+                        format!("{from}:{timestamp_ms}:dial:{dial}"),
+                        format!(
+                            "deck {deck_id} dial {dial}, rotate {rotation:?}, pressed {pressed:?}"
+                        ),
+                        action,
+                        origin,
+                        None,
+                    );
+                }
+            }
+            (
+                AppRole::Host,
+                Message::TouchEvent {
                     deck_id,
                     kind,
                     x,
@@ -1014,151 +1303,193 @@ impl WirelessStreamDeckApp {
                     end_x,
                     end_y,
                     timestamp_ms,
-                }) => self.push_event_log(format!(
-                    "{from}: deck {deck_id} touch {kind} {x},{y} -> {end_x:?},{end_y:?} at {timestamp_ms}"
-                )),
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::ConfigSnapshot { config, revision },
-                ) => {
-                    self.network_revision = revision;
-                    let mut authoritative = config;
-                    self.verify_host_acl(&mut authoritative);
-                    let mut merged = authoritative.clone();
-                    let _ = merged.merge_from(&self.config);
-                    self.config = merged;
-                    self.last_synced_config = authoritative;
-                    self.ensure_selection();
-                    self.render_dirty = true;
-                    self.queue_config_save();
-                    self.request_missing_assets_from(None);
-                }
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::ConfigPatch { changes, revision },
-                ) => {
-                    let mut authoritative = self.last_synced_config.clone();
-                    let mut merged = self.config.clone();
-                    match (
-                        apply_config_changes(&mut authoritative, changes.clone()),
-                        apply_config_changes(&mut merged, changes),
-                    ) {
-                        (Ok(_), Ok(report)) => {
-                            self.last_synced_config = authoritative;
-                            self.config = merged;
-                            self.network_revision = self.network_revision.max(revision);
-                            if report.changed() {
-                                self.render_dirty = true;
-                                self.queue_config_save();
-                                self.request_missing_assets_from(None);
-                            }
-                        }
-                        (_, Err(error)) | (Err(error), _) => {
-                            self.network_status = error.to_string();
-                            log::warn!("rejected host config patch: {error}");
-                        }
-                    }
                 },
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::Welcome {
-                        config_revision,
-                        user_level,
-                        ..
-                    },
-                ) => {
-                    self.network_revision = self.network_revision.max(config_revision);
-                    self.is_admin = user_level == Some(UserLevel::Admin);
-                    self.network_status = self.t("Paired");
-                }
-                (AppRole::Client | AppRole::User, Message::Reject { reason }) => {
-                    self.network_status = format!("{}: {reason}", self.t("Connection rejected"));
-                    self.startup_warning = Some(self.network_status.clone());
-                }
-                (AppRole::Client | AppRole::User, Message::Kick) => {
-                    self.network_status = self.t("Removed from room");
-                    self.startup_warning = Some(self.network_status.clone());
-                    if let Some(network) = self.network.as_mut() {
-                        network.close_session();
+            ) => {
+                let origin = ActionOrigin::Touch {
+                    profile: self.config.active_profile,
+                    page: self.active_page,
+                };
+                let touchstrip = self.current_page().and_then(|page| page.touchstrip.clone());
+                let action = match kind.as_str() {
+                    "swipe" if end_x.is_some_and(|end_x| end_x > x) => {
+                        touchstrip.and_then(|strip| strip.swipe_right)
                     }
-                }
-                (AppRole::Client | AppRole::User, Message::ActionResult {
-                    status,
-                    message,
-                    ..
-                }) => self.push_event_log(format!("{status:?}: {}", message.unwrap_or_default())),
-                (AppRole::Client | AppRole::User, Message::AssetRequest { sha256 }) => {
-                    if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
-                        self.send_network_asset(&from, sha256, bytes);
+                    "swipe" if end_x.is_some_and(|end_x| end_x < x) => {
+                        touchstrip.and_then(|strip| strip.swipe_left)
                     }
-                }
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::PermissionRequest {
-                        request_id,
-                        scope,
-                        description,
-                    },
-                ) => self.receive_permission_request(from, request_id, scope, description),
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::PermissionGranted { scope, .. },
-                ) => {
-                    self.network_status = format!("{}: {scope}", self.t("Permission granted"));
-                }
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::PermissionDenied { reason, .. },
-                ) => {
-                    self.network_status = format!("{}: {reason}", self.t("Permission denied"));
-                }
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::PermissionExpired { scope },
-                ) => {
-                    self.network_status = format!("{}: {scope}", self.t("Permission expired"));
-                }
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::PermissionRevoked { scope },
-                ) => {
-                    self.network_status = format!("{}: {scope}", self.t("Permission revoked"));
-                }
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::AclUpdate { entries },
-                ) => {
-                    let Some(host) = self
-                        .network
-                        .as_ref()
-                        .and_then(NetworkWorker::host_public_key)
-                        .map(str::to_owned)
-                    else {
-                        self.network_status = self.t("Host key unavailable");
-                        return;
-                    };
-                    let valid = entries
-                        .into_iter()
-                        .filter(|entry| verify_acl_entry(&host, entry).unwrap_or(false))
-                        .collect::<Vec<_>>();
-                    self.config.acl.entries = valid;
-                    self.queue_config_save();
-                }
-                (
-                    AppRole::Client | AppRole::User,
-                    Message::SetAdmin { device_id, admin },
-                ) if device_id.as_str() == self.local_device_id => {
-                    self.is_admin = admin;
-                    self.network_status = if admin {
-                        self.t("Admin access granted")
-                    } else {
-                        self.t("Admin access revoked")
-                    };
-                }
-                (_, message) => {
-                    log::debug!("unhandled network message from {from}: {message:?}");
+                    _ if kind.starts_with("tap") || kind == "long" => {
+                        let segment = kind
+                            .split_once(':')
+                            .and_then(|(_, index)| index.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        touchstrip
+                            .and_then(|strip| strip.segments.get(segment).cloned())
+                            .and_then(|segment| segment.tap)
+                    }
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    self.handle_host_input(
+                        &from,
+                        format!("{from}:{timestamp_ms}:touch:{kind}"),
+                        format!("deck {deck_id} touch {kind} {x},{y} -> {end_x:?},{end_y:?}"),
+                        Some(action),
+                        origin,
+                        None,
+                    );
                 }
             }
+            (AppRole::Client | AppRole::User, Message::ConfigSnapshot { config, revision }) => {
+                self.network_revision = revision;
+                let mut authoritative = config;
+                self.verify_host_acl(&mut authoritative);
+                let mut merged = authoritative.clone();
+                let _ = merged.merge_from(&self.config);
+                self.config = merged;
+                self.last_synced_config = authoritative;
+                self.ensure_selection();
+                self.render_dirty = true;
+                self.queue_config_save();
+                self.request_missing_assets_from(None);
+            }
+            (AppRole::Client | AppRole::User, Message::ConfigPatch { changes, revision }) => {
+                let mut authoritative = self.last_synced_config.clone();
+                let mut merged = self.config.clone();
+                match (
+                    apply_config_changes(&mut authoritative, changes.clone()),
+                    apply_config_changes(&mut merged, changes),
+                ) {
+                    (Ok(_), Ok(report)) => {
+                        self.last_synced_config = authoritative;
+                        self.config = merged;
+                        self.network_revision = self.network_revision.max(revision);
+                        if report.changed() {
+                            self.render_dirty = true;
+                            self.queue_config_save();
+                            self.request_missing_assets_from(None);
+                        }
+                    }
+                    (_, Err(error)) | (Err(error), _) => {
+                        self.network_status = error.to_string();
+                        log::warn!("rejected host config patch: {error}");
+                    }
+                }
+            }
+            (
+                AppRole::Client | AppRole::User,
+                Message::Welcome {
+                    config_revision,
+                    user_level,
+                    ..
+                },
+            ) => {
+                self.network_revision = self.network_revision.max(config_revision);
+                self.is_admin = user_level == Some(UserLevel::Admin);
+                self.network_status = self.t("Paired");
+            }
+            (AppRole::Client | AppRole::User, Message::Reject { reason }) => {
+                self.network_status = format!("{}: {reason}", self.t("Connection rejected"));
+                self.startup_warning = Some(self.network_status.clone());
+            }
+            (AppRole::Client | AppRole::User, Message::Kick) => {
+                self.network_status = self.t("Removed from room");
+                self.startup_warning = Some(self.network_status.clone());
+                if let Some(network) = self.network.as_mut() {
+                    network.close_session();
+                }
+            }
+            (
+                AppRole::Client | AppRole::User,
+                Message::ActionResult {
+                    status, message, ..
+                },
+            ) => self.push_event_log(format!("{status:?}: {}", message.unwrap_or_default())),
+            (AppRole::Client | AppRole::User, Message::AssetRequest { sha256 }) => {
+                if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
+                    self.send_network_asset(&from, sha256, bytes);
+                }
+            }
+            (
+                AppRole::Client | AppRole::User,
+                Message::PermissionRequest {
+                    request_id,
+                    scope,
+                    description,
+                },
+            ) => self.receive_permission_request(from, request_id, scope, description),
+            (AppRole::Client | AppRole::User, Message::PermissionGranted { scope, .. }) => {
+                self.network_status = format!("{}: {scope}", self.t("Permission granted"));
+            }
+            (AppRole::Client | AppRole::User, Message::PermissionDenied { reason, .. }) => {
+                self.network_status = format!("{}: {reason}", self.t("Permission denied"));
+            }
+            (AppRole::Client | AppRole::User, Message::PermissionExpired { scope }) => {
+                self.network_status = format!("{}: {scope}", self.t("Permission expired"));
+            }
+            (AppRole::Client | AppRole::User, Message::PermissionRevoked { scope }) => {
+                self.network_status = format!("{}: {scope}", self.t("Permission revoked"));
+            }
+            (AppRole::Client | AppRole::User, Message::AclUpdate { entries }) => {
+                let Some(host) = self
+                    .network
+                    .as_ref()
+                    .and_then(NetworkWorker::host_public_key)
+                    .map(str::to_owned)
+                else {
+                    self.network_status = self.t("Host key unavailable");
+                    return;
+                };
+                let valid = entries
+                    .into_iter()
+                    .filter(|entry| verify_acl_entry(&host, entry).unwrap_or(false))
+                    .collect::<Vec<_>>();
+                self.config.acl.entries = valid;
+                self.queue_config_save();
+            }
+            (
+                AppRole::Client | AppRole::User,
+                Message::RenderHint {
+                    profile_id,
+                    page_id,
+                    status,
+                },
+            ) => {
+                if let Some(profile_id) = profile_id
+                    && self
+                        .config
+                        .profiles
+                        .iter()
+                        .any(|profile| profile.id == profile_id)
+                {
+                    self.config.active_profile = profile_id;
+                }
+                if let Some(page_id) = page_id
+                    && self
+                        .current_profile()
+                        .is_some_and(|profile| profile.page(page_id).is_some())
+                {
+                    self.active_page = page_id;
+                }
+                if let Some(status) = status.first() {
+                    self.network_status = status.clone();
+                    self.push_event_log(format!("host: {status}"));
+                }
+                self.render_dirty = true;
+            }
+            (AppRole::Client | AppRole::User, Message::SetAdmin { device_id, admin })
+                if device_id.as_str() == self.local_device_id =>
+            {
+                self.is_admin = admin;
+                self.network_status = if admin {
+                    self.t("Admin access granted")
+                } else {
+                    self.t("Admin access revoked")
+                };
+            }
+            (_, message) => {
+                log::debug!("unhandled network message from {from}: {message:?}");
+            }
+        }
     }
 
     fn send_network_message(&self, recipient: &str, message: Message) {
@@ -1453,6 +1784,10 @@ impl WirelessStreamDeckApp {
 
     fn process_background(&mut self, ctx: &egui::Context) {
         self.expire_permissions();
+        let actions = self.action_worker.poll();
+        for finished in actions {
+            self.handle_action_finished(finished);
+        }
         let network_updates = self
             .network
             .as_mut()
@@ -1547,6 +1882,7 @@ impl WirelessStreamDeckApp {
             self.virtual_deck =
                 VirtualDeck::new("local-virtual-deck", self.settings.virtual_model.clone());
             self.textures.clear();
+            self.touchstrip_texture = None;
         }
 
         let Some(page) = self.current_page().cloned() else {
@@ -1560,14 +1896,18 @@ impl WirelessStreamDeckApp {
                 self.textures.remove(&key);
                 continue;
             };
-            let media_bytes = key_data
-                .appearance
+            let origin = ActionOrigin::Key {
+                profile: self.config.active_profile,
+                page: self.active_page,
+                index: key,
+            };
+            let appearance = self.runtime_key_appearance(key_data, &origin);
+            let media_bytes = appearance
                 .image
                 .as_ref()
                 .and_then(|asset| self.asset_bytes(asset));
             let media = media_bytes.as_deref().map(|bytes| {
-                match key_data
-                    .appearance
+                match appearance
                     .image
                     .as_ref()
                     .and_then(|asset| asset.media_type.as_deref())
@@ -1579,9 +1919,9 @@ impl WirelessStreamDeckApp {
             match self.renderer.render(
                 u32::from(width),
                 u32::from(height),
-                &key_data.appearance,
+                appearance,
                 media,
-                key_data.appearance.live_status.as_deref(),
+                appearance.live_status.as_deref(),
             ) {
                 Ok(animation) => {
                     if let Err(error) = self.virtual_deck.set_key_animation(key, animation) {
@@ -1589,6 +1929,57 @@ impl WirelessStreamDeckApp {
                     }
                 }
                 Err(error) => self.startup_warning = Some(error.to_string()),
+            }
+        }
+        if let Some((width, height)) = self.virtual_deck.touchstrip_size() {
+            match page.touchstrip.as_ref() {
+                Some(touchstrip) if !touchstrip.segments.is_empty() => {
+                    let media_bytes = touchstrip
+                        .segments
+                        .iter()
+                        .map(|segment| {
+                            segment
+                                .appearance
+                                .image
+                                .as_ref()
+                                .and_then(|asset| self.asset_bytes(asset))
+                        })
+                        .collect::<Vec<_>>();
+                    let segments = touchstrip
+                        .segments
+                        .iter()
+                        .zip(media_bytes.iter())
+                        .map(|(segment, bytes)| {
+                            let media = bytes.as_deref().map(|bytes| {
+                                if segment
+                                    .appearance
+                                    .image
+                                    .as_ref()
+                                    .and_then(|asset| asset.media_type.as_deref())
+                                    == Some("image/gif")
+                                {
+                                    KeyMedia::Gif(bytes)
+                                } else {
+                                    KeyMedia::Raster(bytes)
+                                }
+                            });
+                            (&segment.appearance, media)
+                        })
+                        .collect::<Vec<_>>();
+                    match self.renderer.render_touchstrip(width, height, &segments) {
+                        Ok(frame) => {
+                            if let Err(error) = self.virtual_deck.set_touchstrip(frame) {
+                                self.startup_warning = Some(error.to_string());
+                            }
+                        }
+                        Err(error) => self.startup_warning = Some(error.to_string()),
+                    }
+                }
+                _ => {
+                    if let Err(error) = self.virtual_deck.clear_touchstrip() {
+                        self.startup_warning = Some(error.to_string());
+                    }
+                }
             }
         }
         self.sync_textures(ctx);
@@ -1629,9 +2020,32 @@ impl WirelessStreamDeckApp {
                 }
             }
         }
+        if let Some(frame) = self.virtual_deck.touchstrip_frame() {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [frame.width() as usize, frame.height() as usize],
+                frame.as_raw(),
+            );
+            match self.touchstrip_texture.as_mut() {
+                Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                None => {
+                    self.touchstrip_texture = Some(ctx.load_texture(
+                        "wireless-stream-deck-touchstrip",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+        } else {
+            self.touchstrip_texture = None;
+        }
     }
 
     fn tick_virtual(&mut self, ctx: &egui::Context) {
+        if Instant::now() >= self.next_live_refresh && self.has_dynamic_live_status() {
+            self.render_dirty = true;
+            self.next_live_refresh = Instant::now() + Duration::from_secs(1);
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         match self.virtual_deck.tick(Instant::now()) {
             Ok(changed) if !changed.is_empty() => {
                 self.sync_textures(ctx);
@@ -1819,6 +2233,11 @@ impl WirelessStreamDeckApp {
                 }
                 if ui.button(self.t("Save")).clicked() {
                     self.save_all();
+                }
+                if self.settings.role == Some(AppRole::Host)
+                    && ui.button(self.t("Cancel action")).clicked()
+                {
+                    self.action_worker.cancel_current();
                 }
                 ui.label(&self.network_status);
                 if !self.save_status.is_empty() {
@@ -2109,6 +2528,7 @@ impl WirelessStreamDeckApp {
         let none_label = self.t("None");
         let drop_label = self.t("Drop PNG, JPEG, or GIF here");
         let action_label = self.t("Action");
+        let live_status_label = self.t("Live status (clock/date)");
         let icon_names = fastframe_icons::lucide::ALL
             .iter()
             .map(|(name, _)| *name)
@@ -2171,6 +2591,16 @@ impl WirelessStreamDeckApp {
                     }
                 });
 
+            let mut live_status = key.appearance.live_status.clone().unwrap_or_default();
+            if ui
+                .text_edit_singleline(&mut live_status)
+                .on_hover_text(live_status_label)
+                .changed()
+            {
+                key.appearance.live_status =
+                    (!live_status.trim().is_empty()).then_some(live_status);
+                changed = true;
+            }
             ui.label(drop_label);
             ui.add_space(10.0);
             ui.separator();
@@ -2214,13 +2644,22 @@ impl WirelessStreamDeckApp {
             );
             ui.painter()
                 .rect_filled(strip.rect, 6.0, ui.visuals().widgets.inactive.bg_fill);
-            ui.painter().text(
-                strip.rect.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("{}x{}", size.0, size.1),
-                egui::FontId::monospace(13.0),
-                ui.visuals().text_color(),
-            );
+            if let Some(texture) = self.touchstrip_texture.as_ref() {
+                ui.painter().image(
+                    texture.id(),
+                    strip.rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            } else {
+                ui.painter().text(
+                    strip.rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}x{}", size.0, size.1),
+                    egui::FontId::monospace(13.0),
+                    ui.visuals().text_color(),
+                );
+            }
             if let Some(position) = strip.interact_pointer_pos() {
                 let x =
                     ((position.x - strip.rect.left()) / strip.rect.width() * size.0 as f32) as u16;
@@ -2250,7 +2689,131 @@ impl WirelessStreamDeckApp {
         }
     }
 
+    fn handle_local_deck_event(&mut self, deck_id: &str, event: DeckEvent) {
+        let timestamp_ms = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        let Ok(timestamp_ms) = i64::try_from(timestamp_ms) else {
+            return;
+        };
+        let requester = self.local_device_id.clone();
+        match event {
+            DeckEvent::KeyDown(key) | DeckEvent::KeyUp(key) => {
+                let (origin, action, toggle_state) = self.prepare_key_action(key);
+                let held_id = (requester.clone(), deck_id.to_owned(), key);
+                let request_id = format!("{requester}:{timestamp_ms}:{key}");
+                if matches!(event, DeckEvent::KeyDown(_)) {
+                    let held_action = match action.clone() {
+                        Some(action @ Action::Hotkey { hold: true, .. }) => Some(action),
+                        _ => None,
+                    };
+                    let queued = self.handle_host_input(
+                        &requester,
+                        request_id,
+                        format!("local deck {deck_id} key {key}"),
+                        action,
+                        origin,
+                        toggle_state,
+                    );
+                    if queued && let Some(action) = held_action {
+                        self.held_key_actions.insert(held_id, action);
+                    }
+                } else if let Some(held_action) = self.held_key_actions.remove(&held_id) {
+                    self.handle_host_release(&requester, request_id, held_action, origin);
+                }
+            }
+            DeckEvent::DialDown(dial) | DeckEvent::DialRotate { dial, .. } => {
+                let binding = self
+                    .current_page()
+                    .and_then(|page| page.dials.get(&dial))
+                    .cloned();
+                let action = match event {
+                    DeckEvent::DialDown(_) => binding.and_then(|dial| dial.press),
+                    DeckEvent::DialRotate { delta, .. } if delta < 0 => {
+                        binding.and_then(|dial| dial.turn_left)
+                    }
+                    DeckEvent::DialRotate { delta, .. } if delta > 0 => {
+                        binding.and_then(|dial| dial.turn_right)
+                    }
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    self.handle_host_input(
+                        &requester,
+                        format!("{requester}:{timestamp_ms}:dial:{dial}"),
+                        format!("local deck {deck_id} dial {dial}"),
+                        Some(action),
+                        ActionOrigin::Dial {
+                            profile: self.config.active_profile,
+                            page: self.active_page,
+                            index: dial,
+                        },
+                        None,
+                    );
+                }
+            }
+            DeckEvent::TouchPress(position) | DeckEvent::TouchLongPress(position) => {
+                let width = self.virtual_deck.touchstrip_size().map_or(1, |size| size.0);
+                let segment = self.touch_segment(position.x, width);
+                let action = self
+                    .current_page()
+                    .and_then(|page| page.touchstrip.as_ref())
+                    .and_then(|strip| strip.segments.get(segment))
+                    .and_then(|segment| segment.tap.clone());
+                if let Some(action) = action {
+                    self.handle_host_input(
+                        &requester,
+                        format!("{requester}:{timestamp_ms}:touch:{segment}"),
+                        format!("local deck {deck_id} touch {segment}"),
+                        Some(action),
+                        ActionOrigin::Touch {
+                            profile: self.config.active_profile,
+                            page: self.active_page,
+                        },
+                        None,
+                    );
+                }
+            }
+            DeckEvent::TouchSwipe { from, to } => {
+                let action = if to.x > from.x {
+                    self.current_page()
+                        .and_then(|page| page.touchstrip.as_ref())
+                        .and_then(|strip| strip.swipe_right.clone())
+                } else {
+                    self.current_page()
+                        .and_then(|page| page.touchstrip.as_ref())
+                        .and_then(|strip| strip.swipe_left.clone())
+                };
+                if let Some(action) = action {
+                    self.handle_host_input(
+                        &requester,
+                        format!("{requester}:{timestamp_ms}:swipe"),
+                        format!("local deck {deck_id} swipe"),
+                        Some(action),
+                        ActionOrigin::Touch {
+                            profile: self.config.active_profile,
+                            page: self.active_page,
+                        },
+                        None,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn touch_segment(&self, x: u16, width: u32) -> usize {
+        let segments = self
+            .current_page()
+            .and_then(|page| page.touchstrip.as_ref())
+            .map_or(1, |strip| strip.segments.len());
+        ((u64::from(x) * segments as u64) / u64::from(width.max(1))).min((segments - 1) as u64)
+            as usize
+    }
+
     fn forward_deck_event(&mut self, deck_id: &str, event: DeckEvent) {
+        if self.settings.role == Some(AppRole::Host) {
+            self.handle_local_deck_event(deck_id, event);
+            return;
+        }
         if self.settings.role != Some(AppRole::Client) && self.settings.role != Some(AppRole::User)
         {
             return;
@@ -2306,7 +2869,13 @@ impl WirelessStreamDeckApp {
             }
             DeckEvent::TouchPress(position) => Message::TouchEvent {
                 deck_id: deck_id.into(),
-                kind: "tap".into(),
+                kind: format!(
+                    "tap:{}",
+                    self.touch_segment(
+                        position.x,
+                        self.virtual_deck.touchstrip_size().map_or(1, |size| size.0),
+                    )
+                ),
                 x: position.x,
                 y: position.y,
                 end_x: None,
@@ -2315,7 +2884,13 @@ impl WirelessStreamDeckApp {
             },
             DeckEvent::TouchLongPress(position) => Message::TouchEvent {
                 deck_id: deck_id.into(),
-                kind: "long".into(),
+                kind: format!(
+                    "long:{}",
+                    self.touch_segment(
+                        position.x,
+                        self.virtual_deck.touchstrip_size().map_or(1, |size| size.0),
+                    )
+                ),
                 x: position.x,
                 y: position.y,
                 end_x: None,
@@ -3020,6 +3595,16 @@ fn short_device_id(device_id: &str) -> String {
     }
 }
 
+fn dynamic_live_status(status: Option<&str>) -> bool {
+    matches!(
+        status
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("clock" | "{clock}" | "date" | "{date}")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use fastframe_dirs::Dirs;
@@ -3332,5 +3917,81 @@ mod tests {
             ),
             PermissionStatus::Required
         );
+    }
+
+    #[test]
+    fn local_host_actions_apply_navigation_and_toggle_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        let profile_id = app.config.active_profile;
+        let page = Page::new("Second", DeviceId::from("host"));
+        let page_id = page.id;
+        app.config.active_profile_mut().unwrap().pages.push(page);
+        app.current_page_mut().unwrap().keys.insert(
+            0,
+            Key {
+                action: Action::OpenPage { page: page_id },
+                ..Key::default()
+            },
+        );
+        app.handle_local_deck_event("local", DeckEvent::KeyDown(0));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let finished = app.action_worker.poll();
+            if !finished.is_empty() {
+                for result in finished {
+                    app.handle_action_finished(result);
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "local action did not complete");
+            std::thread::yield_now();
+        }
+        assert_eq!(app.active_page, page_id);
+
+        app.current_page_mut().unwrap().keys.insert(
+            1,
+            Key {
+                action: Action::Toggle,
+                states: vec![
+                    wsd_core::KeyState {
+                        name: "Off".into(),
+                        action: Action::None,
+                        appearance: wsd_core::KeyAppearance {
+                            title: "Off".into(),
+                            ..wsd_core::KeyAppearance::default()
+                        },
+                    },
+                    wsd_core::KeyState {
+                        name: "On".into(),
+                        action: Action::None,
+                        appearance: wsd_core::KeyAppearance {
+                            title: "On".into(),
+                            ..wsd_core::KeyAppearance::default()
+                        },
+                    },
+                ],
+                ..Key::default()
+            },
+        );
+        app.handle_local_deck_event("local", DeckEvent::KeyDown(1));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let finished = app.action_worker.poll();
+            if !finished.is_empty() {
+                for result in finished {
+                    app.handle_action_finished(result);
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "toggle action did not complete");
+            std::thread::yield_now();
+        }
+        let origin = ActionOrigin::Key {
+            profile: profile_id,
+            page: page_id,
+            index: 1,
+        };
+        assert_eq!(app.toggle_states.get(&origin), Some(&1));
     }
 }

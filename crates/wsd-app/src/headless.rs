@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 use wsd_actions::{
-    PermissionStatus, change_scopes, consume_once, permission_status, remove_expired,
-    sensitive_scopes,
+    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, PermissionStatus,
+    change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
-    AclEntry, AclGrant, AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId,
+    AclEntry, AclGrant, Action, AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId,
+    PageId,
 };
 #[cfg(test)]
 use wsd_core::{DeckModel, DeviceLayout};
@@ -93,6 +94,7 @@ enum PairingInput {
 
 struct HeadlessState {
     config: Config,
+    active_page: PageId,
     revision: u64,
     pairing: PairingKeypad,
     status: String,
@@ -104,6 +106,10 @@ struct HeadlessState {
     pending_permissions: BTreeMap<String, HeadlessPendingPermission>,
     audit_log: VecDeque<String>,
     restart_requested: bool,
+    toggle_states: BTreeMap<ActionOrigin, usize>,
+    pending_toggles: BTreeMap<String, (ActionOrigin, usize)>,
+    pending_brightness: Option<u8>,
+    held_key_actions: BTreeMap<(String, String, u8), Action>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +126,24 @@ struct HeadlessPendingPermission {
     scopes: Vec<String>,
     received_at: Instant,
     deferred: Option<HeadlessDeferred>,
+}
+
+struct HeadlessActionRequest {
+    requester: String,
+    request_id: String,
+    description: String,
+    action: Option<Action>,
+    origin: ActionOrigin,
+    toggle_state: Option<usize>,
+}
+
+struct HeadlessDeckContext<'a> {
+    paths: &'a AppPaths,
+    network: Option<&'a NetworkWorker>,
+    action_worker: &'a ActionWorker,
+    local_device_id: &'a str,
+    state: &'a mut HeadlessState,
+    touch_width: Option<u32>,
 }
 
 impl HeadlessState {
@@ -139,8 +163,12 @@ impl HeadlessState {
                 Config::default()
             }
         };
+        let active_page = config
+            .active_profile()
+            .map_or(PageId::nil(), |profile| profile.home);
         Self {
             config,
+            active_page,
             revision: if role == AppRole::Host {
                 initial_network_revision()
             } else {
@@ -159,6 +187,10 @@ impl HeadlessState {
                 .map(|contents| contents.lines().map(str::to_owned).collect())
                 .unwrap_or_default(),
             restart_requested: false,
+            toggle_states: BTreeMap::new(),
+            pending_toggles: BTreeMap::new(),
+            pending_brightness: None,
+            held_key_actions: BTreeMap::new(),
         }
     }
 }
@@ -171,7 +203,9 @@ pub fn run_headless(
     if settings.role.is_none() {
         settings.role = Some(AppRole::Client);
     }
-    DeviceIdentity::load_or_create(&paths.identity_file())?;
+    let identity = DeviceIdentity::load_or_create(&paths.identity_file())?;
+    let local_device_id = identity.device_id();
+    let action_worker = ActionWorker::new().map_err(std::io::Error::other)?;
     println!(
         "Wireless Stream Deck {} is running in headless mode.",
         env!("CARGO_PKG_VERSION")
@@ -242,6 +276,7 @@ pub fn run_headless(
                 &mut network,
                 update,
                 settings.role.unwrap_or_default(),
+                &action_worker,
             );
             if settings.role == Some(AppRole::Host)
                 && !pair_code_requested
@@ -272,10 +307,22 @@ pub fn run_headless(
             network.as_ref(),
             settings.role.unwrap_or_default(),
         );
+        for finished in action_worker.poll() {
+            handle_headless_action_finished(
+                paths,
+                &mut state,
+                network.as_ref(),
+                &local_device_id,
+                finished,
+            );
+        }
         for id in registry.ids() {
             let Some(deck) = registry.get_mut(&id) else {
                 continue;
             };
+            if let Some(percent) = state.pending_brightness {
+                deck.set_brightness(percent)?;
+            }
             let key_count = deck.layout().key_count;
             for event in deck.poll_events(POLL_INTERVAL)? {
                 if let DeckEvent::KeyDown(key) = event {
@@ -329,10 +376,17 @@ pub fn run_headless(
                     continue;
                 }
                 forward_deck_event(
-                    network.as_ref(),
                     &id,
                     event,
                     settings.role.unwrap_or_default(),
+                    &mut HeadlessDeckContext {
+                        paths,
+                        network: network.as_ref(),
+                        action_worker: &action_worker,
+                        local_device_id: &local_device_id,
+                        state: &mut state,
+                        touch_width: deck.touchstrip_size().map(|size| size.0),
+                    },
                 );
             }
             deck.tick(Instant::now())?;
@@ -340,6 +394,7 @@ pub fn run_headless(
                 render_deck(deck, &renderer, paths, &state, network.as_ref())?;
             }
         }
+        state.pending_brightness = None;
         if state.render_dirty {
             state.render_dirty = false;
         }
@@ -355,6 +410,7 @@ fn handle_network_update(
     network: &mut Option<NetworkWorker>,
     update: NetworkUpdate,
     role: AppRole,
+    action_worker: &ActionWorker,
 ) {
     match update {
         NetworkUpdate::RoomReady(room) => {
@@ -383,7 +439,15 @@ fn handle_network_update(
             state.render_dirty = true;
         }
         NetworkUpdate::Session(SessionEvent::Message { from, message }) => {
-            handle_message(paths, state, network.as_ref(), from, message, role);
+            handle_message(
+                paths,
+                state,
+                network.as_ref(),
+                action_worker,
+                from,
+                message,
+                role,
+            );
         }
         NetworkUpdate::Session(SessionEvent::Asset { sha256, bytes }) => {
             if let Err(error) = save_asset(paths, state, &sha256, bytes.clone()) {
@@ -412,6 +476,7 @@ fn handle_message(
     paths: &AppPaths,
     state: &mut HeadlessState,
     network: Option<&NetworkWorker>,
+    action_worker: &ActionWorker,
     from: String,
     message: Message,
     role: AppRole,
@@ -426,6 +491,10 @@ fn handle_message(
     match message {
         Message::ConfigSnapshot { config, revision } => {
             state.config = config;
+            state.active_page = state
+                .config
+                .active_profile()
+                .map_or(PageId::nil(), |profile| profile.home);
             state.revision = revision;
             state.status = format!("Config revision {revision}");
             state.render_dirty = true;
@@ -533,6 +602,33 @@ fn handle_message(
             log::info!("headless action result: {}", state.status);
             state.render_dirty = true;
         }
+        Message::RenderHint {
+            profile_id,
+            page_id,
+            status,
+        } if role != AppRole::Host => {
+            if let Some(profile_id) = profile_id
+                && state
+                    .config
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.id == profile_id)
+            {
+                state.config.active_profile = profile_id;
+            }
+            if let Some(page_id) = page_id
+                && state
+                    .config
+                    .active_profile()
+                    .is_some_and(|profile| profile.page(page_id).is_some())
+            {
+                state.active_page = page_id;
+            }
+            if let Some(status) = status.first() {
+                state.status = status.clone();
+            }
+            state.render_dirty = true;
+        }
         Message::KeyEvent {
             deck_id,
             key,
@@ -543,19 +639,36 @@ fn handle_message(
                 "headless host received key {key} {} from {deck_id} at {timestamp_ms}",
                 if pressed { "down" } else { "up" }
             );
-            let action = pressed
-                .then(|| {
-                    state
-                        .config
-                        .active_profile()
-                        .and_then(|profile| profile.page(profile.home))
-                        .and_then(|page| page.keys.get(&key))
-                        .map(|binding| binding.action.clone())
-                })
-                .flatten();
-            let scopes = match action.as_ref().map(sensitive_scopes).transpose() {
-                Ok(Some(scopes)) => scopes,
-                Ok(None) => Vec::new(),
+            let (origin, action, toggle_state) = prepare_headless_key_action(state, key);
+            let held_id = (from.clone(), deck_id.clone(), key);
+            let request_id = format!("{from}:{timestamp_ms}:{key}");
+            if !pressed {
+                if let Some(action) = state.held_key_actions.remove(&held_id)
+                    && let Err(error) = action_worker.release(ActionJob {
+                        request_id,
+                        requester: from,
+                        action,
+                        origin,
+                    })
+                {
+                    log::warn!("could not release held action: {error}");
+                }
+                return;
+            }
+            let Some(action) = action else {
+                send_message(
+                    network,
+                    &from,
+                    Message::ActionResult {
+                        request_id,
+                        status: ActionResultStatus::Error,
+                        message: Some("no action is configured".into()),
+                    },
+                );
+                return;
+            };
+            let scopes = match sensitive_scopes(&action) {
+                Ok(scopes) => scopes,
                 Err(error) => {
                     record_headless_audit(paths, state, format!("invalid action scope: {error}"));
                     return;
@@ -597,15 +710,29 @@ fn handle_message(
                 state,
                 format!("authorized key input from {from} on {deck_id}:{key}"),
             );
-            send_message(
-                network,
-                &from,
-                Message::ActionResult {
-                    request_id: format!("{from}:{timestamp_ms}:{key}"),
-                    status: ActionResultStatus::Ok,
-                    message: Some("input authorized".into()),
-                },
-            );
+            if let Some(toggle_state) = toggle_state {
+                state
+                    .pending_toggles
+                    .insert(request_id.clone(), (origin.clone(), toggle_state));
+            }
+            let held_action = match action.clone() {
+                action @ Action::Hotkey { hold: true, .. } => Some(action),
+                _ => None,
+            };
+            if let Err(error) = action_worker.execute(ActionJob {
+                request_id,
+                requester: from.clone(),
+                action,
+                origin,
+            }) {
+                state
+                    .pending_toggles
+                    .remove(&format!("{from}:{timestamp_ms}:{key}"));
+                state.status = error.clone();
+                record_headless_audit(paths, state, format!("action dispatch failed: {error}"));
+            } else if let Some(action) = held_action {
+                state.held_key_actions.insert(held_id, action);
+            }
         }
         Message::DialEvent {
             deck_id,
@@ -614,17 +741,42 @@ fn handle_message(
             pressed,
             timestamp_ms,
         } if role == AppRole::Host => {
-            log::info!(
-                "headless host received dial {dial} from {deck_id}: rotation {rotation:?}, pressed {pressed:?} at {timestamp_ms}"
-            );
-            send_message(
+            let binding = state
+                .config
+                .active_profile()
+                .and_then(|profile| profile.page(profile.home))
+                .and_then(|page| page.dials.get(&dial))
+                .cloned();
+            let action = if pressed == Some(true) {
+                binding.and_then(|dial| dial.press)
+            } else if rotation.is_some_and(|delta| delta > 0) {
+                binding.and_then(|dial| dial.turn_right)
+            } else if rotation.is_some_and(|delta| delta < 0) {
+                binding.and_then(|dial| dial.turn_left)
+            } else {
+                None
+            };
+            dispatch_headless_host_action(
+                paths,
+                state,
                 network,
-                &from,
-                Message::ActionResult {
-                    request_id: format!("{from}:{timestamp_ms}:{dial}"),
-                    status: ActionResultStatus::Ok,
-                    message: Some("input received".into()),
+                action_worker,
+                HeadlessActionRequest {
+                    requester: from.clone(),
+                    request_id: format!("{from}:{timestamp_ms}:dial:{dial}"),
+                    description: format!("deck {deck_id} dial {dial}"),
+                    action,
+                    origin: ActionOrigin::Dial {
+                        profile: state.config.active_profile,
+                        page: state
+                            .config
+                            .active_profile()
+                            .map_or(PageId::nil(), |profile| profile.home),
+                        index: dial,
+                    },
+                    toggle_state: None,
                 },
+                true,
             );
         }
         Message::TouchEvent {
@@ -632,20 +784,53 @@ fn handle_message(
             kind,
             x,
             y,
+            end_x,
             timestamp_ms,
             ..
         } if role == AppRole::Host => {
-            log::info!(
-                "headless host received touch {kind} at {x},{y} from {deck_id} at {timestamp_ms}"
-            );
-            send_message(
+            let touchstrip = state
+                .config
+                .active_profile()
+                .and_then(|profile| profile.page(profile.home))
+                .and_then(|page| page.touchstrip.clone());
+            let action = match kind.as_str() {
+                "swipe" if end_x.is_some_and(|end_x| end_x > x) => {
+                    touchstrip.and_then(|strip| strip.swipe_right)
+                }
+                "swipe" if end_x.is_some_and(|end_x| end_x < x) => {
+                    touchstrip.and_then(|strip| strip.swipe_left)
+                }
+                _ if kind.starts_with("tap") || kind.starts_with("long") => {
+                    let segment = kind
+                        .split_once(':')
+                        .and_then(|(_, index)| index.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    touchstrip
+                        .and_then(|strip| strip.segments.get(segment).cloned())
+                        .and_then(|segment| segment.tap)
+                }
+                _ => None,
+            };
+            dispatch_headless_host_action(
+                paths,
+                state,
                 network,
-                &from,
-                Message::ActionResult {
-                    request_id: format!("{from}:{timestamp_ms}:{kind}"),
-                    status: ActionResultStatus::Ok,
-                    message: Some("input received".into()),
+                action_worker,
+                HeadlessActionRequest {
+                    requester: from.clone(),
+                    request_id: format!("{from}:{timestamp_ms}:touch:{kind}"),
+                    description: format!("deck {deck_id} touch {kind} at {x},{y}"),
+                    action,
+                    origin: ActionOrigin::Touch {
+                        profile: state.config.active_profile,
+                        page: state
+                            .config
+                            .active_profile()
+                            .map_or(PageId::nil(), |profile| profile.home),
+                    },
+                    toggle_state: None,
                 },
+                true,
             );
         }
         Message::Hello {
@@ -759,6 +944,270 @@ fn authorize_headless_scopes(
         }
     }
     Ok(())
+}
+
+fn prepare_headless_key_action(
+    state: &HeadlessState,
+    key: u8,
+) -> (ActionOrigin, Option<Action>, Option<usize>) {
+    let origin = ActionOrigin::Key {
+        profile: state.config.active_profile,
+        page: state.active_page,
+        index: key,
+    };
+    let Some(binding) = state
+        .config
+        .active_profile()
+        .and_then(|profile| profile.page(state.active_page))
+        .and_then(|page| page.keys.get(&key))
+    else {
+        return (origin, None, None);
+    };
+    if binding.action != Action::Toggle {
+        return (origin, Some(binding.action.clone()), None);
+    }
+    if binding.states.is_empty() {
+        return (origin, None, None);
+    }
+    let toggle_state =
+        (state.toggle_states.get(&origin).copied().unwrap_or(0) + 1) % binding.states.len();
+    (
+        origin,
+        binding
+            .states
+            .get(toggle_state)
+            .map(|state| state.action.clone()),
+        Some(toggle_state),
+    )
+}
+
+fn dispatch_headless_host_action(
+    paths: &AppPaths,
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    action_worker: &ActionWorker,
+    request: HeadlessActionRequest,
+    enforce_permissions: bool,
+) -> bool {
+    let HeadlessActionRequest {
+        requester,
+        request_id,
+        description,
+        action,
+        origin,
+        toggle_state,
+    } = request;
+    let Some(action) = action else {
+        if enforce_permissions {
+            send_message(
+                network,
+                &requester,
+                Message::ActionResult {
+                    request_id,
+                    status: ActionResultStatus::Error,
+                    message: Some("no action is configured".into()),
+                },
+            );
+        }
+        return false;
+    };
+    let scopes = match sensitive_scopes(&action) {
+        Ok(scopes) => scopes,
+        Err(error) => {
+            record_headless_audit(paths, state, format!("invalid action scope: {error}"));
+            return false;
+        }
+    };
+    if enforce_permissions
+        && let Err((scope, status)) = authorize_headless_scopes(state, &requester, &scopes)
+    {
+        if status == PermissionStatus::Expired {
+            send_message(
+                network,
+                &requester,
+                Message::PermissionExpired {
+                    scope: scope.clone(),
+                },
+            );
+        }
+        let permission_id =
+            queue_headless_permission(paths, state, network, &requester, scopes, None);
+        send_message(
+            network,
+            &requester,
+            Message::ActionResult {
+                request_id,
+                status: if permission_id.is_some() {
+                    ActionResultStatus::PermissionRequired
+                } else {
+                    ActionResultStatus::Error
+                },
+                message: Some(if permission_id.is_some() {
+                    "admin approval required".into()
+                } else {
+                    "no administrator is online".into()
+                }),
+            },
+        );
+        return false;
+    }
+    if let Some(toggle_state) = toggle_state {
+        state
+            .pending_toggles
+            .insert(request_id.clone(), (origin.clone(), toggle_state));
+    }
+    record_headless_audit(
+        paths,
+        state,
+        format!("authorized action from {requester}: {description}"),
+    );
+    if let Err(error) = action_worker.execute(ActionJob {
+        request_id: request_id.clone(),
+        requester: requester.clone(),
+        action,
+        origin,
+    }) {
+        state.pending_toggles.remove(&request_id);
+        record_headless_audit(paths, state, format!("action dispatch failed: {error}"));
+        if enforce_permissions {
+            send_message(
+                network,
+                &requester,
+                Message::ActionResult {
+                    request_id,
+                    status: ActionResultStatus::Error,
+                    message: Some(error),
+                },
+            );
+        }
+        return false;
+    }
+    true
+}
+
+fn handle_headless_action_finished(
+    paths: &AppPaths,
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    local_device_id: &str,
+    finished: ActionFinished,
+) {
+    let mut message: String;
+    let status = match finished.result {
+        Ok(report) => {
+            message = report.message();
+            if message.is_empty() {
+                message = "action completed".into();
+            }
+            for outcome in report.outcomes {
+                match outcome {
+                    ActionOutcome::Completed(_) => {}
+                    ActionOutcome::OpenPage(page) => {
+                        if state
+                            .config
+                            .active_profile()
+                            .is_some_and(|profile| profile.page(page).is_some())
+                        {
+                            state.active_page = page;
+                            state.render_dirty = true;
+                        } else {
+                            message = "page does not exist".into();
+                        }
+                    }
+                    ActionOutcome::SwitchProfile(profile) => {
+                        if let Some(new_profile) = state
+                            .config
+                            .profiles
+                            .iter()
+                            .find(|candidate| candidate.id == profile)
+                        {
+                            state.config.active_profile = profile;
+                            state.active_page = new_profile.home;
+                            state.render_dirty = true;
+                            persist_config(paths, state);
+                        } else {
+                            message = "profile does not exist".into();
+                        }
+                    }
+                    ActionOutcome::Toggle => {
+                        let state_count = match &finished.origin {
+                            ActionOrigin::Key {
+                                profile,
+                                page,
+                                index,
+                            } => state
+                                .config
+                                .profiles
+                                .iter()
+                                .find(|candidate| candidate.id == *profile)
+                                .and_then(|profile| profile.page(*page))
+                                .and_then(|page| page.keys.get(index))
+                                .map_or(1, |key| key.states.len().max(1)),
+                            _ => 1,
+                        };
+                        let next = (state
+                            .toggle_states
+                            .get(&finished.origin)
+                            .copied()
+                            .unwrap_or(0)
+                            + 1)
+                            % state_count;
+                        state.toggle_states.insert(finished.origin.clone(), next);
+                        state.render_dirty = true;
+                    }
+                    ActionOutcome::SetDeckBrightness(percent) => {
+                        state.pending_brightness = Some(percent);
+                        state.render_dirty = true;
+                    }
+                }
+            }
+            if let Some((origin, toggle_state)) = state.pending_toggles.remove(&finished.request_id)
+            {
+                state.toggle_states.insert(origin, toggle_state);
+                state.render_dirty = true;
+            }
+            record_headless_audit(
+                paths,
+                state,
+                format!("action completed for {}: {message}", finished.requester),
+            );
+            ActionResultStatus::Ok
+        }
+        Err(error) => {
+            state.pending_toggles.remove(&finished.request_id);
+            message = error.clone();
+            record_headless_audit(
+                paths,
+                state,
+                format!("action failed for {}: {error}", finished.requester),
+            );
+            ActionResultStatus::Error
+        }
+    };
+    state.status = message.clone();
+    state.render_dirty = true;
+    if status == ActionResultStatus::Ok {
+        send_message(
+            network,
+            "*",
+            Message::RenderHint {
+                profile_id: Some(state.config.active_profile),
+                page_id: Some(state.active_page),
+                status: vec![message.clone()],
+            },
+        );
+    }
+    if finished.requester != local_device_id {
+        send_message(
+            network,
+            &finished.requester,
+            Message::ActionResult {
+                request_id: finished.request_id,
+                status,
+                message: Some(message),
+            },
+        );
+    }
 }
 
 fn queue_headless_permission(
@@ -1112,7 +1561,8 @@ fn render_deck(
         return Ok(());
     };
     let page = profile
-        .page(profile.home)
+        .page(state.active_page)
+        .or_else(|| profile.page(profile.home))
         .or_else(|| profile.pages.first())
         .cloned();
     for key in 0..layout.key_count {
@@ -1120,14 +1570,22 @@ fn render_deck(
             deck.clear_key(key)?;
             continue;
         };
-        let bytes = page
-            .appearance
+        let origin = ActionOrigin::Key {
+            profile: state.config.active_profile,
+            page: state.active_page,
+            index: key,
+        };
+        let appearance = state
+            .toggle_states
+            .get(&origin)
+            .and_then(|index| page.states.get(*index))
+            .map_or(&page.appearance, |state| &state.appearance);
+        let bytes = appearance
             .image
             .as_ref()
             .and_then(|asset| asset_bytes(paths, asset));
         let media = bytes.as_deref().map(|bytes| {
-            if page
-                .appearance
+            if appearance
                 .image
                 .as_ref()
                 .and_then(|asset| asset.media_type.as_deref())
@@ -1138,7 +1596,48 @@ fn render_deck(
                 KeyMedia::Raster(bytes)
             }
         });
-        render_key(deck, renderer, key, width, height, &page.appearance, media)?;
+        render_key(deck, renderer, key, width, height, appearance, media)?;
+    }
+    if let Some((touch_width, touch_height)) = deck.touchstrip_size() {
+        match page.as_ref().and_then(|page| page.touchstrip.as_ref()) {
+            Some(touchstrip) if !touchstrip.segments.is_empty() => {
+                let media_bytes = touchstrip
+                    .segments
+                    .iter()
+                    .map(|segment| {
+                        segment
+                            .appearance
+                            .image
+                            .as_ref()
+                            .and_then(|asset| asset_bytes(paths, asset))
+                    })
+                    .collect::<Vec<_>>();
+                let segments = touchstrip
+                    .segments
+                    .iter()
+                    .zip(media_bytes.iter())
+                    .map(|(segment, bytes)| {
+                        let media = bytes.as_deref().map(|bytes| {
+                            if segment
+                                .appearance
+                                .image
+                                .as_ref()
+                                .and_then(|asset| asset.media_type.as_deref())
+                                == Some("image/gif")
+                            {
+                                KeyMedia::Gif(bytes)
+                            } else {
+                                KeyMedia::Raster(bytes)
+                            }
+                        });
+                        (&segment.appearance, media)
+                    })
+                    .collect::<Vec<_>>();
+                let frame = renderer.render_touchstrip(touch_width, touch_height, &segments)?;
+                deck.set_touchstrip(frame)?;
+            }
+            _ => deck.clear_touchstrip()?,
+        }
     }
     Ok(())
 }
@@ -1283,22 +1782,172 @@ fn handle_menu_event(
 }
 
 fn forward_deck_event(
-    network: Option<&NetworkWorker>,
     deck_id: &str,
     event: DeckEvent,
     role: AppRole,
+    context: &mut HeadlessDeckContext<'_>,
 ) {
+    let paths = context.paths;
+    let network = context.network;
+    let action_worker = context.action_worker;
+    let local_device_id = context.local_device_id;
+    let state = &mut *context.state;
+    let touch_width = context.touch_width;
+    let timestamp_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+    if role == AppRole::Host {
+        match event {
+            DeckEvent::KeyDown(key) | DeckEvent::KeyUp(key) => {
+                let (origin, action, toggle_state) = prepare_headless_key_action(state, key);
+                let request_id = format!("{local_device_id}:{timestamp_ms}:{key}");
+                if matches!(event, DeckEvent::KeyDown(_)) {
+                    let held_action = match action.clone() {
+                        Some(action @ Action::Hotkey { hold: true, .. }) => Some(action),
+                        _ => None,
+                    };
+                    let queued = dispatch_headless_host_action(
+                        paths,
+                        state,
+                        network,
+                        action_worker,
+                        HeadlessActionRequest {
+                            requester: local_device_id.into(),
+                            request_id,
+                            description: format!("local deck {deck_id} key {key}"),
+                            action,
+                            origin,
+                            toggle_state,
+                        },
+                        false,
+                    );
+                    if queued && let Some(action) = held_action {
+                        state
+                            .held_key_actions
+                            .insert((local_device_id.into(), deck_id.into(), key), action);
+                    }
+                } else if let Some(action) =
+                    state
+                        .held_key_actions
+                        .remove(&(local_device_id.into(), deck_id.into(), key))
+                    && let Err(error) = action_worker.release(ActionJob {
+                        request_id,
+                        requester: local_device_id.into(),
+                        action,
+                        origin,
+                    })
+                {
+                    log::warn!("could not release held local action: {error}");
+                }
+            }
+            DeckEvent::DialDown(dial) | DeckEvent::DialRotate { dial, .. } => {
+                let binding = state
+                    .config
+                    .active_profile()
+                    .and_then(|profile| profile.page(state.active_page))
+                    .and_then(|page| page.dials.get(&dial))
+                    .cloned();
+                let action = match event {
+                    DeckEvent::DialDown(_) => binding.and_then(|dial| dial.press),
+                    DeckEvent::DialRotate { delta, .. } if delta > 0 => {
+                        binding.and_then(|dial| dial.turn_right)
+                    }
+                    DeckEvent::DialRotate { delta, .. } if delta < 0 => {
+                        binding.and_then(|dial| dial.turn_left)
+                    }
+                    _ => None,
+                };
+                dispatch_headless_host_action(
+                    paths,
+                    state,
+                    network,
+                    action_worker,
+                    HeadlessActionRequest {
+                        requester: local_device_id.into(),
+                        request_id: format!("{local_device_id}:{timestamp_ms}:dial:{dial}"),
+                        description: format!("local deck {deck_id} dial {dial}"),
+                        action,
+                        origin: ActionOrigin::Dial {
+                            profile: state.config.active_profile,
+                            page: state.active_page,
+                            index: dial,
+                        },
+                        toggle_state: None,
+                    },
+                    false,
+                );
+            }
+            DeckEvent::TouchPress(position) | DeckEvent::TouchLongPress(position) => {
+                let segment = headless_touch_segment(state, position.x, touch_width.unwrap_or(1));
+                let action = state
+                    .config
+                    .active_profile()
+                    .and_then(|profile| profile.page(state.active_page))
+                    .and_then(|page| page.touchstrip.as_ref())
+                    .and_then(|strip| strip.segments.get(segment))
+                    .and_then(|segment| segment.tap.clone());
+                dispatch_headless_host_action(
+                    paths,
+                    state,
+                    network,
+                    action_worker,
+                    HeadlessActionRequest {
+                        requester: local_device_id.into(),
+                        request_id: format!("{local_device_id}:{timestamp_ms}:touch:{segment}"),
+                        description: format!("local deck {deck_id} touch {segment}"),
+                        action,
+                        origin: ActionOrigin::Touch {
+                            profile: state.config.active_profile,
+                            page: state.active_page,
+                        },
+                        toggle_state: None,
+                    },
+                    false,
+                );
+            }
+            DeckEvent::TouchSwipe { from, to } => {
+                let action = if to.x > from.x {
+                    state
+                        .config
+                        .active_profile()
+                        .and_then(|profile| profile.page(state.active_page))
+                        .and_then(|page| page.touchstrip.as_ref())
+                        .and_then(|strip| strip.swipe_right.clone())
+                } else {
+                    state
+                        .config
+                        .active_profile()
+                        .and_then(|profile| profile.page(state.active_page))
+                        .and_then(|page| page.touchstrip.as_ref())
+                        .and_then(|strip| strip.swipe_left.clone())
+                };
+                dispatch_headless_host_action(
+                    paths,
+                    state,
+                    network,
+                    action_worker,
+                    HeadlessActionRequest {
+                        requester: local_device_id.into(),
+                        request_id: format!("{local_device_id}:{timestamp_ms}:swipe"),
+                        description: format!("local deck {deck_id} swipe"),
+                        action,
+                        origin: ActionOrigin::Touch {
+                            profile: state.config.active_profile,
+                            page: state.active_page,
+                        },
+                        toggle_state: None,
+                    },
+                    false,
+                );
+            }
+            _ => {}
+        }
+        return;
+    }
     let Some(network) = network else {
         return;
     };
-    if role == AppRole::Host {
-        log::info!("local host deck input: {event:?}");
-        return;
-    }
     let Some(host) = network.host_public_key() else {
         return;
     };
-    let timestamp_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
     let message = match event {
         DeckEvent::KeyDown(key) | DeckEvent::KeyUp(key) => Message::KeyEvent {
             deck_id: deck_id.into(),
@@ -1336,7 +1985,10 @@ fn forward_deck_event(
         },
         DeckEvent::TouchPress(position) => Message::TouchEvent {
             deck_id: deck_id.into(),
-            kind: "tap".into(),
+            kind: format!(
+                "tap:{}",
+                headless_touch_segment(state, position.x, touch_width.unwrap_or(1))
+            ),
             x: position.x,
             y: position.y,
             end_x: None,
@@ -1345,7 +1997,10 @@ fn forward_deck_event(
         },
         DeckEvent::TouchLongPress(position) => Message::TouchEvent {
             deck_id: deck_id.into(),
-            kind: "long".into(),
+            kind: format!(
+                "long:{}",
+                headless_touch_segment(state, position.x, touch_width.unwrap_or(1))
+            ),
             x: position.x,
             y: position.y,
             end_x: None,
@@ -1363,6 +2018,16 @@ fn forward_deck_event(
         },
     };
     send_message(Some(network), host, message);
+}
+
+fn headless_touch_segment(state: &HeadlessState, x: u16, width: u32) -> usize {
+    let segments = state
+        .config
+        .active_profile()
+        .and_then(|profile| profile.page(state.active_page))
+        .and_then(|page| page.touchstrip.as_ref())
+        .map_or(1, |strip| strip.segments.len().max(1));
+    ((u64::from(x) * segments as u64) / u64::from(width.max(1))).min((segments - 1) as u64) as usize
 }
 
 fn request_missing_assets(
@@ -1595,5 +2260,30 @@ mod tests {
         );
         assert!(authorize_headless_scopes(&mut state, "user", &[scope]).is_ok());
         assert!(state.config.acl.entries.is_empty());
+    }
+
+    #[test]
+    fn headless_action_results_apply_page_navigation() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        let mut state = HeadlessState::load(&paths, AppRole::Host);
+        let page = wsd_core::Page::new("Second", DeviceId::from("host"));
+        let page_id = page.id;
+        state.config.active_profile_mut().unwrap().pages.push(page);
+        handle_headless_action_finished(
+            &paths,
+            &mut state,
+            None,
+            "host",
+            ActionFinished {
+                request_id: "request".into(),
+                requester: "host".into(),
+                origin: ActionOrigin::None,
+                result: Ok(wsd_actions::ActionReport::outcome(ActionOutcome::OpenPage(
+                    page_id,
+                ))),
+            },
+        );
+        assert_eq!(state.active_page, page_id);
     }
 }
