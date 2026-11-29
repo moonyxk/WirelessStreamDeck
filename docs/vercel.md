@@ -19,6 +19,10 @@
 
 ## Technik
 - **Next.js** (App Router) + Vercel Functions: Website und API liegen in einem Projekt.
+- Aktueller Build: Next.js 16.4.6, React 19.3.1 und Node.js 20.9 oder neuer.
+  `npm ci`, `npm run typecheck` und `npm test` prüfen das Projekt; `npm run build`
+  erzeugt die Vercel-Ausgabe. `/downloads` liest die Release-Liste serverseitig
+  und cached sie 10 Minuten.
 - `web/package.json` → `version` wird von `cargo xtask sync-version` gesetzt.
 
 ## Einrichtung (Projektinhaber)
