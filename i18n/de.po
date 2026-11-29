@@ -328,3 +328,9 @@ msgstr "Widerrufen"
 
 msgid "Audit log"
 msgstr "Audit-Protokoll"
+
+msgid "Cancel action"
+msgstr "Aktion abbrechen"
+
+msgid "Live status (clock/date)"
+msgstr "Live-Status (clock/date)"

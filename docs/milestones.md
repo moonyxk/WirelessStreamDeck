@@ -13,7 +13,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M3a | Backend (Supabase + Vercel) | ✅ fertig |
 | M3b | Netzwerk | ✅ fertig |
 | M4 | Rechte-System | ✅ fertig |
-| M5 | Basis-Aktionen | ⏳ offen |
+| M5 | Basis-Aktionen | ✅ fertig |
 | M6 | Integrationen | ⏳ offen |
 | M7 | Plugins, Auto-Update, Autostart | ⏳ offen |
 
@@ -124,6 +124,11 @@ Host-Gate davor bereit.
 - Stream Deck +: Drehregler-Aktionen + Touchstrip-Anzeige
 
 **Abnahme:** Jede Aktion hat einen Test bzw. eine dokumentierte manuelle Prüfung auf Windows, Linux und macOS.
+
+Automatisierte Tests decken Job-/Ergebnisrouting, M4-Gate, Held-Keys,
+Multi-Cancel, HTTP, Touchstrip, Navigation/Toggle/Brightness und Live-Status.
+Desktopseitige Hotkey-, Media-, Fenster-, Audio- und Systemeffekte bleiben wie
+in [actions.md](./actions.md) als plattformspezifische Checkliste dokumentiert.
 
 ## M6 – Integrationen
 **Aufgaben**

@@ -23,6 +23,12 @@ implementiert, sodass Editor und Tests ohne USB-Hardware laufen.
 - **Drehregler** (frei belegbar): je eine Aktion für *links drehen*, *rechts drehen*, *drücken*. Vorlagen: Lautstärke (System/App), Scrollen, Hotkey links/rechts, OBS-Quellen-Lautstärke.
 - **Touchstrip**: pro Regler ein Segment mit Icon, Titel und Wert/Balken. Tippen = Aktion, Wischen = Seite wechseln.
 
+M5 rendert den gesamten Touchstrip als zusammengesetzten RGBA-Frame aus den
+Segment-Appearances. Der Host löst Tap per relativer X-Position und Swipe
+links/rechts in die dazugehörige Aktion auf; Drehregler-Rotation und Druck
+werden als eigene Eingaben mit derselben Berechtigungsprüfung wie Tasten
+behandelt.
+
 ## Virtuelles Deck
 - In der GUI als Panel, wählbares Modell-Layout
 - Funktioniert in jeder Rolle: Host (lokal testen), User (Remote-Auslösen), Client (Deck-Ersatz)

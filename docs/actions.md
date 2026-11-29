@@ -48,3 +48,43 @@ Titel und Status-Overlays verwenden die gebündelte Inter-Schrift aus
 lizenzierten Satz von `fastframe-icons` (unbekannte Namen führen explizit zu
 einem Fehler). Die Animation wird mit ihren Frame-Delays und der GIF-Loopzahl
 gecacht und erst beim Tick des Zielgeräts auf das Deck übertragen.
+
+## Umsetzung M5
+
+`wsd-actions` führt alle Aktionen in einem eigenen Host-Thread aus; egui, HID
+und Realtime bleiben dabei responsiv. Eingaben, Ergebnisse und
+Abbruchsignale laufen über typisierte Kanäle. Shell-/System-Prozesse haben ein
+30-Sekunden-Limit, HTTP 30 s und 8 KiB Ergebnistext. Multi-Aktionen schlafen in
+25-ms-Schritten und können über **Cancel action** zwischen den Schritten
+abgebrochen werden.
+
+- Hotkeys und Texte werden mit `enigo` erzeugt; Halte-Hotkeys werden beim
+  Key-Up explizit freigegeben. Die Media-Tasten verwenden dieselbe Key-API.
+- URL und Programme öffnen über `open` bzw. `std::process::Command`, ohne
+  Shell-Interpolation. Browser-, Pfad- und Arbeitsverzeichniswerte bleiben
+  getrennte Argumente.
+- Shell-Ausgabe und HTTP-Antwort werden begrenzt und als `ActionResult`
+  verschlüsselt an das auslösende Gerät zurückgeschickt.
+- Seitennavigation, Profilwechsel, Toggle-Zustand und Deck-Helligkeit werden
+  als Host-Effekte angewendet. Der Host sendet danach `RenderHint`, damit
+  Clients dasselbe Ziel und den letzten Status zeigen.
+- `KeyAppearance.live_status` versteht `clock`/`{clock}` und
+  `date`/`{date}` und wird einmal pro Sekunde aktualisiert.
+- Drehregler verwenden links/rechts/drücken aus `Dial`; Touchstrip-Taps und
+  Wischrichtungen werden aus `Touchstrip` aufgelöst und mit demselben
+  Renderer auf das physische oder virtuelle LCD-Strip geschrieben.
+
+Automatisiert geprüft werden Action-Routing, Hotkey-Parser, Halten/Freigeben,
+Multi-/Abbruch, HTTP mit lokalem Server, Toggle/Page/Profile/Brightness,
+Touchstrip-Komposition, Uhr/Datum sowie der M4-Gate vor der Ausführung.
+Folgende echte Desktop-Effekte bleiben manuelle Abnahme pro Betriebssystem:
+
+| Prüfung | Windows | Linux | macOS |
+|---|---|---|---|
+| Hotkey/Text/Medien | Enigo, aktiver Desktop | Enigo/X11 oder unterstützter Display-Helper | Accessibility-Zugriff für Wireless Stream Deck |
+| System Lock/Sleep/Reboot | `rundll32`/`shutdown` | `loginctl`/`systemctl` | `pmset`/Apple Events |
+| Audio-Gerät/-Lautstärke | `Set-AudioDevice`/`Set-ApplicationVolume` PowerShell-Module | `wpctl` und `pactl` | `SwitchAudioSource` und AppleScript |
+| Fokus/Minimieren | PowerShell `WScript.Shell` | `wmctrl` und `xdotool` | AppleScript |
+
+Fehlende Host-Helfer werden als `ActionResult`-Fehler mit genauer Ursache
+gemeldet; sie werden nicht als Erfolg dargestellt.

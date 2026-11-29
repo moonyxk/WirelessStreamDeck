@@ -61,6 +61,9 @@ docs/                        # diese Dokumentation
 ## Laufzeitmodell
 - **Tokio-Runtime** im Hintergrund für Netzwerk, Deck-I/O und Aktionen. Die egui-UI läuft im Haupt-Thread.
 - Kommunikation über Kanäle (`tokio::sync::mpsc`/`watch`): `AppCommand` (UI → Backend) und `AppEvent` (Backend → UI)
+- `wsd-actions` kapselt den M5-Host-Worker, sichere Action-/Process-Schnittstellen
+  und M4-Berechtigungsscopes. Ergebnisse laufen über `std::sync::mpsc` zurück
+  in egui bzw. das Headless-Event-Modell.
 - **Headless** (`--headless` oder automatisch ohne Display): kein eframe, nur Backend + Deck-UI (Status/Pairing auf den Tasten).
 - Vorhandene UI-Schicht: `settings.json`, lokale `config.json`, ein
   Rollen-Assistent, ein Profil/Seiten-Editor, ein virtuelles Deck und ein
