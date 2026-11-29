@@ -57,3 +57,8 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   zurücksetzt.
 - Plugins laufen als WASM-Sandbox mit expliziten Capabilities.
 - Raum-Passwort wechseln („Raum neu verschlüsseln“) erzwingt ein erneutes Pairing aller Geräte.
+- ACL-Einträge für sensible Aktionen sind einzeln hostsigniert. Ein
+  kompromittierter oder manipuliert gespeicherter Client-Snapshot kann deshalb
+  keine Shell-/HTTP-/Plugin-Freigabe selbst hinzufügen. Admin-Entscheidungen
+  sind durch den signierten Umschlag des Admin-Geräts authentifiziert, die
+  finale ACL-Änderung kann nur der Host signieren.

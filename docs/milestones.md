@@ -12,7 +12,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M2c | Editor (GUI) | ✅ fertig |
 | M3a | Backend (Supabase + Vercel) | ✅ fertig |
 | M3b | Netzwerk | ✅ fertig |
-| M4 | Rechte-System | ⏳ offen |
+| M4 | Rechte-System | ✅ fertig |
 | M5 | Basis-Aktionen | ⏳ offen |
 | M6 | Integrationen | ⏳ offen |
 | M7 | Plugins, Auto-Update, Autostart | ⏳ offen |
@@ -111,6 +111,12 @@ eine Projektinhaber-Prüfung.
 - Audit-Log beim Host
 
 **Abnahme:** Eine Shell-Taste eines Users wird erst nach Freigabe ausgeführt und nach Ablauf wieder gesperrt.
+
+Unit- und App-Tests prüfen Scope-Tampering, Admin-Authentifizierung,
+Shell-Blockierung, Einmal-Verbrauch, Config-Patch-Freigabe, Headless-Fallback
+ohne Admin und Ablauf. Die physische Ausführung des Shell-Befehls wird in M5
+mit dem Action-Executor verbunden; M4 stellt den vollständig getesteten
+Host-Gate davor bereit.
 
 ## M5 – Basis-Aktionen
 **Aufgaben** (Details in [actions.md](./actions.md))

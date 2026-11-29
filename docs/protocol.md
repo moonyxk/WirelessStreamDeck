@@ -48,7 +48,10 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
 | `ActionResult` | Host → Absender | ok/fehler, kurzer Text (Anzeige z. B. als ✓/✗ auf der Taste) |
 
 ### Rechte
-`PermissionRequest`, `PermissionDecision` (Admin → Host), `PermissionGranted`, `PermissionDenied`, `PermissionExpired`, `PermissionRevoked`, `AclUpdate` (vom Host signiert), `SetAdmin`.
+`PermissionRequest`, `PermissionDecision` (Admin → Host), `PermissionGranted`, `PermissionDenied`, `PermissionExpired`, `PermissionRevoked`, `AclUpdate` (Liste von `AclEntry`), `SetAdmin`.
+`AclUpdate` trägt strukturierte Einträge mit Host-Ed25519-Signatur; die
+Broadcast-Signatur allein reicht dafür nicht, da die ACL auch im lokalen
+Config-Blob persistiert wird.
 
 ## Live-Sync / Last-Write-Wins
 - Jede Taste, jeder Drehregler, jede Seite und jedes Profil trägt `Rev { rev, updated_at, updated_by }`.

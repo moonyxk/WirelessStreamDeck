@@ -37,6 +37,9 @@ Client/User            Host (oder Admin)                    Host
 - Nach Ablauf (`expires_at`) wird die Aktion wieder blockiert. Der Client bekommt `PermissionExpired` und kann erneut anfragen.
 - Offene Anfragen verfallen nach 2 Minuten.
 - Gehen mehrere Anfragen gleichzeitig ein, landen sie gesammelt in einer Liste in der GUI. Auf einem headless Host gibt es keine Dialoge: Anfragen dort werden abgelehnt, sofern kein Admin online ist.
+- Eine `once`-Freigabe wird genau beim nächsten zugelassenen Eingabe- oder
+  Layout-Vorgang verbraucht und aus der ACL entfernt. `timed` erlaubt eine
+  frei wählbare Dauer bis 24 h; die GUI bietet 15/30/60 min als Schnellwerte.
 
 ## ACL-Eintrag
 ```json
@@ -45,5 +48,21 @@ Client/User            Host (oder Admin)                    Host
 ```
 `grant` ∈ `once | timed | permanent`. Die ACL wird beim Host in `config.json` gespeichert und mitsynchronisiert, damit User den Stand sehen.
 
+Der Host signiert jeden Eintrag über sechs durch Newlines getrennte Felder:
+`wsd-acl-v1`, Gerät, Scope, Grant, RFC3339-Ablauf (leer für unbefristet) und
+Host-ID. Clients verwerfen beim Snapshot und `AclUpdate` Einträge, deren
+Ed25519-Signatur nicht mit dem gepaarten Host-Key übereinstimmt.
+
+Sensible Scopes sind stabile SHA-256-Hashes des kanonisch serialisierten
+`Action`-Werts, z. B. `shell:sha256:<hash>`. Dadurch wird dieselbe Freigabe
+nicht auf einen veränderten Befehl übertragen; Multi-, Seiten- und
+Profil-Änderungen werden rekursiv auf alle enthaltenen Aktionen geprüft.
+
 ## Audit-Log
 Der Host protokolliert jede sensible Ausführung, jede Freigabe, jede Ablehnung und jeden Widerruf (`audit.log`, in der GUI einsehbar).
+
+Die Liste zeigt außerdem den aktuellen Admin-Status, Online-Geräte, aktive
+ACL-Einträge und Blocklisten. Kicken trennt ein Gerät für die aktuelle Sitzung;
+Blockieren sperrt seine Geräte-ID persistent. Unbekannte oder nicht
+freigegebene Geräte können vor Host-Zulassung weder Patches noch Eingaben noch
+Assets senden.

@@ -247,3 +247,84 @@ msgstr "Zulassen"
 
 msgid "Reject"
 msgstr "Ablehnen"
+
+msgid "Permission approval required"
+msgstr "Berechtigungsfreigabe erforderlich"
+
+msgid "Admin permission required"
+msgstr "Administratorrechte erforderlich"
+
+msgid "Decision sent"
+msgstr "Entscheidung gesendet"
+
+msgid "Invalid permission duration"
+msgstr "Ungültige Berechtigungsdauer"
+
+msgid "Host key unavailable"
+msgstr "Host-Schlüssel nicht verfügbar"
+
+msgid "Permission granted"
+msgstr "Berechtigung erteilt"
+
+msgid "Permission denied"
+msgstr "Berechtigung abgelehnt"
+
+msgid "Permission expired"
+msgstr "Berechtigung abgelaufen"
+
+msgid "Permission revoked"
+msgstr "Berechtigung widerrufen"
+
+msgid "Admin access granted"
+msgstr "Administratorzugriff erteilt"
+
+msgid "Admin access revoked"
+msgstr "Administratorzugriff entzogen"
+
+msgid "Permission requests"
+msgstr "Berechtigungsanfragen"
+
+msgid "Custom minutes"
+msgstr "Eigene Minuten"
+
+msgid "Requesting device"
+msgstr "Anfragendes Gerät"
+
+msgid "Allow once"
+msgstr "Einmal zulassen"
+
+msgid "Custom"
+msgstr "Benutzerdefiniert"
+
+msgid "Permanent"
+msgstr "Dauerhaft"
+
+msgid "Deny"
+msgstr "Ablehnen"
+
+msgid "Devices and administrators"
+msgstr "Geräte und Administratoren"
+
+msgid "Administrator"
+msgstr "Administrator"
+
+msgid "Kick device"
+msgstr "Gerät entfernen"
+
+msgid "Block device"
+msgstr "Gerät sperren"
+
+msgid "Blocked devices"
+msgstr "Gesperrte Geräte"
+
+msgid "Unblock"
+msgstr "Entsperren"
+
+msgid "Active permissions"
+msgstr "Aktive Berechtigungen"
+
+msgid "Revoke"
+msgstr "Widerrufen"
+
+msgid "Audit log"
+msgstr "Audit-Protokoll"
