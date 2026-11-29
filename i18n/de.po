@@ -157,3 +157,93 @@ msgstr "Fenster anzeigen"
 
 msgid "Quit"
 msgstr "Beenden"
+
+msgid "Connecting"
+msgstr "Verbindung wird aufgebaut"
+
+msgid "Connected"
+msgstr "Verbunden"
+
+msgid "Transport connected"
+msgstr "Transport verbunden"
+
+msgid "Presence updated"
+msgstr "Anwesenheit aktualisiert"
+
+msgid "Reconnecting"
+msgstr "Erneuter Verbindungsaufbau"
+
+msgid "Offline"
+msgstr "Offline"
+
+msgid "Paired"
+msgstr "Gekoppelt"
+
+msgid "Pairing"
+msgstr "Kopplung"
+
+msgid "Pairing code ready"
+msgstr "Kopplungscode bereit"
+
+msgid "Device approval required"
+msgstr "Gerätefreigabe erforderlich"
+
+msgid "Pending devices"
+msgstr "Ausstehende Geräte"
+
+msgid "Connection rejected"
+msgstr "Verbindung abgelehnt"
+
+msgid "Removed from room"
+msgstr "Aus Raum entfernt"
+
+msgid "Networking"
+msgstr "Netzwerk"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "Room"
+msgstr "Raum"
+
+msgid "Device name"
+msgstr "Gerätename"
+
+msgid "API base URL"
+msgstr "API-Basis-URL"
+
+msgid "Supabase project URL"
+msgstr "Supabase-Projekt-URL"
+
+msgid "Supabase anon key"
+msgstr "Supabase-Anon-Key"
+
+msgid "Connect"
+msgstr "Verbinden"
+
+msgid "Create room"
+msgstr "Raum erstellen"
+
+msgid "Creating room"
+msgstr "Raum wird erstellt"
+
+msgid "Generate pairing code"
+msgstr "Kopplungscode erzeugen"
+
+msgid "Generating code"
+msgstr "Code wird erzeugt"
+
+msgid "Networking unavailable"
+msgstr "Netzwerk nicht verfügbar"
+
+msgid "Pair"
+msgstr "Koppeln"
+
+msgid "Expires"
+msgstr "Gültig bis"
+
+msgid "Allow"
+msgstr "Zulassen"
+
+msgid "Reject"
+msgstr "Ablehnen"

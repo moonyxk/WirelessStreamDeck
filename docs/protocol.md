@@ -17,7 +17,9 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
   Der `from`-Wert muss zur verifizierenden Ed25519-ID passen; unbekannte
   Absender werden vor der Entschlüsselung verworfen.
 - `seq` steigt pro Absender monoton. Empfänger verwerfen Wiederholungen (Replay-Schutz).
-- Größenlimit pro Nachricht: 64 KiB. Größere Daten werden in Chunks verschickt.
+- Größenlimit pro verschlüsseltem Umschlag: 64 KiB. Größere Nutzdaten werden
+  in 24-KiB-Rohdaten-Chunks verschickt. Nach Base64, XChaCha20-Poly1305 und
+  Phoenix-Framing bleibt jeder Umschlag unter der Grenze.
 
 ## Nachrichten (`Message`-Enum)
 ### Verbindung
@@ -32,9 +34,9 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
 | Nachricht | Richtung | Inhalt |
 |---|---|---|
 | `ConfigSnapshotRequest` | Gerät → Host | – |
-| `ConfigSnapshot` | Host → Gerät | Komplette Config (ggf. in Chunks) |
+| `ConfigSnapshot` | Host → Gerät | Komplette Config; große Snapshots als `ConfigSnapshotChunk` |
 | `ConfigPatch` | User/Host → alle | Liste von Änderungen mit `Rev` (LWW) |
-| `AssetRequest` / `AssetChunk` | ↔ | Bilder/GIFs nach SHA-256, 48-KiB-Chunks |
+| `AssetRequest` / `AssetChunk` | ↔ | Bilder/GIFs nach SHA-256, 24-KiB-Chunks |
 | `RenderHint` | Host → Client | Aktive Seite/Profil pro Deck, Live-Status (Toggle, Uhrzeit, OBS-Status …) |
 
 ### Eingaben
@@ -54,7 +56,16 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
   Werte exakt gleich, bricht das höhere `rev` den deterministischen Gleichstand;
   sonst dient es der Wiederholungs-/Änderungserkennung.
 - Der Host wendet Patches an, persistiert sie und leitet sie mit autoritativem `Rev` weiter. Clients und User übernehmen den Host-Stand.
-- Alle 30 s bzw. bei Änderungen (debounced 2 s) speichert der Host den verschlüsselten Snapshot in `room_configs`. So kann ein User auch arbeiten, während der Host offline ist: Er bearbeitet dann eine Kopie, die beim Wiederverbinden per LWW gemergt wird.
+- Unvollständige/abweichende Chunk-Übertragungen werden mit Index-, Anzahl-,
+  Größen- und SHA-256-Prüfung verworfen. Gleichzeitige Übertragungen sind
+  begrenzt. Nicht-Hosts akzeptieren nur den gepaarten Host-Key; Hosts lassen
+  neue Raum-Mitglieder vor der Gerätefreigabe ausschließlich eine signierte
+  `Hello`-Nachricht senden.
+- Bei Änderungen (nach dem 800-ms-Editor-Debounce) und beim erneuten
+  Verbinden speichert der Host den mit dem Raum-Schlüssel verschlüsselten
+  Snapshot in `room_configs`. Revisionen beginnen nach Programmneustarts aus
+  der aktuellen Unix-Zeit, damit sie streng weitersteigen. Associated Data
+  sind `wsd-config-v1|<room_id>|<revision>`.
 
 ## Versionierung des Protokolls
 Das Feld `v` im Envelope und `app_version` in `Hello` bestimmen die Kompatibilität. Bei inkompatiblen Versionen schickt der Host `Reject{reason: "version"}`, und die GUI zeigt einen Update-Hinweis.

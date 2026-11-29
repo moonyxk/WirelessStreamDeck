@@ -62,6 +62,7 @@ Ubuntu 22.04 wird wegen der älteren glibc genutzt (bessere Kompatibilität mit 
 cargo build --release -p wsd-app
 cargo run -p wsd-app                 # GUI
 cargo run -p wsd-app -- --headless   # headless
+cargo run -p wsd-app -- --headless --pair-code 123456
 cargo xtask package deb              # einzelnes Paket lokal
 ```
 

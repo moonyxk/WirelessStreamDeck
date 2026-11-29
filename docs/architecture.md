@@ -108,7 +108,11 @@ Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Sch
   Nachbarfile, synchronisiert es und ersetzt erst dann die bestehende Datei.
   Portable, installierte und zurückgefallene Verzeichnisse bleiben über
   `ConfigDirectoryMode` sichtbar, statt einen Fallback still zu verbergen.
-- `settings.json` (Rolle, Raum, Sprache), `config.json` (nur Host), `assets/` (Bilder nach SHA-256), `identity.key` (Ed25519, private Dateirechte), `audit.log` (Host)
+- `settings.json` (Rolle, Endpunkte, Geräte-/UI-Einstellungen),
+  `config.json` (maßgebliche Host-Kopie und lokale Client/User-Kopie),
+  `assets/` (Bilder nach SHA-256), `identity.key` (Ed25519, private
+  Dateirechte), `room.json` (Raum-Passwort/Salt/Host-Key, private
+  Dateirechte) und `audit.log` (Host).
 - Datei-Drops werden als PNG/JPEG/GIF geprüft, als SHA-256-Dateiname unter
   `assets/` gespeichert und als `AssetReference` an die gewählte Taste
   gebunden. Gleichartiges Bearbeiten ist für Host und User möglich; die

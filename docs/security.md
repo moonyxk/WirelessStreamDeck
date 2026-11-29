@@ -15,7 +15,11 @@
 1. Der Host erzeugt `code` (6 Ziffern) und `k_code = Argon2id(code, salt_code)` und verschlüsselt `{room_id, room_password, host_pubkey}` mit `k_code`.
 2. Der Host lädt `{code_hash = SHA-256(code), salt_code, payload, expires_at}` über `/api/pair` hoch.
 3. Das neue Gerät gibt den Code ein (GUI oder Ziffernblock auf dem Deck), ruft `/api/pair?code_hash=…` ab und entschlüsselt lokal.
-4. Das neue Gerät tritt dem Kanal bei, sendet `Hello` mit seinem Public Key, und der Host bestätigt in der GUI („Neues Gerät *Pi-Wohnzimmer* als Client zulassen?“). Headless-Hosts können „automatisch zulassen, solange der Code gültig ist“.
+4. Das neue Gerät tritt dem Kanal bei und sendet `Hello` mit seinem Public Key.
+   Ein GUI-Host stellt das noch nicht freigegebene Gerät als Anfrage dar und
+   blockiert Config-Patches, Eingaben und Assets bis zur ausdrücklichen
+   Freigabe. Ein Headless-Host admits den gültigen Raum-Schlüssel-Inhaber
+   automatisch, wie für die Pi-Konfiguration vorgesehen.
 5. Nach Ablauf bzw. Nutzung wird der Code gelöscht.
 
 Schutz vor Brute-Force: 6 Ziffern sind nur durch **Rate-Limit** (`/api/pair`: 5 Versuche/min/IP, 20 pro Code insgesamt, dann Löschung), eine kurze Gültigkeit und die Bestätigung durch den Host abgesichert.
@@ -41,9 +45,15 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
 - Geräte speichern ihren 32-Byte-Ed25519-Schlüssel in `identity.key` mit
   privaten Dateirechten. Die öffentliche ID ist kanonisches Base64; private
   Schlüssel werden nie synchronisiert oder protokolliert.
+- Das gepaarte Raum-Material (`room_id`, Raum-Passwort, Raum-Salt und
+  Host-Public-Key) liegt getrennt in `room.json` mit privaten Dateirechten.
+  `settings.json` enthält nur nicht-geheime Endpunkte, Rolle, Sprache,
+  Theme, Deck-Modell und Gerätename.
 - Transport-Nachrichten verwenden XChaCha20-Poly1305 mit
   `v|from|to|seq` als Associated Data und binden denselben Umschlag
   zusätzlich mit Ed25519. Zufällige 24-Byte-Nonces werden pro Nachricht neu
-  erzeugt.
+  erzeugt. Sequenzzähler starten aus der aktuellen Unix-Nanosekunde, damit
+  ein Neustart nicht die anfängliche Sequenznummer eines laufenden Empfängers
+  zurücksetzt.
 - Plugins laufen als WASM-Sandbox mit expliziten Capabilities.
 - Raum-Passwort wechseln („Raum neu verschlüsseln“) erzwingt ein erneutes Pairing aller Geräte.

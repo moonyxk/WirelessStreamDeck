@@ -11,7 +11,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M2b | Deck | ✅ fertig |
 | M2c | Editor (GUI) | ✅ fertig |
 | M3a | Backend (Supabase + Vercel) | ✅ fertig |
-| M3b | Netzwerk | 🚧 in Arbeit |
+| M3b | Netzwerk | ✅ fertig |
 | M4 | Rechte-System | ⏳ offen |
 | M5 | Basis-Aktionen | ⏳ offen |
 | M6 | Integrationen | ⏳ offen |
@@ -95,6 +95,12 @@ M3a Backend ──► M3b Netzwerk ──► M4 Rechte ──► M5 Basis-Aktion
 - systemd-Dienst für den Pi
 
 **Abnahme:** Host auf PC A und Client auf PC/Pi B koppeln sich per Code. Ein Tastendruck auf B wird auf A geloggt. Eine Layout-Änderung von User C erscheint sofort bei A und B.
+
+Die Implementierung ist lokal mit einem Phoenix-v1-Mock-WebSocket,
+Ende-zu-Ende-Krypto, Chunk-/SHA-256-, LWW-, App- und Headless-Tests
+abgedeckt. Die Drei-Geräte-Abnahme mit echtem Supabase/Vercel bleibt nach dem
+Deployment und die physische HID-Abnahme nach Anschluss eines Stream Decks
+eine Projektinhaber-Prüfung.
 
 ## M4 – Rechte-System
 **Aufgaben**

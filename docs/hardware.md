@@ -40,11 +40,18 @@ implementiert, sodass Editor und Tests ohne USB-Hardware laufen.
   und Touch-Eingaben und leert die Testseite danach wieder.
 - **Ablauf auf dem Deck:**
   1. Kein Deck gefunden → wartet (Hotplug).
-  2. Deck gefunden, nicht gepairt → Tasten zeigen **„Pairing“** und einen **Ziffernblock** (0–9, ⌫, ✓). Der 6-stellige Code vom Host wird **direkt auf dem Deck eingegeben**. Bei Decks mit wenig Tasten (Mini/Neo/+) wird der Ziffernblock auf mehrere Seiten verteilt bzw. per Drehregler gewählt.
+  2. Deck gefunden, nicht gepairt → Tasten zeigen **„Pairing“** und einen
+     Ziffernblock (`0`–`9`, `<`, `OK`, `>`). Der 6-stellige Code vom Host wird
+     **direkt auf dem Deck eingegeben**. Bei Decks mit wenig Tasten wird der
+     Ziffernblock mit `>` auf mehrere Seiten verteilt.
   3. Verbindet sich → Animation, dann das Layout vom Host.
-  4. Verbindung verloren → Statustaste „offline“ und Reconnect.
-- **Systemmenü** über langen Druck (3 s) auf die Taste oben links: Status (IP, Raum, Host online?), Helligkeit, Pairing zurücksetzen, Neustart.
-- Konfiguration alternativ über `/etc/wireless-stream-deck/settings.toml` (Raum-ID + Passwort) für vorab eingerichtete Geräte.
+  4. Verbindung verloren → Statusseite und Reconnect mit Backoff.
+- **Systemmenü** über langen Druck (3 s) auf die Taste oben links: Status,
+  Helligkeit und Kopplung zurücksetzen; Restart wird über den systemd-Dienst
+  ausgeführt.
+- Alternativ kann `--pair-code 123456` den Code ohne Tastatur übernehmen.
+  Nicht-geheime API-/Supabase-Endpunkte liegen in `settings.json`; das
+  entschlüsselte Raum-Material wird nur privat in `room.json` gespeichert.
 
 ## Linux-Zugriffsrechte
 udev-Regel `packaging/linux/70-streamdeck.rules` (Vendor `0fd9`, `MODE="0660", GROUP="plugdev", TAG+="uaccess"`). Sie wird mit allen Linux-Paketen installiert. Für AppImage und tar.gz gibt es eine Anleitung in [build-and-release.md](./build-and-release.md).
