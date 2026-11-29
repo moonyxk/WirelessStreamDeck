@@ -11,14 +11,14 @@ Ziel ist eine **möglichst große Auswahl** an Tastenbelegungen. Alle Aktionen l
 | Programm/Datei/Skript 🔒 | Pfad, Argumente, Arbeitsverzeichnis | `std::process` |
 | Shell-Befehl 🔒 | Befehl, Shell (cmd/pwsh/sh/bash), Ausgabe anzeigen | `std::process` |
 | HTTP/Webhook 🔒 | Methode, URL, Header, Body, Ergebnis anzeigen | `reqwest` |
-| Medien | Play/Pause, Weiter, Zurück, Stopp, Lautstärke ±, Mute | Media-Keys / `fastframe-now-playing` |
-| Multi-Action | Liste von Aktionen + Delays, abbrechbar | intern |
+| Medien | Play/Pause, Weiter, Zurück, Stopp, Lautstärke ±, Mute | globale `enigo`-Media-Keys; kein eigener Player |
+| Multi-Action | Liste von Aktionen + Delays, abbrechbar, im Editor je Schritt bearbeitbar | intern |
 | Ordner/Seite | Seite öffnen, Zurück, Startseite | intern |
 | Profil wechseln | Zielprofil (pro Deck) | intern |
 | Toggle | 2 Zustände, je eigene Aktion und eigenes Aussehen | intern |
 | System 🔒 | Sperren, Abmelden, Sleep, Neustart, Herunterfahren | plattformspezifisch |
 | System | Audio-Ausgabegerät wechseln, App-Lautstärke, Mikro-Mute, Fenster fokussieren/minimieren, Deck-Helligkeit | plattformspezifisch |
-| Anzeige | Uhrzeit/Datum, Timer/Stoppuhr, Zähler | intern (Live-Status) |
+| Anzeige | Uhrzeit/Datum, Stoppuhr, Timer und Zähler | intern (Live-Status, hostlokaler Laufzeitstand) |
 
 ## Integrationen (M6)
 | Integration | Aktionen | Status auf der Taste |
@@ -82,6 +82,24 @@ Der automatisierte Test nutzt lokale Mock-HTTP-/Frame-Antworten. Die finale
 Live-Abnahme pro Integration (OBS-Instanz, Spotify-/Twitch-Konto und Discord-
 RPC-Client) erfordert die Entwickler-App-IDs und Konten des Projektinhabers.
 
+## Vollständiger Aktionseditor
+
+Der GUI-Editor bildet alle `Action`-Varianten ab, einschließlich Seite öffnen,
+Profil wechseln, Toggle, System-, Anzeige- und Plugin-Aktionen. URL-Browser,
+Shell-Auswahl, HTTP-Header, Multi-Schritte samt Delay und mehrstufige
+Verschachtelungen sind direkt editierbar.
+
+Toggle-Tasten erhalten zwei voreingestellte Zustände; Name, Darstellung,
+Farbe, Icon, Live-Status und Aktion jedes Zustands sind separat konfigurierbar.
+Bei Stream-Deck-+-Seiten können Drehregler links/rechts/drücken sowie
+Touchstrip-Segmente, Tap und beide Wischrichtungen bearbeitet und im virtuellen
+Deck ausgelöst werden.
+
+Anzeige-Aktionen erzeugen hostlokale Laufzeitstände:
+`ToggleStopwatch`/`ResetStopwatch`, `StartTimer`/`ToggleTimer`/`ResetTimer`
+sowie `AdjustCounter`/`ResetCounter`. Die zustandsabhängige Darstellung wird
+sekündlich aktualisiert. Uhr und Datum bleiben die Tokens `clock` und `date`.
+
 ## Tasten-Darstellung
 - Hintergrund: Farbe, eigenes Bild (PNG/JPG), **animiertes GIF** (Frames werden auf dem Gerät abgespielt, das das Deck hat), Lucide-Icon (mit Farbe)
 - Titel: Text, Position (oben/mitte/unten), Größe, Farbe, Umriss
@@ -122,7 +140,8 @@ abgebrochen werden.
 
 Automatisiert geprüft werden Action-Routing, Hotkey-Parser, Halten/Freigeben,
 Multi-/Abbruch, HTTP mit lokalem Server, Toggle/Page/Profile/Brightness,
-Touchstrip-Komposition, Uhr/Datum sowie der M4-Gate vor der Ausführung.
+Display-Laufzeit, Editor-Abdeckung aller Varianten, Touchstrip-Komposition,
+Uhr/Datum sowie der M4-Gate vor der Ausführung.
 Folgende echte Desktop-Effekte bleiben manuelle Abnahme pro Betriebssystem:
 
 | Prüfung | Windows | Linux | macOS |

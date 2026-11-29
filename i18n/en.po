@@ -127,3 +127,150 @@ msgstr "Choose a plugin action"
 
 msgid "Settings schema"
 msgstr "Settings schema"
+
+msgid "Open page"
+msgstr "Open page"
+
+msgid "Switch profile"
+msgstr "Switch profile"
+
+msgid "Toggle"
+msgstr "Toggle"
+
+msgid "Display"
+msgstr "Display"
+
+msgid "Optional browser"
+msgstr "Optional browser"
+
+msgid "Step"
+msgstr "Step"
+
+msgid "Nested action depth limit reached"
+msgstr "Nested action depth limit reached"
+
+msgid "Choose a page"
+msgstr "Choose a page"
+
+msgid "Choose a profile"
+msgstr "Choose a profile"
+
+msgid "Runs the next configured key state"
+msgstr "Runs the next configured key state"
+
+msgid "Live status (clock/date/timer/counter)"
+msgstr "Live status (clock/date/timer/counter)"
+
+msgid "Text color"
+msgstr "Text color"
+
+msgid "Background"
+msgstr "Background"
+
+msgid "Outline"
+msgstr "Outline"
+
+msgid "Stopwatch play/pause"
+msgstr "Stopwatch play/pause"
+
+msgid "Reset stopwatch"
+msgstr "Reset stopwatch"
+
+msgid "Start timer"
+msgstr "Start timer"
+
+msgid "Timer play/pause"
+msgstr "Timer play/pause"
+
+msgid "Reset timer"
+msgstr "Reset timer"
+
+msgid "Adjust counter"
+msgstr "Adjust counter"
+
+msgid "Reset counter"
+msgstr "Reset counter"
+
+msgid "Lock"
+msgstr "Lock"
+
+msgid "Sign out"
+msgstr "Sign out"
+
+msgid "Sleep"
+msgstr "Sleep"
+
+msgid "Restart"
+msgstr "Restart"
+
+msgid "Shutdown"
+msgstr "Shutdown"
+
+msgid "Set audio device"
+msgstr "Set audio device"
+
+msgid "Set application volume"
+msgstr "Set application volume"
+
+msgid "Mute microphone"
+msgstr "Mute microphone"
+
+msgid "Focus window"
+msgstr "Focus window"
+
+msgid "Minimize window"
+msgstr "Minimize window"
+
+msgid "Set deck brightness"
+msgstr "Set deck brightness"
+
+msgid "HTTP headers JSON, for example {\"X-Key\":\"value\"}"
+msgstr "HTTP headers JSON, for example {\"X-Key\":\"value\"}"
+
+msgid "Toggle states"
+msgstr "Toggle states"
+
+msgid "State"
+msgstr "State"
+
+msgid "Stream Deck + controls"
+msgstr "Stream Deck + controls"
+
+msgid "Dial"
+msgstr "Dial"
+
+msgid "Turn left"
+msgstr "Turn left"
+
+msgid "Turn right"
+msgstr "Turn right"
+
+msgid "Press"
+msgstr "Press"
+
+msgid "Add dial"
+msgstr "Add dial"
+
+msgid "Touchstrip"
+msgstr "Touchstrip"
+
+msgid "Swipe left"
+msgstr "Swipe left"
+
+msgid "Swipe right"
+msgstr "Swipe right"
+
+msgid "Segment"
+msgstr "Segment"
+
+msgid "Tap"
+msgstr "Tap"
+
+msgid "Add segment"
+msgstr "Add segment"
+
+msgid "Add touchstrip"
+msgstr "Add touchstrip"
+
+msgid "Program arguments JSON array"
+msgstr "Program arguments JSON array"

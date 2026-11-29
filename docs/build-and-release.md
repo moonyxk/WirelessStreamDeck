@@ -106,7 +106,7 @@ temporäre Ed25519-Testidentität und genau die Release-/Assetform. Er prüft
 Version, Namensvertrag und Publisher-Signatur. Die reale Paketinstallation
 und das Receipt/Rollback bleiben Teil des Release-Dry-Runs bzw. der manuellen
 Plattformabnahme, damit keine installierte Benutzerkopie im Test ersetzt wird.
-Das gepinnte `fastframe-update` 0.17.1 unterstützt ARMv7 noch nicht als
+Das gepinnte `fastframe-update` 0.18.0 unterstützt ARMv7 noch nicht als
 Selbstupdate-Ziel; das ARMHF-Paket wird weiter gebaut und muss per
 Paketmanager bzw. als neues tar.gz manuell aktualisiert werden.
 

@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 use wsd_core::IntegrationOperation;
-use wsd_core::{Action, HttpMethod, MediaCommand, PageId, ProfileId, Shell, SystemCommand};
+use wsd_core::{
+    Action, DisplayCommand, HttpMethod, MediaCommand, PageId, ProfileId, Shell, SystemCommand,
+};
 
 use crate::platform::{PlatformBackend, platform_key};
 
@@ -21,6 +23,9 @@ pub enum ActionOutcome {
     OpenPage(PageId),
     SwitchProfile(ProfileId),
     Toggle,
+    Display {
+        command: DisplayCommand,
+    },
     SetDeckBrightness(u8),
     Integration {
         provider: IntegrationProvider,
@@ -80,10 +85,6 @@ pub enum ActionError {
     Invalid(String),
     #[error("host action failed: {0}")]
     Host(String),
-    #[error("{0} is not available until milestone M6")]
-    IntegrationUnavailable(&'static str),
-    #[error("plugin actions are not available until milestone M7")]
-    PluginUnavailable,
     #[error("action cancelled")]
     Cancelled,
 }
@@ -202,6 +203,9 @@ where
                 .http(*method, url, headers, body)
                 .map(ActionReport::completed),
             Action::Toggle => Ok(ActionReport::outcome(ActionOutcome::Toggle)),
+            Action::Display { command } => Ok(ActionReport::outcome(ActionOutcome::Display {
+                command: command.clone(),
+            })),
             Action::System {
                 command: SystemCommand::SetDeckBrightness { brightness_percent },
             } => Ok(ActionReport::outcome(ActionOutcome::SetDeckBrightness(
@@ -417,6 +421,17 @@ mod tests {
         assert_eq!(
             executor.execute(&Action::Toggle).unwrap().outcomes,
             vec![ActionOutcome::Toggle]
+        );
+        assert_eq!(
+            executor
+                .execute(&Action::Display {
+                    command: DisplayCommand::AdjustCounter { delta: 1 },
+                })
+                .unwrap()
+                .outcomes,
+            vec![ActionOutcome::Display {
+                command: DisplayCommand::AdjustCounter { delta: 1 }
+            }]
         );
         assert_eq!(
             executor

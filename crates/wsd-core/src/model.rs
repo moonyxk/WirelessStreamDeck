@@ -417,6 +417,9 @@ pub enum Action {
         body: String,
     },
     Toggle,
+    Display {
+        command: DisplayCommand,
+    },
     System {
         command: SystemCommand,
     },
@@ -458,6 +461,18 @@ pub enum MediaCommand {
     VolumeUp,
     VolumeDown,
     Mute,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DisplayCommand {
+    ToggleStopwatch,
+    ResetStopwatch,
+    StartTimer { seconds: u32 },
+    ToggleTimer,
+    ResetTimer,
+    AdjustCounter { delta: i32 },
+    ResetCounter,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

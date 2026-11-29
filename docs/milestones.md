@@ -13,9 +13,9 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M3a | Backend (Supabase + Vercel) | ✅ fertig |
 | M3b | Netzwerk | ✅ fertig |
 | M4 | Rechte-System | ✅ fertig |
-| M5 | Basis-Aktionen | ✅ fertig |
+| M5 | Basis-Aktionen | 🚧 in Arbeit |
 | M6 | Integrationen | ✅ fertig |
-| M7 | Plugins, Auto-Update, Autostart | ✅ fertig |
+| M7 | Plugins, Auto-Update, Autostart | 🚧 in Arbeit |
 
 ## Abhängigkeiten
 ```

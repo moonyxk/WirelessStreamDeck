@@ -156,6 +156,15 @@ mod tests {
                 rev: Rev::new(1, OffsetDateTime::UNIX_EPOCH + Duration::hours(1), creator),
             },
         );
+        page.keys.insert(
+            1,
+            Key {
+                action: Action::Display {
+                    command: crate::DisplayCommand::StartTimer { seconds: 90 },
+                },
+                ..Key::default()
+            },
+        );
         config.devices.push(DeviceBinding {
             id: Uuid::new_v4(),
             device_id: DeviceId::from("deck-device"),

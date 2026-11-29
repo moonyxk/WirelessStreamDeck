@@ -481,3 +481,150 @@ msgstr "Plugin-Aktion auswählen"
 
 msgid "Settings schema"
 msgstr "Einstellungsschema"
+
+msgid "Open page"
+msgstr "Seite öffnen"
+
+msgid "Switch profile"
+msgstr "Profil wechseln"
+
+msgid "Toggle"
+msgstr "Umschalten"
+
+msgid "Display"
+msgstr "Anzeige"
+
+msgid "Optional browser"
+msgstr "Optionaler Browser"
+
+msgid "Step"
+msgstr "Schritt"
+
+msgid "Nested action depth limit reached"
+msgstr "Maximale Verschachtelungstiefe erreicht"
+
+msgid "Choose a page"
+msgstr "Seite auswählen"
+
+msgid "Choose a profile"
+msgstr "Profil auswählen"
+
+msgid "Runs the next configured key state"
+msgstr "Führt den nächsten konfigurierten Tastenstatus aus"
+
+msgid "Live status (clock/date/timer/counter)"
+msgstr "Live-Status (Uhr/Datum/Timer/Zähler)"
+
+msgid "Text color"
+msgstr "Textfarbe"
+
+msgid "Background"
+msgstr "Hintergrund"
+
+msgid "Outline"
+msgstr "Umrandung"
+
+msgid "Stopwatch play/pause"
+msgstr "Stoppuhr starten/pausieren"
+
+msgid "Reset stopwatch"
+msgstr "Stoppuhr zurücksetzen"
+
+msgid "Start timer"
+msgstr "Timer starten"
+
+msgid "Timer play/pause"
+msgstr "Timer fortsetzen/pausieren"
+
+msgid "Reset timer"
+msgstr "Timer zurücksetzen"
+
+msgid "Adjust counter"
+msgstr "Zähler ändern"
+
+msgid "Reset counter"
+msgstr "Zähler zurücksetzen"
+
+msgid "Lock"
+msgstr "Sperren"
+
+msgid "Sign out"
+msgstr "Abmelden"
+
+msgid "Sleep"
+msgstr "Ruhezustand"
+
+msgid "Restart"
+msgstr "Neu starten"
+
+msgid "Shutdown"
+msgstr "Herunterfahren"
+
+msgid "Set audio device"
+msgstr "Audiogerät setzen"
+
+msgid "Set application volume"
+msgstr "App-Lautstärke setzen"
+
+msgid "Mute microphone"
+msgstr "Mikrofon stummschalten"
+
+msgid "Focus window"
+msgstr "Fenster fokussieren"
+
+msgid "Minimize window"
+msgstr "Fenster minimieren"
+
+msgid "Set deck brightness"
+msgstr "Deck-Helligkeit setzen"
+
+msgid "HTTP headers JSON, for example {\"X-Key\":\"value\"}"
+msgstr "HTTP-Header als JSON, z. B. {\"X-Key\":\"value\"}"
+
+msgid "Toggle states"
+msgstr "Umschaltzustände"
+
+msgid "State"
+msgstr "Zustand"
+
+msgid "Stream Deck + controls"
+msgstr "Stream-Deck-+-Bedienelemente"
+
+msgid "Dial"
+msgstr "Drehregler"
+
+msgid "Turn left"
+msgstr "Nach links drehen"
+
+msgid "Turn right"
+msgstr "Nach rechts drehen"
+
+msgid "Press"
+msgstr "Drücken"
+
+msgid "Add dial"
+msgstr "Drehregler hinzufügen"
+
+msgid "Touchstrip"
+msgstr "Touch-Leiste"
+
+msgid "Swipe left"
+msgstr "Nach links wischen"
+
+msgid "Swipe right"
+msgstr "Nach rechts wischen"
+
+msgid "Segment"
+msgstr "Segment"
+
+msgid "Tap"
+msgstr "Antippen"
+
+msgid "Add segment"
+msgstr "Segment hinzufügen"
+
+msgid "Add touchstrip"
+msgstr "Touch-Leiste hinzufügen"
+
+msgid "Program arguments JSON array"
+msgstr "Programmargumente als JSON-Array"

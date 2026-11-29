@@ -1,4 +1,5 @@
 mod app;
+mod display;
 mod headless;
 mod i18n;
 mod network;
@@ -83,6 +84,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     if let Some(error) = update_error {
+        if error == fastframe_update::Launch::RESTART_TO_FINISH {
+            log::info!("update is installed and Windows needs a restart to finish it");
+        } else {
+            log::warn!("update reported a recoverable startup notice: {error}");
+        }
         startup_warning = Some(match startup_warning {
             Some(warning) => format!("{warning}; {error}"),
             None => error,

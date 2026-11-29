@@ -15,7 +15,10 @@ Beispiel: Am Raspberry Pi im Wohnzimmer hängt ein Stream Deck (**Client**). Ein
 Die Rolle wird beim ersten Start bzw. in den Einstellungen gewählt. Es gibt **ein Programm für alle Rollen**.
 
 ## Technische Eckpunkte
-- **Sprache/GUI:** Rust (stable), `eframe`/`egui`. Von fastframe kommen u. a. `fastframe-i18n`, `-theme`, `-tray`, `-autostart`, `-update`, `-dirs`, `-file`, `-log`, `-instance`, `-icons` und `-now-playing`.
+- **Sprache/GUI:** Rust (stable), `eframe`/`egui`. Von fastframe kommen u. a. `fastframe-i18n`, `-theme`, `-tray`, `-autostart`, `-update`, `-dirs`, `-file`, `-log`, `-instance` und `-icons`.
+  `fastframe-now-playing` wird bewusst nicht verwendet, weil es einen eigenen
+  Mediaplayer publiziert; Wireless Stream Deck steuert vorhandene Medienplayer
+  über globale Media-Keys.
 - **Echtzeit-Verbindung:** Supabase Realtime (WebSocket, Broadcast + Presence). Vercel unterstützt keine dauerhaften WebSockets.
 - **Vercel:** Landingpage + Downloads (aus den GitHub Releases) + kleine API `/api/pair` (Pairing-Code erzeugen/auflösen, Rate-Limit).
 - **Supabase-Datenbank:** Räume und verschlüsselter Konfigurations-Sync.

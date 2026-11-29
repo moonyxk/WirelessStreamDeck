@@ -42,7 +42,7 @@ wsd-deck.workspace = true
 wsd-net.workspace = true
 
 [build-dependencies]
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["build"] }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0", features = ["build"] }
 
 [dev-dependencies]
 ed25519-dalek.workspace = true

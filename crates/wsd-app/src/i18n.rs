@@ -55,6 +55,7 @@ mod tests {
     fn german_catalog_translates_core_labels() {
         assert_eq!(text(Locale::German, "Editor"), "Editor");
         assert_eq!(text(Locale::German, "Settings"), "Einstellungen");
+        assert_eq!(text(Locale::German, "Open page"), "Seite öffnen");
         assert_eq!(text(Locale::English, "Settings"), "Settings");
     }
 }

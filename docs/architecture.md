@@ -56,7 +56,7 @@ docs/                        # diese Dokumentation
 | `wsd-core` | serde, serde_json, uuid, time, chacha20poly1305, argon2, ed25519-dalek | Modell, Protokoll, Krypto, ACL, Merge – **ohne** I/O, voll testbar |
 | `wsd-deck` | elgato-streamdeck, hidapi, image, gif, resvg (Lucide-SVG), ab_glyph | `DeckDevice`-Trait, Hotplug, Rendering |
 | `wsd-net` | tokio, tokio-tungstenite, reqwest (rustls), serde_json | Realtime-Channel, REST, Pairing, Reconnect |
-| `wsd-actions` | enigo (Eingaben), open, fastframe-now-playing, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
+| `wsd-actions` | enigo (Eingaben), open, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
 | `wsd-app` | eframe/egui, fastframe-*, clap, reqwest | GUI, Headless-Modus, Update/Autostart, Verknüpfung aller Crates |
 
 ## Laufzeitmodell
@@ -75,6 +75,9 @@ docs/                        # diese Dokumentation
   `fastframe-i18n` kompiliert DE/EN-PO-Kataloge in `build.rs`,
   `fastframe-theme` liefert die Palette. Tray, Einzellauf und Logs kommen
   ebenfalls aus den gleichnamigen fastframe-Crates.
+- Anzeige-Aktionen führen ihren hostlokalen Laufzeitstand (`display.rs`) pro
+  `ActionOrigin`; GUI und Headless aktualisieren Stoppuhr/Timer sekündlich und
+  zeigen Zähler direkt auf der gebundenen Taste.
 
 ## Datenmodell (vereinfacht)
 ```rust

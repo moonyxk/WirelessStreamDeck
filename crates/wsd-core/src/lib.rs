@@ -7,8 +7,8 @@ pub use merge::MergeReport;
 pub use migration::{CURRENT_SCHEMA_VERSION, ConfigFormatError};
 pub use model::{
     Acl, AclEntry, AclGrant, Action, ActionStep, AssetReference, Color, Config, DeckModel,
-    DeviceBinding, DeviceId, DeviceLayout, Dial, HttpMethod, IntegrationOperation, Key,
-    KeyAppearance, KeyState, MediaCommand, Page, PageId, Profile, ProfileId, Rev, Shell,
+    DeviceBinding, DeviceId, DeviceLayout, Dial, DisplayCommand, HttpMethod, IntegrationOperation,
+    Key, KeyAppearance, KeyState, MediaCommand, Page, PageId, Profile, ProfileId, Rev, Shell,
     SystemCommand, TextPosition, Touchstrip, TouchstripSegment,
 };
 pub use storage::{ConfigDirectoryMode, ConfigStore, ConfigStoreError};

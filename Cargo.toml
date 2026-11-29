@@ -25,20 +25,20 @@ base64 = "0.23.1"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "4.6.10", features = ["derive"] }
 ed25519-dalek = "3.0.0"
-eframe = "0.36.2"
+eframe = "0.37.0"
 enigo = "0.6.1"
 elgato-streamdeck = "0.14.0"
-fastframe-dirs = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
-fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-dirs = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
 futures-util = { version = "0.3.34", features = ["sink"] }
 getrandom = "0.4.3"
 gif = "0.14.2"

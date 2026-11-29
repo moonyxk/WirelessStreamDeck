@@ -123,6 +123,8 @@ struct HeadlessState {
     pending_brightness: Option<u8>,
     held_key_actions: BTreeMap<(String, String, u8), Action>,
     pending_integrations: BTreeMap<String, PendingHeadlessIntegration>,
+    display_states: crate::display::DisplayStates,
+    next_display_refresh: Instant,
     next_integration_refresh: Instant,
 }
 
@@ -214,6 +216,8 @@ impl HeadlessState {
             pending_brightness: None,
             held_key_actions: BTreeMap::new(),
             pending_integrations: BTreeMap::new(),
+            display_states: BTreeMap::new(),
+            next_display_refresh: Instant::now(),
             next_integration_refresh: Instant::now(),
         }
     }
@@ -284,6 +288,18 @@ pub fn run_headless(
 
     loop {
         let now = Instant::now();
+        if crate::display::finish_expired(&mut state.display_states, now) {
+            state.render_dirty = true;
+        }
+        if now >= state.next_display_refresh
+            && state
+                .display_states
+                .values()
+                .any(|display| display.is_running(now))
+        {
+            state.render_dirty = true;
+            state.next_display_refresh = now + Duration::from_secs(1);
+        }
         if now >= next_refresh {
             for event in registry.refresh()? {
                 log_hotplug(&event);
@@ -1306,6 +1322,21 @@ fn handle_headless_action_finished(
                         state.toggle_states.insert(finished.origin.clone(), next);
                         state.render_dirty = true;
                     }
+                    ActionOutcome::Display { command } => {
+                        let display = crate::display::apply(
+                            &mut state.display_states,
+                            finished.origin.clone(),
+                            command,
+                            Instant::now(),
+                        );
+                        if message == "action completed" {
+                            message = display;
+                        } else {
+                            message.push_str("; ");
+                            message.push_str(&display);
+                        }
+                        state.render_dirty = true;
+                    }
                     ActionOutcome::SetDeckBrightness(percent) => {
                         state.pending_brightness = Some(percent);
                         state.render_dirty = true;
@@ -1955,6 +1986,9 @@ fn render_deck(
             .and_then(|index| page.states.get(*index))
             .map_or(&page.appearance, |state| &state.appearance)
             .clone();
+        if let Some(display) = state.display_states.get(&origin) {
+            appearance.live_status = Some(display.text(Instant::now()));
+        }
         if key == 0 && is_integration_status(&state.status) {
             appearance.live_status = Some(state.status.clone());
         }
@@ -2723,5 +2757,34 @@ mod tests {
                 .status
                 .contains(r#"sample-plugin: {"source":"headless"}"#)
         );
+    }
+
+    #[test]
+    fn headless_display_action_updates_timer_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        let mut state = HeadlessState::load(&paths, AppRole::Host);
+        let origin = ActionOrigin::Key {
+            profile: state.config.active_profile,
+            page: state.active_page,
+            index: 2,
+        };
+        handle_headless_action_finished(
+            &paths,
+            &mut state,
+            None,
+            "host",
+            None,
+            None,
+            ActionFinished {
+                request_id: "display".into(),
+                requester: "host".into(),
+                origin: origin.clone(),
+                result: Ok(wsd_actions::ActionReport::outcome(ActionOutcome::Display {
+                    command: wsd_core::DisplayCommand::StartTimer { seconds: 90 },
+                })),
+            },
+        );
+        assert_eq!(state.display_states[&origin].text(Instant::now()), "01:30");
     }
 }
