@@ -34,31 +34,34 @@ else {
     $PackageArchitecture = "arm64"
     $WixArchitecture = "arm64"
 }
+$Stem = "wireless-stream-deck-v$Version-$Target"
 
 switch ($Format) {
     "portable-zip" {
         $Staging = Join-Path $OutputDirectory "portable-windows-$PackageArchitecture"
+        $PackageDirectory = Join-Path $Staging $Stem
         if (Test-Path $Staging) {
             Remove-Item -Recurse -Force $Staging
         }
-        New-Item -ItemType Directory -Path $Staging | Out-Null
+        New-Item -ItemType Directory -Path $PackageDirectory | Out-Null
 
-        Copy-Item $Binary (Join-Path $Staging "wireless-stream-deck.exe")
-        Copy-Item (Join-Path $RepositoryRoot "README.md") $Staging
-        Copy-Item (Join-Path $RepositoryRoot "LICENSE-MIT") $Staging
-        Copy-Item (Join-Path $RepositoryRoot "LICENSE-APACHE") $Staging
-        Copy-Item (Join-Path $RepositoryRoot "licenses") $Staging -Recurse
+        Copy-Item $Binary (Join-Path $PackageDirectory "wireless-stream-deck.exe")
+        Set-Content -NoNewline -Path (Join-Path $PackageDirectory "wireless-stream-deck-portable.txt") -Value "wireless-stream-deck-portable-v1"
+        Copy-Item (Join-Path $RepositoryRoot "README.md") $PackageDirectory
+        Copy-Item (Join-Path $RepositoryRoot "LICENSE-MIT") $PackageDirectory
+        Copy-Item (Join-Path $RepositoryRoot "LICENSE-APACHE") $PackageDirectory
+        Copy-Item (Join-Path $RepositoryRoot "licenses") $PackageDirectory -Recurse
 
-        $Archive = Join-Path $OutputDirectory "wireless-stream-deck-$Version-windows-$PackageArchitecture-portable.zip"
+        $Archive = Join-Path $OutputDirectory "$Stem.zip"
         if (Test-Path $Archive) {
             Remove-Item -Force $Archive
         }
-        Compress-Archive -Path (Join-Path $Staging "*") -DestinationPath $Archive
+        Compress-Archive -Path $PackageDirectory -DestinationPath $Archive
         Remove-Item -Recurse -Force $Staging
         Write-Host "created $Archive"
     }
     "msi" {
-        $Msi = Join-Path $OutputDirectory "wireless-stream-deck-$Version-windows-$PackageArchitecture.msi"
+        $Msi = Join-Path $OutputDirectory "$Stem.msi"
         & wix build `
             -arch $WixArchitecture `
             -d "BinaryPath=$Binary" `

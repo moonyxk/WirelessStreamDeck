@@ -95,7 +95,7 @@ HERE="$(dirname "$(readlink -f "$0")")"
 exec "$HERE/usr/bin/wireless-stream-deck" "$@"
 APP_RUN
         chmod 755 "$app_dir/AppRun"
-        output="$output_directory/wireless-stream-deck-${version}-linux-${package_arch}.AppImage"
+        output="$output_directory/wireless-stream-deck-${version}-${appimage_arch}.AppImage"
         appimagetool_command="${APPIMAGETOOL:-appimagetool}"
         ARCH="$appimage_arch" APPIMAGE_EXTRACT_AND_RUN=1 "$appimagetool_command" "$app_dir" "$output"
         rm -rf "$app_dir"
@@ -122,15 +122,16 @@ APP_RUN
         rm -rf "$build_directory" "$repository" "$source_directory"
         ;;
     tar-gz)
-        package_directory="wireless-stream-deck-${version}-linux-${package_arch}"
+        package_directory="wireless-stream-deck-v${version}-${target}"
         staging_directory="$(mktemp -d "$output_directory/tar.XXXXXX")"
         package_directory_path="$staging_directory/$package_directory"
         mkdir -p "$package_directory_path"
         cp "$binary" "$package_directory_path/wireless-stream-deck"
+        printf '%s\n' "wireless-stream-deck-portable-v1" > "$package_directory_path/wireless-stream-deck-portable.txt"
         cp "$repository_root/README.md" "$repository_root/LICENSE-MIT" "$repository_root/LICENSE-APACHE" "$package_directory_path/"
         cp -R "$repository_root/licenses" "$package_directory_path/"
         cp "$repository_root/packaging/linux/70-streamdeck.rules" "$package_directory_path/"
-        output="$output_directory/wireless-stream-deck-${version}-linux-${package_arch}.tar.gz"
+        output="$output_directory/wireless-stream-deck-v${version}-${target}.tar.gz"
         tar -C "$staging_directory" -czf "$output" "$package_directory"
         rm -rf "$staging_directory"
         ;;

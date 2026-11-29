@@ -6,7 +6,8 @@ use time::OffsetDateTime;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
     IntegrationEvent, IntegrationJob, IntegrationProvider, IntegrationWorker, PermissionStatus,
-    change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
+    PluginFinished, PluginJob, PluginWorker, change_scopes, consume_once, permission_status,
+    remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId,
@@ -23,6 +24,7 @@ use wsd_net::{
 
 use crate::network::{NetworkUpdate, NetworkWorker};
 use crate::settings::{AppPaths, AppRole, AppSettings};
+use crate::update::{UpdateEvent, UpdateWorker};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
@@ -221,6 +223,7 @@ pub fn run_headless(
     paths: &AppPaths,
     mut settings: AppSettings,
     options: HeadlessOptions,
+    update_receipt: Option<fastframe_update::Receipt>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if settings.role.is_none() {
         settings.role = Some(AppRole::Client);
@@ -239,6 +242,26 @@ pub fn run_headless(
         ),
         _ => None,
     };
+    let plugin_worker = match settings.role {
+        Some(AppRole::Host) => {
+            Some(PluginWorker::new(paths.plugins_dir()).map_err(std::io::Error::other)?)
+        }
+        _ => None,
+    };
+    let update_worker = if settings.automatic_updates {
+        match UpdateWorker::new() {
+            Ok(worker) => {
+                worker.check().map_err(std::io::Error::other)?;
+                Some(worker)
+            }
+            Err(error) => {
+                log::warn!("could not start the update worker: {error:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     println!(
         "Wireless Stream Deck {} is running in headless mode.",
         env!("CARGO_PKG_VERSION")
@@ -247,6 +270,11 @@ pub fn run_headless(
     let mut registry = DeckRegistry::new();
     let mut network: Option<NetworkWorker> = None;
     let mut state = HeadlessState::load(paths, settings.role.unwrap_or_default());
+    if let Some(receipt) = update_receipt
+        && let Err(error) = receipt.acknowledge()
+    {
+        log::warn!("could not acknowledge the update receipt: {error:#}");
+    }
     let mut next_refresh = Instant::now();
     let mut pair_code = options.pair_code;
     let mut join_started = false;
@@ -347,6 +375,7 @@ pub fn run_headless(
                 network.as_ref(),
                 &local_device_id,
                 integration_worker.as_ref(),
+                plugin_worker.as_ref(),
                 finished,
             );
         }
@@ -356,6 +385,67 @@ pub fn run_headless(
             .unwrap_or_default();
         for event in integration_events {
             handle_integration_event(paths, &mut state, network.as_ref(), &local_device_id, event);
+        }
+        let plugin_results = plugin_worker
+            .as_ref()
+            .map(PluginWorker::poll)
+            .unwrap_or_default();
+        for finished in plugin_results {
+            handle_plugin_finished(
+                paths,
+                &mut state,
+                network.as_ref(),
+                &local_device_id,
+                finished,
+            );
+        }
+        let update_events = update_worker
+            .as_ref()
+            .map(UpdateWorker::poll)
+            .unwrap_or_default();
+        for event in update_events {
+            match event {
+                UpdateEvent::Checked(Ok(Some(available))) if available.installable => {
+                    if let Some(worker) = update_worker.as_ref() {
+                        worker
+                            .download(available.release)
+                            .map_err(std::io::Error::other)?;
+                    }
+                }
+                UpdateEvent::Checked(Ok(Some(available))) => {
+                    state.status = available.reason.unwrap_or_else(|| {
+                        format!("version {} is available", available.release.version)
+                    });
+                }
+                UpdateEvent::Checked(Ok(None)) => {
+                    log::info!("no newer release is available");
+                }
+                UpdateEvent::Checked(Err(error)) => {
+                    log::warn!("update check failed: {error:#}");
+                }
+                UpdateEvent::Progress { received, total } => {
+                    state.status = if total == 0 {
+                        format!("Downloading update: {received} bytes")
+                    } else {
+                        format!("Downloading update: {received}/{total}")
+                    };
+                }
+                UpdateEvent::Downloaded(Ok(prepared)) => {
+                    log::info!("downloaded update {}", prepared.version());
+                    if let Some(worker) = update_worker.as_ref() {
+                        worker
+                            .install(prepared, vec!["--headless".into()])
+                            .map_err(std::io::Error::other)?;
+                    }
+                }
+                UpdateEvent::Downloaded(Err(error)) => {
+                    log::warn!("update download failed: {error:#}");
+                }
+                UpdateEvent::InstallStarted(Ok(())) => return Ok(()),
+                UpdateEvent::InstallStarted(Err(error)) => {
+                    log::warn!("update handoff failed: {error:#}");
+                }
+            }
         }
         if settings.role == Some(AppRole::Host)
             && Instant::now() >= state.next_integration_refresh
@@ -1148,6 +1238,7 @@ fn handle_headless_action_finished(
     network: Option<&NetworkWorker>,
     local_device_id: &str,
     integration_worker: Option<&IntegrationWorker>,
+    plugin_worker: Option<&PluginWorker>,
     finished: ActionFinished,
 ) {
     let mut message: String;
@@ -1158,6 +1249,7 @@ fn handle_headless_action_finished(
                 message = "action completed".into();
             }
             let mut integration_requests = Vec::new();
+            let mut plugin_requests = Vec::new();
             for outcome in report.outcomes {
                 match outcome {
                     ActionOutcome::Completed(_) => {}
@@ -1222,6 +1314,11 @@ fn handle_headless_action_finished(
                         provider,
                         operation,
                     } => integration_requests.push((provider, operation)),
+                    ActionOutcome::Plugin {
+                        plugin_id,
+                        action_id,
+                        settings,
+                    } => plugin_requests.push((plugin_id, action_id, settings)),
                 }
             }
             if let Some((origin, toggle_state)) = state.pending_toggles.remove(&finished.request_id)
@@ -1234,7 +1331,9 @@ fn handle_headless_action_finished(
                 state,
                 format!("action completed for {}: {message}", finished.requester),
             );
-            if !integration_requests.is_empty() {
+            if !integration_requests.is_empty() || !plugin_requests.is_empty() {
+                let has_integration_requests = !integration_requests.is_empty();
+                let has_plugin_requests = !plugin_requests.is_empty();
                 let mut pending = PendingHeadlessIntegration {
                     remaining: 0,
                     requester: finished.requester.clone(),
@@ -1256,11 +1355,31 @@ fn handle_headless_action_finished(
                             }
                         }
                     }
-                } else {
+                } else if has_integration_requests {
                     pending.failed = true;
                     pending
                         .messages
                         .push("integration worker is unavailable".into());
+                }
+                if let Some(worker) = plugin_worker {
+                    for (plugin_id, action_id, settings) in plugin_requests {
+                        match worker.execute(PluginJob {
+                            request_id: finished.request_id.clone(),
+                            requester: finished.requester.clone(),
+                            plugin_id,
+                            action_id,
+                            settings,
+                        }) {
+                            Ok(()) => pending.remaining += 1,
+                            Err(error) => {
+                                pending.failed = true;
+                                pending.messages.push(error);
+                            }
+                        }
+                    }
+                } else if has_plugin_requests {
+                    pending.failed = true;
+                    pending.messages.push("plugin worker is unavailable".into());
                 }
                 if pending.remaining > 0 {
                     state
@@ -1306,6 +1425,67 @@ fn handle_headless_action_finished(
         send_message(
             network,
             &finished.requester,
+            Message::ActionResult {
+                request_id: finished.request_id,
+                status,
+                message: Some(message),
+            },
+        );
+    }
+}
+
+fn handle_plugin_finished(
+    paths: &AppPaths,
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    local_device_id: &str,
+    finished: PluginFinished,
+) {
+    let Some(mut pending) = state.pending_integrations.remove(&finished.request_id) else {
+        log::warn!(
+            "plugin result without pending action: {}",
+            finished.request_id
+        );
+        return;
+    };
+    match finished.result {
+        Ok(result) => pending.messages.push(result),
+        Err(error) => {
+            pending.failed = true;
+            pending.messages.push(error);
+        }
+    }
+    pending.remaining = pending.remaining.saturating_sub(1);
+    if pending.remaining > 0 {
+        state
+            .pending_integrations
+            .insert(finished.request_id, pending);
+        return;
+    }
+    let message = pending.messages.join("; ");
+    let status = if pending.failed {
+        ActionResultStatus::Error
+    } else {
+        ActionResultStatus::Ok
+    };
+    record_headless_audit(paths, state, format!("plugin action: {message}"));
+    state.status = message.clone();
+    state.render_dirty = true;
+    if status == ActionResultStatus::Ok {
+        send_message(
+            network,
+            "*",
+            Message::RenderHint {
+                profile_id: Some(state.config.active_profile),
+                page_id: Some(state.active_page),
+                status: vec![message.clone()],
+            },
+        );
+    }
+    if pending.requester != local_device_id {
+        send_message(
+            network,
+            &pending.requester,
             Message::ActionResult {
                 request_id: finished.request_id,
                 status,
@@ -2480,6 +2660,7 @@ mod tests {
             &mut state,
             None,
             "host",
+            None,
             None,
             ActionFinished {
                 request_id: "request".into(),

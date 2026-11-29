@@ -361,3 +361,123 @@ msgstr "Discord wird verbunden"
 
 msgid "Integrations unavailable"
 msgstr "Integrationen nicht verfügbar"
+
+msgid "Updates"
+msgstr "Updates"
+
+msgid "Install updates automatically"
+msgstr "Updates automatisch installieren"
+
+msgid "Updater unavailable"
+msgstr "Updater nicht verfügbar"
+
+msgid "Checking for updates"
+msgstr "Updates werden gesucht"
+
+msgid "Downloading update"
+msgstr "Update wird heruntergeladen"
+
+msgid "Update available"
+msgstr "Update verfügbar"
+
+msgid "Update cannot be installed here"
+msgstr "Das Update kann hier nicht installiert werden"
+
+msgid "Up to date"
+msgstr "Auf dem neuesten Stand"
+
+msgid "Update check failed"
+msgstr "Update-Suche fehlgeschlagen"
+
+msgid "Update ready"
+msgstr "Update bereit"
+
+msgid "Update download failed"
+msgstr "Update-Download fehlgeschlagen"
+
+msgid "Update handoff failed"
+msgstr "Update-Übergabe fehlgeschlagen"
+
+msgid "Restarting to update"
+msgstr "Neustart für Update"
+
+msgid "Automatic updates disabled"
+msgstr "Automatische Updates deaktiviert"
+
+msgid "Check for updates"
+msgstr "Nach Updates suchen"
+
+msgid "Download update"
+msgstr "Update herunterladen"
+
+msgid "Restart to update"
+msgstr "Zum Aktualisieren neu starten"
+
+msgid "Start at login"
+msgstr "Bei Anmeldung starten"
+
+msgid "Checking login startup"
+msgstr "Autostart wird geprüft"
+
+msgid "Login startup is unavailable for this installation"
+msgstr "Autostart ist für diese Installation nicht verfügbar"
+
+msgid "Login startup is off"
+msgstr "Autostart ist deaktiviert"
+
+msgid "Starts with a window"
+msgstr "Startet mit Fenster"
+
+msgid "Starts hidden in the tray"
+msgstr "Startet verborgen im Infobereich"
+
+msgid "Approval required in system settings"
+msgstr "Freigabe in den Systemeinstellungen erforderlich"
+
+msgid "window"
+msgstr "Fenster"
+
+msgid "hidden"
+msgstr "verborgen"
+
+msgid "Start with window"
+msgstr "Mit Fenster starten"
+
+msgid "Start hidden in tray"
+msgstr "Verborgen im Infobereich starten"
+
+msgid "Disable login startup"
+msgstr "Autostart deaktivieren"
+
+msgid "Plugins"
+msgstr "Plugins"
+
+msgid "Plugin directory"
+msgstr "Plugin-Verzeichnis"
+
+msgid "Choose a plugin directory"
+msgstr "Plugin-Verzeichnis auswählen"
+
+msgid "Installing plugin"
+msgstr "Plugin wird installiert"
+
+msgid "Install plugin"
+msgstr "Plugin installieren"
+
+msgid "Plugin installed"
+msgstr "Plugin installiert"
+
+msgid "Reload plugins"
+msgstr "Plugins neu laden"
+
+msgid "Plugin loader unavailable"
+msgstr "Plugin-Lader nicht verfügbar"
+
+msgid "Choose a plugin"
+msgstr "Plugin auswählen"
+
+msgid "Choose a plugin action"
+msgstr "Plugin-Aktion auswählen"
+
+msgid "Settings schema"
+msgstr "Einstellungsschema"

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use fastframe_autostart::{Autostart, Start as AutostartStart, State as AutostartState};
 use fastframe_file::{Access, Writer};
 use fastframe_tray::Event as TrayEvent;
 use fastframe_tray::Tray;
@@ -15,8 +16,8 @@ use time::OffsetDateTime;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
     IntegrationEvent, IntegrationFinished, IntegrationJob, IntegrationProvider, IntegrationWorker,
-    ObsCredentials, PermissionStatus, change_scopes, consume_once, permission_status,
-    remove_expired, sensitive_scopes,
+    ObsCredentials, PermissionStatus, PluginDescriptor, PluginFinished, PluginJob, PluginManager,
+    PluginWorker, change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
@@ -32,6 +33,7 @@ use wsd_net::{
 use crate::i18n::{Locale, text};
 use crate::network::{NetworkUpdate, NetworkWorker};
 use crate::settings::{AppPaths, AppRole, AppSettings, ThemePreference, media_extension};
+use crate::update::{AvailableUpdate, UpdateEvent, UpdateWorker};
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 const MAX_EVENTS: usize = 80;
@@ -51,6 +53,7 @@ pub struct AppStartup {
     pub signals: Receiver<AppSignal>,
     pub repaint: Arc<Mutex<Option<egui::Context>>>,
     pub system_dark: bool,
+    pub update_receipt: Option<fastframe_update::Receipt>,
 }
 
 fn initial_network_revision() -> u64 {
@@ -119,6 +122,24 @@ pub struct WirelessStreamDeckApp {
     discord_client_secret: String,
     next_integration_refresh: Instant,
     live_integration_status: Option<String>,
+    plugin_worker: Option<PluginWorker>,
+    update_worker: Option<UpdateWorker>,
+    available_update: Option<AvailableUpdate>,
+    prepared_update: Option<fastframe_update::Prepared>,
+    update_status: String,
+    update_downloading: bool,
+    next_update_check: Instant,
+    update_receipt: Option<fastframe_update::Receipt>,
+    autostart: Autostart,
+    autostart_state: Option<AutostartState>,
+    autostart_busy: bool,
+    autostart_sender: Sender<Result<AutostartState, String>>,
+    autostart_results: Receiver<Result<AutostartState, String>>,
+    plugin_install_path: String,
+    plugin_install_busy: bool,
+    plugin_status: String,
+    plugin_install_sender: Sender<Result<PluginDescriptor, String>>,
+    plugin_install_results: Receiver<Result<PluginDescriptor, String>>,
 }
 
 impl WirelessStreamDeckApp {
@@ -186,6 +207,45 @@ impl WirelessStreamDeckApp {
             }),
             _ => None,
         };
+        let plugin_worker = match startup.settings.role {
+            Some(AppRole::Host) => PluginWorker::new(startup.paths.plugins_dir())
+                .map(Some)
+                .unwrap_or_else(|error| {
+                    append_warning(&mut startup_warning, error);
+                    None
+                }),
+            _ => None,
+        };
+        let update_worker = match UpdateWorker::new() {
+            Ok(worker) => {
+                if startup.settings.automatic_updates
+                    && let Err(error) = worker.check()
+                {
+                    append_warning(&mut startup_warning, format!("{error:#}"));
+                }
+                Some(worker)
+            }
+            Err(error) => {
+                append_warning(&mut startup_warning, format!("{error:#}"));
+                None
+            }
+        };
+        let autostart = Autostart::new("wireless-stream-deck", "Wireless Stream Deck");
+        let (autostart_sender, autostart_results) = std::sync::mpsc::channel();
+        let autostart_reader = autostart.clone();
+        let autostart_reader_sender = autostart_sender.clone();
+        let autostart_busy = match std::thread::Builder::new()
+            .name("wsd-autostart-state".into())
+            .spawn(move || {
+                let _ = autostart_reader_sender.send(Ok(autostart_reader.state()));
+            }) {
+            Ok(_) => true,
+            Err(error) => {
+                append_warning(&mut startup_warning, error.to_string());
+                false
+            }
+        };
+        let (plugin_install_sender, plugin_install_results) = std::sync::mpsc::channel();
         if let Some(tray) = startup.tray.as_mut() {
             tray.attach();
         }
@@ -210,6 +270,7 @@ impl WirelessStreamDeckApp {
                 VecDeque::new()
             }
         };
+        let automatic_updates = startup.settings.automatic_updates;
         fastframe_file::mark_ui_thread();
 
         Ok(Self {
@@ -263,6 +324,28 @@ impl WirelessStreamDeckApp {
             discord_client_secret: String::new(),
             next_integration_refresh: Instant::now(),
             live_integration_status: None,
+            plugin_worker,
+            update_worker,
+            available_update: None,
+            prepared_update: None,
+            update_status: if automatic_updates {
+                "Checking for updates".into()
+            } else {
+                "Automatic updates disabled".into()
+            },
+            update_downloading: false,
+            next_update_check: Instant::now() + fastframe_update::CHECK_INTERVAL,
+            update_receipt: startup.update_receipt,
+            autostart,
+            autostart_state: None,
+            autostart_busy,
+            autostart_sender,
+            autostart_results,
+            plugin_install_path: String::new(),
+            plugin_install_busy: false,
+            plugin_status: String::new(),
+            plugin_install_sender,
+            plugin_install_results,
         })
     }
 
@@ -282,6 +365,7 @@ impl WirelessStreamDeckApp {
         self.pending_peers.clear();
         self.pending_permissions.clear();
         self.restart_integration_worker();
+        self.restart_plugin_worker();
         let Some(role) = self.settings.role else {
             self.network_status = self.t("Offline workspace");
             return;
@@ -321,6 +405,176 @@ impl WirelessStreamDeckApp {
             Ok(worker) => self.integration_worker = Some(worker),
             Err(error) => self.startup_warning = Some(error),
         }
+    }
+
+    fn restart_plugin_worker(&mut self) {
+        self.plugin_worker = None;
+        if self.settings.role != Some(AppRole::Host) {
+            return;
+        }
+        match PluginWorker::new(self.paths.plugins_dir()) {
+            Ok(worker) => self.plugin_worker = Some(worker),
+            Err(error) => self.startup_warning = Some(error),
+        }
+    }
+
+    fn request_update_check(&mut self) {
+        let Some(worker) = self.update_worker.as_ref() else {
+            self.update_status = self.t("Updater unavailable");
+            return;
+        };
+        match worker.check() {
+            Ok(()) => {
+                self.update_status = self.t("Checking for updates");
+                self.next_update_check = Instant::now() + fastframe_update::CHECK_INTERVAL;
+            }
+            Err(error) => self.update_status = format!("{error:#}"),
+        }
+    }
+
+    fn download_available_update(&mut self) {
+        let Some(update) = self.available_update.as_ref().cloned() else {
+            return;
+        };
+        if !update.installable {
+            self.update_status = update
+                .reason
+                .unwrap_or_else(|| self.t("Update cannot be installed here"));
+            return;
+        }
+        let Some(worker) = self.update_worker.as_ref() else {
+            self.update_status = self.t("Updater unavailable");
+            return;
+        };
+        match worker.download(update.release) {
+            Ok(()) => {
+                self.update_downloading = true;
+                self.update_status = self.t("Downloading update");
+            }
+            Err(error) => self.update_status = format!("{error:#}"),
+        }
+    }
+
+    fn handle_update_event(&mut self, ctx: &egui::Context, event: UpdateEvent) {
+        match event {
+            UpdateEvent::Checked(Ok(None)) => {
+                self.available_update = None;
+                self.update_status = self.t("Up to date");
+            }
+            UpdateEvent::Checked(Ok(Some(update))) => {
+                let should_download = self.settings.automatic_updates
+                    && update.installable
+                    && self.prepared_update.is_none()
+                    && !self.update_downloading;
+                self.update_status = if update.installable {
+                    format!("{}: {}", self.t("Update available"), update.release.version)
+                } else {
+                    update.reason.clone().unwrap_or_else(|| {
+                        format!("{}: {}", self.t("Update available"), update.release.version)
+                    })
+                };
+                self.available_update = Some(update);
+                if should_download {
+                    self.download_available_update();
+                }
+            }
+            UpdateEvent::Checked(Err(error)) => {
+                self.update_status = format!("{}: {error:#}", self.t("Update check failed"));
+            }
+            UpdateEvent::Progress { received, total } => {
+                self.update_downloading = true;
+                self.update_status = if total == 0 {
+                    format!("{}: {received}", self.t("Downloading update"),)
+                } else {
+                    format!("{}: {received}/{total}", self.t("Downloading update"))
+                };
+            }
+            UpdateEvent::Downloaded(Ok(prepared)) => {
+                self.update_downloading = false;
+                self.update_status = format!("{}: {}", self.t("Update ready"), prepared.version());
+                self.prepared_update = Some(prepared);
+            }
+            UpdateEvent::Downloaded(Err(error)) => {
+                self.update_downloading = false;
+                self.update_status = format!("{}: {error:#}", self.t("Update download failed"));
+            }
+            UpdateEvent::InstallStarted(Ok(())) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            UpdateEvent::InstallStarted(Err(error)) => {
+                self.update_status = format!("{}: {error:#}", self.t("Update handoff failed"));
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn install_prepared_update(&mut self) {
+        let Some(prepared) = self.prepared_update.take() else {
+            return;
+        };
+        let Some(worker) = self.update_worker.as_ref() else {
+            self.update_status = self.t("Updater unavailable");
+            return;
+        };
+        match worker.install(prepared, Vec::new()) {
+            Ok(()) => self.update_status = self.t("Restarting to update"),
+            Err(error) => self.update_status = format!("{error:#}"),
+        }
+    }
+
+    fn request_autostart(&mut self, start: Option<AutostartStart>) {
+        if self.autostart_busy {
+            return;
+        }
+        self.autostart_busy = true;
+        let autostart = self.autostart.clone();
+        let sender = self.autostart_sender.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("wsd-autostart-set".into())
+            .spawn(move || {
+                let _ = sender.send(autostart.set(start).map_err(|error| error.to_string()));
+            })
+        {
+            self.autostart_busy = false;
+            self.startup_warning = Some(error.to_string());
+        }
+    }
+
+    fn install_plugin(&mut self) {
+        if self.plugin_install_busy {
+            return;
+        }
+        let source = PathBuf::from(self.plugin_install_path.trim());
+        if self.plugin_install_path.trim().is_empty() {
+            self.plugin_status = self.t("Choose a plugin directory");
+            return;
+        }
+        self.plugin_install_busy = true;
+        self.plugin_status = self.t("Installing plugin");
+        let destination = self.paths.plugins_dir();
+        let sender = self.plugin_install_sender.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("wsd-plugin-install".into())
+            .spawn(move || {
+                let _ = sender.send(PluginManager::install(&source, &destination));
+            })
+        {
+            self.plugin_install_busy = false;
+            self.plugin_status = error.to_string();
+        }
+    }
+
+    fn acknowledge_update_receipt(&mut self) {
+        let Some(receipt) = self.update_receipt.take() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("wsd-update-receipt".into())
+            .spawn(move || {
+                if let Err(error) = receipt.acknowledge() {
+                    log::warn!("could not acknowledge the update receipt: {error:#}");
+                }
+            });
     }
 
     fn sync_network_config(&mut self) {
@@ -766,6 +1020,7 @@ impl WirelessStreamDeckApp {
                     message = "action completed".into();
                 }
                 let mut integration_requests = Vec::new();
+                let mut plugin_requests = Vec::new();
                 for outcome in report.outcomes {
                     match outcome {
                         ActionOutcome::Completed(_) => {}
@@ -838,6 +1093,11 @@ impl WirelessStreamDeckApp {
                             provider,
                             operation,
                         } => integration_requests.push((provider, operation)),
+                        ActionOutcome::Plugin {
+                            plugin_id,
+                            action_id,
+                            settings,
+                        } => plugin_requests.push((plugin_id, action_id, settings)),
                     }
                 }
                 if let Some((origin, state)) = self.pending_toggles.remove(&finished.request_id) {
@@ -848,7 +1108,9 @@ impl WirelessStreamDeckApp {
                     "action completed for {}: {message}",
                     finished.requester
                 ));
-                if !integration_requests.is_empty() {
+                if !integration_requests.is_empty() || !plugin_requests.is_empty() {
+                    let has_integration_requests = !integration_requests.is_empty();
+                    let has_plugin_requests = !plugin_requests.is_empty();
                     let mut pending = PendingIntegration {
                         remaining: 0,
                         requester: finished.requester.clone(),
@@ -870,11 +1132,31 @@ impl WirelessStreamDeckApp {
                                 }
                             }
                         }
-                    } else {
+                    } else if has_integration_requests {
                         pending.failed = true;
                         pending
                             .messages
                             .push("integration worker is unavailable".into());
+                    }
+                    if let Some(worker) = self.plugin_worker.as_ref() {
+                        for (plugin_id, action_id, settings) in plugin_requests {
+                            match worker.execute(PluginJob {
+                                request_id: finished.request_id.clone(),
+                                requester: finished.requester.clone(),
+                                plugin_id,
+                                action_id,
+                                settings,
+                            }) {
+                                Ok(()) => pending.remaining += 1,
+                                Err(error) => {
+                                    pending.failed = true;
+                                    pending.messages.push(error);
+                                }
+                            }
+                        }
+                    } else if has_plugin_requests {
+                        pending.failed = true;
+                        pending.messages.push("plugin worker is unavailable".into());
                     }
                     if pending.remaining > 0 {
                         self.pending_integrations
@@ -971,6 +1253,7 @@ impl WirelessStreamDeckApp {
                     pending.messages.push(status.clone());
                 }
             }
+
             Err(error) => {
                 pending.failed = true;
                 pending.messages.push(error);
@@ -996,6 +1279,60 @@ impl WirelessStreamDeckApp {
             } else {
                 "completed"
             },
+            pending.requester
+        ));
+        if status == ActionResultStatus::Ok {
+            self.send_network_message(
+                "*",
+                Message::RenderHint {
+                    profile_id: Some(self.config.active_profile),
+                    page_id: Some(self.active_page),
+                    status: vec![message.clone()],
+                },
+            );
+        }
+        if pending.requester != self.local_device_id {
+            self.send_network_message(
+                &pending.requester,
+                Message::ActionResult {
+                    request_id: finished.request_id,
+                    status,
+                    message: Some(message),
+                },
+            );
+        }
+    }
+
+    fn handle_plugin_finished(&mut self, finished: PluginFinished) {
+        let Some(mut pending) = self.pending_integrations.remove(&finished.request_id) else {
+            self.startup_warning = Some(format!(
+                "plugin result without pending action: {}",
+                finished.request_id
+            ));
+            return;
+        };
+        match finished.result {
+            Ok(result) => pending.messages.push(result),
+            Err(error) => {
+                pending.failed = true;
+                pending.messages.push(error);
+            }
+        }
+        pending.remaining = pending.remaining.saturating_sub(1);
+        if pending.remaining > 0 {
+            self.pending_integrations
+                .insert(finished.request_id, pending);
+            return;
+        }
+        let message = pending.messages.join("; ");
+        let status = if pending.failed {
+            ActionResultStatus::Error
+        } else {
+            ActionResultStatus::Ok
+        };
+        self.push_event_log(message.clone());
+        self.record_audit(format!(
+            "plugin action for {}: {message}",
             pending.requester
         ));
         if status == ActionResultStatus::Ok {
@@ -1988,6 +2325,41 @@ impl WirelessStreamDeckApp {
 
     fn process_background(&mut self, ctx: &egui::Context) {
         self.expire_permissions();
+        let autostart_results = self.autostart_results.try_iter().collect::<Vec<_>>();
+        for result in autostart_results {
+            self.autostart_busy = false;
+            match result {
+                Ok(state) => self.autostart_state = Some(state),
+                Err(error) => self.startup_warning = Some(error),
+            }
+        }
+        let plugin_install_results = self.plugin_install_results.try_iter().collect::<Vec<_>>();
+        for result in plugin_install_results {
+            self.plugin_install_busy = false;
+            match result {
+                Ok(plugin) => {
+                    self.plugin_status = format!(
+                        "{}: {} v{}",
+                        self.t("Plugin installed"),
+                        plugin.name,
+                        plugin.version
+                    );
+                    self.restart_plugin_worker();
+                }
+                Err(error) => self.plugin_status = error,
+            }
+        }
+        let update_events = self
+            .update_worker
+            .as_ref()
+            .map(UpdateWorker::poll)
+            .unwrap_or_default();
+        for event in update_events {
+            self.handle_update_event(ctx, event);
+        }
+        if self.settings.automatic_updates && Instant::now() >= self.next_update_check {
+            self.request_update_check();
+        }
         let actions = self.action_worker.poll();
         for finished in actions {
             self.handle_action_finished(finished);
@@ -1999,6 +2371,14 @@ impl WirelessStreamDeckApp {
             .unwrap_or_default();
         for event in integrations {
             self.handle_integration_event(event);
+        }
+        let plugin_results = self
+            .plugin_worker
+            .as_ref()
+            .map(PluginWorker::poll)
+            .unwrap_or_default();
+        for finished in plugin_results {
+            self.handle_plugin_finished(finished);
         }
         if self.settings.role == Some(AppRole::Host)
             && Instant::now() >= self.next_integration_refresh
@@ -2767,6 +3147,11 @@ impl WirelessStreamDeckApp {
             .iter()
             .map(|(name, _)| *name)
             .collect::<Vec<_>>();
+        let plugins = self
+            .plugin_worker
+            .as_ref()
+            .map(|worker| worker.descriptors().to_vec())
+            .unwrap_or_default();
         let mut changed = false;
         {
             let Some(key) = self
@@ -2839,7 +3224,7 @@ impl WirelessStreamDeckApp {
             ui.add_space(10.0);
             ui.separator();
             ui.heading(action_label);
-            changed |= edit_action(ui, &mut key.action, locale);
+            changed |= edit_action(ui, &mut key.action, locale, &plugins);
             if changed {
                 touch_revision(&mut key.rev);
             }
@@ -3220,6 +3605,95 @@ impl WirelessStreamDeckApp {
             }
         });
         ui.separator();
+        ui.heading(self.t("Updates"));
+        let automatic_updates_label = self.t("Install updates automatically");
+        if ui
+            .checkbox(
+                &mut self.settings.automatic_updates,
+                automatic_updates_label,
+            )
+            .changed()
+        {
+            self.mark_settings_dirty();
+            if self.settings.automatic_updates {
+                self.request_update_check();
+            }
+        }
+        ui.label(&self.update_status);
+        if let Some(update) = self.available_update.as_ref() {
+            ui.label(format!(
+                "{} v{}",
+                update.release.url, update.release.version
+            ));
+            if let Some(command) = update.managed_command.as_deref() {
+                ui.label(command);
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button(self.t("Check for updates")).clicked() {
+                self.request_update_check();
+            }
+            if self
+                .available_update
+                .as_ref()
+                .is_some_and(|update| update.installable)
+                && self.prepared_update.is_none()
+                && !self.update_downloading
+                && ui.button(self.t("Download update")).clicked()
+            {
+                self.download_available_update();
+            }
+            if self.prepared_update.is_some() && ui.button(self.t("Restart to update")).clicked() {
+                self.install_prepared_update();
+            }
+        });
+        ui.add_space(8.0);
+        ui.heading(self.t("Start at login"));
+        match self.autostart_state {
+            None => ui.label(self.t("Checking login startup")),
+            Some(AutostartState::Unsupported) => {
+                ui.label(self.t("Login startup is unavailable for this installation"))
+            }
+            Some(AutostartState::Off) => ui.label(self.t("Login startup is off")),
+            Some(AutostartState::On(start)) => ui.label(match start {
+                AutostartStart::Window => self.t("Starts with a window"),
+                AutostartStart::Hidden => self.t("Starts hidden in the tray"),
+            }),
+            Some(AutostartState::NeedsApproval(start)) => ui.label(format!(
+                "{} ({})",
+                self.t("Approval required in system settings"),
+                match start {
+                    AutostartStart::Window => self.t("window"),
+                    AutostartStart::Hidden => self.t("hidden"),
+                }
+            )),
+        };
+        if !self.autostart_busy
+            && !matches!(self.autostart_state, Some(AutostartState::Unsupported))
+        {
+            ui.horizontal(|ui| {
+                if self.autostart_state.and_then(AutostartState::start)
+                    != Some(AutostartStart::Window)
+                    && ui.button(self.t("Start with window")).clicked()
+                {
+                    self.request_autostart(Some(AutostartStart::Window));
+                }
+                if self.autostart_state.and_then(AutostartState::start)
+                    != Some(AutostartStart::Hidden)
+                    && ui.button(self.t("Start hidden in tray")).clicked()
+                {
+                    self.request_autostart(Some(AutostartStart::Hidden));
+                }
+                if self
+                    .autostart_state
+                    .is_some_and(|state| state.start().is_some())
+                    && ui.button(self.t("Disable login startup")).clicked()
+                {
+                    self.request_autostart(None);
+                }
+            });
+        }
+        ui.separator();
         ui.heading(self.t("Networking"));
         ui.label(format!("{}: {}", self.t("Status"), self.network_status));
         if let Some(room) = self.network.as_ref().and_then(NetworkWorker::room) {
@@ -3434,6 +3908,47 @@ impl WirelessStreamDeckApp {
                     ui.label(format!("{provider:?}: {status}"));
                 }
             }
+            ui.add_space(8.0);
+            ui.heading(self.t("Plugins"));
+            ui.text_edit_singleline(&mut self.plugin_install_path)
+                .on_hover_text(self.t("Plugin directory"));
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.plugin_install_busy,
+                        egui::Button::new(self.t("Install plugin")),
+                    )
+                    .clicked()
+                {
+                    self.install_plugin();
+                }
+                if ui.button(self.t("Reload plugins")).clicked() {
+                    self.restart_plugin_worker();
+                }
+            });
+            if !self.plugin_status.is_empty() {
+                ui.label(&self.plugin_status);
+            }
+            if let Some(worker) = self.plugin_worker.as_ref() {
+                for plugin in worker.descriptors() {
+                    ui.group(|ui| {
+                        ui.label(format!(
+                            "{} v{} ({})",
+                            plugin.name, plugin.version, plugin.id
+                        ));
+                        ui.label(
+                            plugin
+                                .actions
+                                .iter()
+                                .map(|action| action.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        );
+                    });
+                }
+            } else {
+                ui.label(self.t("Plugin loader unavailable"));
+            }
         }
         if self.settings.role == Some(AppRole::Host) || self.is_admin {
             ui.separator();
@@ -3626,6 +4141,7 @@ impl eframe::App for WirelessStreamDeckApp {
                 Screen::Settings => self.show_settings(ui),
             }
         });
+        self.acknowledge_update_receipt();
     }
 
     fn on_exit(&mut self) {
@@ -3688,6 +4204,7 @@ enum ActionKind {
     Spotify,
     Twitch,
     Discord,
+    Plugin,
 }
 
 fn action_kind(action: &Action) -> ActionKind {
@@ -3705,6 +4222,7 @@ fn action_kind(action: &Action) -> ActionKind {
         Action::Spotify { .. } => ActionKind::Spotify,
         Action::Twitch { .. } => ActionKind::Twitch,
         Action::Discord { .. } => ActionKind::Discord,
+        Action::Plugin { .. } => ActionKind::Plugin,
         _ => ActionKind::None,
     }
 }
@@ -3770,10 +4288,20 @@ fn default_action(kind: ActionKind) -> Action {
                 parameters: BTreeMap::new(),
             },
         },
+        ActionKind::Plugin => Action::Plugin {
+            plugin_id: String::new(),
+            action_id: String::new(),
+            settings: serde_json::json!({}),
+        },
     }
 }
 
-fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
+fn edit_action(
+    ui: &mut egui::Ui,
+    action: &mut Action,
+    locale: Locale,
+    plugins: &[PluginDescriptor],
+) -> bool {
     let translate = |source: &'static str| text(locale, source);
     let mut changed = false;
     let mut kind = action_kind(action);
@@ -3792,6 +4320,7 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
             ActionKind::Spotify => "Spotify".into(),
             ActionKind::Twitch => "Twitch".into(),
             ActionKind::Discord => "Discord".into(),
+            ActionKind::Plugin => translate("Plugin"),
         })
         .show_ui(ui, |ui| {
             for choice in [
@@ -3808,6 +4337,7 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
                 ActionKind::Spotify,
                 ActionKind::Twitch,
                 ActionKind::Discord,
+                ActionKind::Plugin,
             ] {
                 let label = match choice {
                     ActionKind::None => "None",
@@ -3823,6 +4353,7 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
                     ActionKind::Spotify => "Spotify",
                     ActionKind::Twitch => "Twitch",
                     ActionKind::Discord => "Discord",
+                    ActionKind::Plugin => "Plugin",
                 };
                 if ui
                     .selectable_label(kind == choice, translate(label))
@@ -3951,9 +4482,107 @@ fn edit_action(ui: &mut egui::Ui, action: &mut Action, locale: Locale) -> bool {
         | Action::Discord { operation } => {
             changed |= edit_integration_operation(ui, operation);
         }
+        Action::Plugin {
+            plugin_id,
+            action_id,
+            settings,
+        } => {
+            if plugins.is_empty() {
+                changed |= ui.text_edit_singleline(plugin_id).changed();
+                changed |= ui.text_edit_singleline(action_id).changed();
+            } else {
+                let selected_plugin = plugins.iter().find(|plugin| plugin.id == *plugin_id);
+                let plugin_text = selected_plugin
+                    .map_or(translate("Choose a plugin"), |plugin| plugin.name.clone());
+                changed |= egui::ComboBox::from_id_salt("plugin-id")
+                    .selected_text(plugin_text)
+                    .show_ui(ui, |ui| {
+                        plugins.iter().any(|plugin| {
+                            if ui
+                                .selectable_label(
+                                    plugin.id == *plugin_id,
+                                    format!("{} ({})", plugin.name, plugin.id),
+                                )
+                                .clicked()
+                            {
+                                *plugin_id = plugin.id.clone();
+                                if let Some(action) = plugin.actions.first() {
+                                    *action_id = action.id.clone();
+                                }
+                                *settings = serde_json::json!({});
+                                return true;
+                            }
+                            false
+                        })
+                    })
+                    .inner
+                    .unwrap_or(false);
+                if let Some(plugin) = selected_plugin {
+                    let selected_action =
+                        plugin.actions.iter().find(|action| action.id == *action_id);
+                    let action_text = selected_action
+                        .map_or(translate("Choose a plugin action"), |action| {
+                            action.name.clone()
+                        });
+                    changed |= egui::ComboBox::from_id_salt("plugin-action-id")
+                        .selected_text(action_text)
+                        .show_ui(ui, |ui| {
+                            plugin.actions.iter().any(|action| {
+                                if ui
+                                    .selectable_label(action.id == *action_id, &action.name)
+                                    .clicked()
+                                {
+                                    *action_id = action.id.clone();
+                                    return true;
+                                }
+                                false
+                            })
+                        })
+                        .inner
+                        .unwrap_or(false);
+                    if let Some(action) = selected_action {
+                        ui.label(&action.description);
+                        ui.collapsing(translate("Settings schema"), |ui| {
+                            ui.monospace(
+                                serde_json::to_string_pretty(&action.settings_schema)
+                                    .unwrap_or_else(|error| error.to_string()),
+                            );
+                        });
+                    }
+                }
+            }
+            changed |= edit_json_value(ui, settings);
+        }
         _ => {}
     }
     changed
+}
+
+fn edit_json_value(ui: &mut egui::Ui, value: &mut serde_json::Value) -> bool {
+    let mut text = match serde_json::to_string_pretty(value) {
+        Ok(text) => text,
+        Err(error) => {
+            log::error!("could not display plugin settings: {error}");
+            return false;
+        }
+    };
+    if !ui
+        .text_edit_multiline(&mut text)
+        .on_hover_text("Plugin settings JSON")
+        .changed()
+    {
+        return false;
+    }
+    match serde_json::from_str(&text) {
+        Ok(parsed) => {
+            *value = parsed;
+            true
+        }
+        Err(error) => {
+            ui.colored_label(egui::Color32::YELLOW, format!("Invalid JSON: {error}"));
+            false
+        }
+    }
 }
 
 fn edit_integration_operation(ui: &mut egui::Ui, operation: &mut IntegrationOperation) -> bool {
@@ -4055,6 +4684,7 @@ mod tests {
             signals,
             repaint: Arc::new(Mutex::new(None)),
             system_dark: true,
+            update_receipt: None,
         })
         .unwrap()
     }

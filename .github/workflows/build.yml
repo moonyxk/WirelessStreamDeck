@@ -19,6 +19,7 @@ env:
   SUPABASE_URL: ${{ vars.SUPABASE_URL || '' }}
   SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || '' }}
   WSD_API_BASE: ${{ vars.WSD_API_BASE || '' }}
+  WSD_UPDATE_PUBLIC_KEY: ${{ vars.WSD_UPDATE_PUBLIC_KEY || '' }}
 
 jobs:
   check:

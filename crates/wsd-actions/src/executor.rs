@@ -26,6 +26,11 @@ pub enum ActionOutcome {
         provider: IntegrationProvider,
         operation: IntegrationOperation,
     },
+    Plugin {
+        plugin_id: String,
+        action_id: String,
+        settings: serde_json::Value,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -223,7 +228,15 @@ where
                     operation: operation.clone(),
                 }))
             }
-            Action::Plugin { .. } => Err(ActionError::PluginUnavailable),
+            Action::Plugin {
+                plugin_id,
+                action_id,
+                settings,
+            } => Ok(ActionReport::outcome(ActionOutcome::Plugin {
+                plugin_id: plugin_id.clone(),
+                action_id: action_id.clone(),
+                settings: settings.clone(),
+            })),
         }
     }
 

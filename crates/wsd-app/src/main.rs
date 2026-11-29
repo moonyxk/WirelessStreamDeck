@@ -4,7 +4,9 @@ mod i18n;
 mod network;
 mod settings;
 mod theme;
+mod update;
 
+use std::ffi::OsString;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -28,6 +30,8 @@ use crate::settings::{AppPaths, AppSettings};
 struct Cli {
     #[arg(long, help = "Run without opening a graphical window")]
     headless: bool,
+    #[arg(long, help = "Start in the tray without opening the graphical window")]
+    start_hidden: bool,
     #[arg(
         long,
         help = "Render a test page and log inputs from attached Stream Decks"
@@ -49,7 +53,12 @@ struct Cli {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    let launch = fastframe_update::intercept(&update::CONFIG);
+    let cli = Cli::parse_from(&launch.arguments);
+    let relaunch_arguments = update_relaunch_arguments(&launch.arguments);
+    let update_receipt = launch.receipt;
+    let update_error = launch.error;
+    let update_failure = launch.failure;
     let paths = AppPaths::discover()?;
     fastframe_log::Logging::new("wireless-stream-deck", env!("CARGO_PKG_VERSION"))
         .filter("warn,wireless_stream_deck=info,wsd_deck=info")
@@ -57,12 +66,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .panic_log(paths.panic_file())
         .init()?;
     log::info!("directory mode: {}", paths.mode);
+    if let Some(failure) = update_failure {
+        log::error!("update rollback: {failure}");
+    }
 
     if cli.deck_test {
         return run_deck_test(Duration::from_secs(cli.deck_test_seconds));
     }
 
-    let (settings, startup_warning) = match paths.load_settings() {
+    let (settings, mut startup_warning) = match paths.load_settings() {
         Ok(Some(settings)) => (settings, None),
         Ok(None) => (AppSettings::default(), None),
         Err(error) => {
@@ -70,6 +82,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (AppSettings::default(), Some(error.to_string()))
         }
     };
+    if let Some(error) = update_error {
+        startup_warning = Some(match startup_warning {
+            Some(warning) => format!("{warning}; {error}"),
+            None => error,
+        });
+    }
+    if settings.automatic_updates && update_receipt.is_none() {
+        match update::install_kept(relaunch_arguments) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                log::warn!("could not install a kept update: {error:#}");
+                startup_warning = Some(match startup_warning {
+                    Some(warning) => format!("{warning}; {error:#}"),
+                    None => format!("{error:#}"),
+                });
+            }
+        }
+    }
 
     let (signals, receiver) = mpsc::channel();
     let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
@@ -112,6 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             headless::HeadlessOptions {
                 pair_code: cli.pair_code,
             },
+            update_receipt,
         );
         drop(instance);
         return result;
@@ -152,11 +184,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let startup_repaint = Arc::clone(&repaint);
+    let start_visible = !cli.start_hidden || update_receipt.is_some() || startup_warning.is_some();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("io.github.moonyxk.WirelessStreamDeck")
             .with_inner_size(egui::vec2(1180.0, 760.0))
-            .with_min_inner_size(egui::vec2(760.0, 520.0)),
+            .with_min_inner_size(egui::vec2(760.0, 520.0))
+            .with_visible(start_visible),
         ..eframe::NativeOptions::default()
     };
     eframe::run_native(
@@ -180,12 +214,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .unwrap_or_else(|| creation.egui_ctx.theme()),
                     egui::Theme::Dark
                 ),
+                update_receipt,
             })?;
             Ok(Box::new(app))
         }),
     )?;
     drop(instance);
     Ok(())
+}
+
+fn update_relaunch_arguments(arguments: &[OsString]) -> Vec<String> {
+    arguments
+        .iter()
+        .skip(1)
+        .filter(|argument| argument.as_os_str() != "--start-hidden")
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn run_deck_test(duration: Duration) -> Result<(), Box<dyn std::error::Error>> {

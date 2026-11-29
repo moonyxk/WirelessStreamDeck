@@ -31,10 +31,18 @@ Ziel ist eine **möglichst große Auswahl** an Tastenbelegungen. Alle Aktionen l
 Developer-App-IDs (Spotify, Twitch, Discord) kommen aus Build-Variablen bzw. lassen sich in den Einstellungen eintragen. Die Tokens werden nur beim Host gespeichert.
 
 ## Plugin-System (M7)
-- Plugins sind **WASM-Komponenten** (`wasmtime`, WIT-Schnittstelle `wsd:plugin`) mit `plugin.toml` (Name, Version, Capabilities: `net`, `process`, `fs-read:<pfad>`, `input`).
-- Ein Plugin kann Aktionen (mit Einstellungsformular als JSON-Schema → egui-Formular) und Live-Status bereitstellen.
-- Installation nur am Host. Plugin-Aktionen sind immer 🔒.
-- Die API wird in `docs/plugin-api.md` dokumentiert (entsteht in M7).
+- Plugins sind **WASM-Komponenten** (`wasmtime`, WIT-Schnittstelle
+  `wsd:plugin`) mit `plugin.toml`, Aktionen und einem JSON-Schema pro Aktion.
+- M7 akzeptiert aus Sicherheitsgründen keine Host-Capabilities. Netzwerk-,
+  Prozess-, Dateisystem- und Eingabezugriffe werden im Manifest und durch den
+  leeren WASI-Kontext verweigert.
+- Die GUI validiert und installiert ein Plugin-Verzeichnis atomar; danach
+  erscheinen seine Aktionen und Schemata im Editor. Der eigentliche
+  JSON-Editor bleibt bewusst direkt und prüft gültiges JSON.
+- Installation und Ausführung sind nur beim Host möglich. Plugin-Aktionen sind
+  immer 🔒.
+- Vollständige API, Grenzen und das ausführbare Beispiel stehen in
+  [plugin-api.md](./plugin-api.md).
 
 ## Umsetzung M6
 

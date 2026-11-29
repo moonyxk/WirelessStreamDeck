@@ -44,6 +44,7 @@ packaging/
   macos/                     # Info.plist, dmg-Skript
   systemd/                   # wireless-stream-deck.service (headless)
 assets/                      # App-Icon, Standard-Tastenbilder, Lucide-Subset
+plugins/sample/              # reale WASM-Komponente für den Plugin-Host-Test
 i18n/                        # de.po, en.po
 docs/                        # diese Dokumentation
 .github/workflows/           # build.yml, release.yml
@@ -56,7 +57,7 @@ docs/                        # diese Dokumentation
 | `wsd-deck` | elgato-streamdeck, hidapi, image, gif, resvg (Lucide-SVG), ab_glyph | `DeckDevice`-Trait, Hotplug, Rendering |
 | `wsd-net` | tokio, tokio-tungstenite, reqwest (rustls), serde_json | Realtime-Channel, REST, Pairing, Reconnect |
 | `wsd-actions` | enigo (Eingaben), open, fastframe-now-playing, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
-| `wsd-app` | eframe/egui, fastframe-*, clap, tracing | GUI, Headless-Modus, Verknüpfung aller Crates |
+| `wsd-app` | eframe/egui, fastframe-*, clap, reqwest | GUI, Headless-Modus, Update/Autostart, Verknüpfung aller Crates |
 
 ## Laufzeitmodell
 - **Tokio-Runtime** im Hintergrund für Netzwerk, Deck-I/O und Aktionen. Die egui-UI läuft im Haupt-Thread.
@@ -119,6 +120,14 @@ Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Sch
 - `integrations.key` + `integrations.vault`: privater Host-Token-Speicher.
   Access-/Refresh-Token, OBS-Passwort, Discord-Secret und User-IDs erreichen
   keine synchronisierte Konfiguration.
+- `plugins/`: vom Host installierte Komponenten plus `plugin.toml`.
+- Der Update-Worker nutzt `fastframe-update` mit dem eigenen Reqwest-0.13-
+  Transport. Vor dem CLI-Parsing werden Helper-, Receipt- und Rollback-Flags
+  abgefangen; Downloads und die Prüfung eines später zu installierenden,
+  gehaltenen Updates laufen außerhalb der UI.
+- `fastframe-autostart` liest und setzt die plattformeigene Login-Registrierung
+  ausschließlich in einem Hintergrundthread. `--start-hidden` wird für Tray-
+  Starts verwendet; das macOS-Bundle enthält dafür einen LaunchAgent.
 - Datei-Drops werden als PNG/JPEG/GIF geprüft, als SHA-256-Dateiname unter
   `assets/` gespeichert und als `AssetReference` an die gewählte Taste
   gebunden. Gleichartiges Bearbeiten ist für Host und User möglich; die

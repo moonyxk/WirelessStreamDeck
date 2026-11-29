@@ -55,7 +55,14 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   erzeugt. Sequenzzähler starten aus der aktuellen Unix-Nanosekunde, damit
   ein Neustart nicht die anfängliche Sequenznummer eines laufenden Empfängers
   zurücksetzt.
-- Plugins laufen als WASM-Sandbox mit expliziten Capabilities.
+- Plugins laufen als WASM-Sandbox. M7 erlaubt keine Host-Capabilities und
+  stellt keinen Dateisystem-, Netzwerk-, Prozess- oder Eingabezugriff bereit.
+  Komponenten sind auf 16 MiB, Store-Speicher auf 32 MiB und Ausführung auf
+  20 Mio. Fuel-Einheiten begrenzt. Manifest-IDs und die Component-Referenz
+  werden validiert; Symlinks dürfen die Plugin-Wurzel nicht verlassen.
+- Plugin-Aktionen gelten automatisch als sensibel. Der Host-ACL-Gate läuft
+  vor dem Plugin-Worker, und dessen leere WASI-Umgebung enthält keine
+  Preopens oder Tokens aus Integrations-Vaults.
 - Raum-Passwort wechseln („Raum neu verschlüsseln“) erzwingt ein erneutes Pairing aller Geräte.
 - ACL-Einträge für sensible Aktionen sind einzeln hostsigniert. Ein
   kompromittierter oder manipuliert gespeicherter Client-Snapshot kann deshalb
@@ -67,3 +74,10 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   XChaCha20-Poly1305 verschlüsselte Vault ist getrennt von `config.json` und
   wird nie synchronisiert. OAuth-Callbacks vergleichen State, PKCE bindet Code
   und Verifier, und Provider-Antworten werden nicht in Logs geloggt.
+- Update-Downloads verwenden nur HTTPS/GitHub-Hosts bzw. den streng begrenzten
+  lokalen Test-Feed, folgen Redirects nur auf freigegebenen Release-Hosts und
+  prüfen SHA-256 gegen `checksums.txt`. Ist
+  `WSD_UPDATE_PUBLIC_KEY` beim Build gesetzt, müssen `checksums.txt.sig` und
+  die Ed25519-Signatur zusätzlich übereinstimmen. Das Update wird erneut vor
+  Handoff und beim nächsten Start geprüft; bei fehlendem Receipt wird der
+  Helper zur vorherigen Installation zurückrollen.

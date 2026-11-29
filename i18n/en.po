@@ -7,3 +7,123 @@ msgstr ""
 
 msgid "Settings"
 msgstr "Settings"
+
+msgid "Updates"
+msgstr "Updates"
+
+msgid "Install updates automatically"
+msgstr "Install updates automatically"
+
+msgid "Updater unavailable"
+msgstr "Updater unavailable"
+
+msgid "Checking for updates"
+msgstr "Checking for updates"
+
+msgid "Downloading update"
+msgstr "Downloading update"
+
+msgid "Update available"
+msgstr "Update available"
+
+msgid "Update cannot be installed here"
+msgstr "Update cannot be installed here"
+
+msgid "Up to date"
+msgstr "Up to date"
+
+msgid "Update check failed"
+msgstr "Update check failed"
+
+msgid "Update ready"
+msgstr "Update ready"
+
+msgid "Update download failed"
+msgstr "Update download failed"
+
+msgid "Update handoff failed"
+msgstr "Update handoff failed"
+
+msgid "Restarting to update"
+msgstr "Restarting to update"
+
+msgid "Automatic updates disabled"
+msgstr "Automatic updates disabled"
+
+msgid "Check for updates"
+msgstr "Check for updates"
+
+msgid "Download update"
+msgstr "Download update"
+
+msgid "Restart to update"
+msgstr "Restart to update"
+
+msgid "Start at login"
+msgstr "Start at login"
+
+msgid "Checking login startup"
+msgstr "Checking login startup"
+
+msgid "Login startup is unavailable for this installation"
+msgstr "Login startup is unavailable for this installation"
+
+msgid "Login startup is off"
+msgstr "Login startup is off"
+
+msgid "Starts with a window"
+msgstr "Starts with a window"
+
+msgid "Starts hidden in the tray"
+msgstr "Starts hidden in the tray"
+
+msgid "Approval required in system settings"
+msgstr "Approval required in system settings"
+
+msgid "window"
+msgstr "window"
+
+msgid "hidden"
+msgstr "hidden"
+
+msgid "Start with window"
+msgstr "Start with window"
+
+msgid "Start hidden in tray"
+msgstr "Start hidden in tray"
+
+msgid "Disable login startup"
+msgstr "Disable login startup"
+
+msgid "Plugins"
+msgstr "Plugins"
+
+msgid "Plugin directory"
+msgstr "Plugin directory"
+
+msgid "Choose a plugin directory"
+msgstr "Choose a plugin directory"
+
+msgid "Installing plugin"
+msgstr "Installing plugin"
+
+msgid "Install plugin"
+msgstr "Install plugin"
+
+msgid "Plugin installed"
+msgstr "Plugin installed"
+
+msgid "Reload plugins"
+msgstr "Reload plugins"
+
+msgid "Plugin loader unavailable"
+msgstr "Plugin loader unavailable"
+
+msgid "Choose a plugin"
+msgstr "Choose a plugin"
+
+msgid "Choose a plugin action"
+msgstr "Choose a plugin action"
+
+msgid "Settings schema"
+msgstr "Settings schema"

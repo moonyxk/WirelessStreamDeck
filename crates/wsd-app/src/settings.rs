@@ -104,6 +104,7 @@ pub struct AppSettings {
     pub locale: Locale,
     pub theme: ThemePreference,
     pub virtual_model: DeckModel,
+    pub automatic_updates: bool,
     pub network: NetworkSettings,
     pub integrations: IntegrationSettings,
 }
@@ -115,6 +116,7 @@ impl Default for AppSettings {
             locale: Locale::detect(),
             theme: ThemePreference::System,
             virtual_model: DeckModel::Mk2,
+            automatic_updates: true,
             network: NetworkSettings::default(),
             integrations: IntegrationSettings::default(),
         }
@@ -184,6 +186,11 @@ impl AppPaths {
     #[must_use]
     pub fn integration_vault_file(&self) -> PathBuf {
         self.dirs.config.join("integrations.vault")
+    }
+
+    #[must_use]
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.dirs.config.join("plugins")
     }
 
     #[must_use]
@@ -269,6 +276,7 @@ mod tests {
             locale: Locale::German,
             theme: ThemePreference::Dark,
             virtual_model: DeckModel::Plus,
+            automatic_updates: false,
             network: NetworkSettings::default(),
             integrations: IntegrationSettings::default(),
         };
@@ -286,5 +294,19 @@ mod tests {
             Some(("gif", "image/gif"))
         );
         assert_eq!(media_extension(Path::new("cover.webp")), None);
+    }
+
+    #[test]
+    fn bundled_macos_launch_agent_matches_fastframe_contract() {
+        let packaged = include_str!(
+            "../../../packaging/macos/io.github.moonyxk.WirelessStreamDeck.autostart.plist"
+        );
+        assert_eq!(
+            packaged,
+            fastframe_autostart::macos_agent_plist(
+                "io.github.moonyxk.WirelessStreamDeck",
+                "--start-hidden"
+            )
+        );
     }
 }

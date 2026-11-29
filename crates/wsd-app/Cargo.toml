@@ -14,8 +14,10 @@ name = "wireless-stream-deck"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
 clap.workspace = true
 eframe.workspace = true
+fastframe-autostart.workspace = true
 fastframe-dirs.workspace = true
 fastframe-file.workspace = true
 fastframe-i18n.workspace = true
@@ -24,8 +26,10 @@ fastframe-instance.workspace = true
 fastframe-log.workspace = true
 fastframe-theme.workspace = true
 fastframe-tray.workspace = true
+fastframe-update.workspace = true
 image.workspace = true
 log.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -41,6 +45,7 @@ wsd-net.workspace = true
 fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["build"] }
 
 [dev-dependencies]
+ed25519-dalek.workspace = true
 tempfile.workspace = true
 
 [package.metadata.deb]

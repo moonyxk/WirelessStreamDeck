@@ -1,0 +1,6 @@
+package wsd:plugin;
+
+world plugin {
+    export execute: func(action-id: string, settings-json: string) -> result<string, string>;
+    export status: func() -> string;
+}

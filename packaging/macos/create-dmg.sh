@@ -24,13 +24,14 @@ fi
 
 staging_directory="$(mktemp -d "$output_directory/dmg.XXXXXX")"
 app_directory="$staging_directory/Wireless Stream Deck.app"
-mkdir -p "$app_directory/Contents/MacOS" "$app_directory/Contents/Resources"
+mkdir -p "$app_directory/Contents/MacOS" "$app_directory/Contents/Resources" "$app_directory/Contents/Library/LaunchAgents"
 cp "$binary" "$app_directory/Contents/MacOS/wireless-stream-deck"
 cp "$repository_root/packaging/macos/Info.plist" "$app_directory/Contents/Info.plist"
+cp "$repository_root/packaging/macos/io.github.moonyxk.WirelessStreamDeck.autostart.plist" "$app_directory/Contents/Library/LaunchAgents/"
 cp -R "$repository_root/licenses" "$app_directory/Contents/Resources/licenses"
 chmod 755 "$app_directory/Contents/MacOS/wireless-stream-deck"
 
-output="$output_directory/wireless-stream-deck-${version}-macos-arm64.dmg"
+output="$output_directory/wireless-stream-deck-v${version}-macos-arm64.dmg"
 rm -f "$output"
 hdiutil create -volname "Wireless Stream Deck" -srcfolder "$staging_directory" -ov -format UDZO "$output"
 rm -rf "$staging_directory"

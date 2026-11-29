@@ -15,7 +15,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M4 | Rechte-System | ✅ fertig |
 | M5 | Basis-Aktionen | ✅ fertig |
 | M6 | Integrationen | ✅ fertig |
-| M7 | Plugins, Auto-Update, Autostart | ⏳ offen |
+| M7 | Plugins, Auto-Update, Autostart | 🚧 in Arbeit |
 
 ## Abhängigkeiten
 ```
@@ -150,4 +150,20 @@ Projektinhaber-Abnahme mit den erforderlichen App-IDs.
 - Autostart über `fastframe-autostart`
 - Plugin-API in `docs/plugin-api.md`
 
+**Umsetzung:** Der Wasmtime-Host validiert Manifest, Pfad, Component-Größe,
+Capabilities, Speicher und Fuel. `plugins/sample` wird real gebaut,
+installiert und innerhalb der Tests ausgeführt. GUI und Headless senden
+Plugin-Ergebnisse erst nach dem Gastaufruf. Das Editor-Modell liest
+Plugin-Aktionen und JSON-Schemata aus den installierten Deskriptoren.
+
+`fastframe-update` prüft GitHub-Releases, lädt über einen eigenen
+Reqwest-Transport herunter, hält verifizierte Pakete bereit und übergibt sie
+an den Rollback-fähigen Helper. `fastframe-autostart` setzt die native
+Windows-/Linux-/macOS-Registrierung; `--start-hidden` startet im Tray, und das
+macOS-Bundle liefert den LaunchAgent.
+
 **Abnahme:** Ein Beispiel-Plugin funktioniert. Die App aktualisiert sich von Version N auf N+1.
+Die N→N+1-Lösung wird mit einem signierten lokalen Fixture-Feed sowie
+standardisierten, updater-kompatiblen Paketnamen automatisiert geprüft; die
+echte GitHub-/Installer-Übergabe wird beim ersten Release-Dry-Run bzw. durch
+den Projektinhaber manuell bestätigt.

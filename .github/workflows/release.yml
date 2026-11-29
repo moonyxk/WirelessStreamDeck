@@ -111,20 +111,20 @@ jobs:
         run: |
           set -euo pipefail
           required=(
-            "wireless-stream-deck-${VERSION}-windows-x64.msi"
-            "wireless-stream-deck-${VERSION}-windows-x64-portable.zip"
-            "wireless-stream-deck-${VERSION}-windows-arm64.msi"
-            "wireless-stream-deck-${VERSION}-windows-arm64-portable.zip"
+            "wireless-stream-deck-v${VERSION}-x86_64-pc-windows-msvc.msi"
+            "wireless-stream-deck-v${VERSION}-x86_64-pc-windows-msvc.zip"
+            "wireless-stream-deck-v${VERSION}-aarch64-pc-windows-msvc.msi"
+            "wireless-stream-deck-v${VERSION}-aarch64-pc-windows-msvc.zip"
             "wireless-stream-deck_${VERSION}_amd64.deb"
             "wireless-stream-deck_${VERSION}_arm64.deb"
             "wireless-stream-deck_${VERSION}_armhf.deb"
             "wireless-stream-deck-${VERSION}-1.x86_64.rpm"
-            "wireless-stream-deck-${VERSION}-linux-x86_64.AppImage"
+            "wireless-stream-deck-${VERSION}-x86_64.AppImage"
             "wireless-stream-deck-${VERSION}-linux-x86_64.flatpak"
-            "wireless-stream-deck-${VERSION}-linux-x86_64.tar.gz"
-            "wireless-stream-deck-${VERSION}-linux-arm64.tar.gz"
-            "wireless-stream-deck-${VERSION}-linux-armhf.tar.gz"
-            "wireless-stream-deck-${VERSION}-macos-arm64.dmg"
+            "wireless-stream-deck-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+            "wireless-stream-deck-v${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
+            "wireless-stream-deck-v${VERSION}-armv7-unknown-linux-gnueabihf.tar.gz"
+            "wireless-stream-deck-v${VERSION}-macos-arm64.dmg"
           )
           for path in "${required[@]}"; do
             if [[ ! -f "release-assets/$path" ]]; then
@@ -132,7 +132,59 @@ jobs:
               exit 1
             fi
           done
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          (
+            cd release-assets
+            files=(*)
+            sha256sum "${files[@]}" > checksums.txt
+            cp checksums.txt SHA256SUMS.txt
+          )
+
+      - name: Sign release checksums
+        shell: bash
+        env:
+          WSD_UPDATE_PUBLIC_KEY: ${{ vars.WSD_UPDATE_PUBLIC_KEY || '' }}
+          WSD_UPDATE_SIGNING_KEY: ${{ secrets.WSD_UPDATE_SIGNING_KEY || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$WSD_UPDATE_PUBLIC_KEY" && -z "$WSD_UPDATE_SIGNING_KEY" ]]; then
+            echo "Publisher signing is not configured; publishing checksum-only release."
+            exit 0
+          fi
+          if [[ -z "$WSD_UPDATE_PUBLIC_KEY" || -z "$WSD_UPDATE_SIGNING_KEY" ]]; then
+            echo "Set both WSD_UPDATE_PUBLIC_KEY and WSD_UPDATE_SIGNING_KEY." >&2
+            exit 1
+          fi
+          if [[ ! "$WSD_UPDATE_PUBLIC_KEY" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+            echo "WSD_UPDATE_PUBLIC_KEY must be a 64-character Ed25519 hex key." >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$WSD_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/wsd-update-key.pem"
+          trap 'rm -f "$RUNNER_TEMP/wsd-update-key.pem" "$RUNNER_TEMP/wsd-update-public.pem" "$RUNNER_TEMP/wsd-update-public.der"' EXIT
+          openssl pkey \
+            -in "$RUNNER_TEMP/wsd-update-key.pem" \
+            -pubout \
+            -out "$RUNNER_TEMP/wsd-update-public.pem"
+          openssl pkey \
+            -pubin \
+            -in "$RUNNER_TEMP/wsd-update-public.pem" \
+            -outform DER \
+            -out "$RUNNER_TEMP/wsd-update-public.der"
+          derived="$(
+            tail -c 32 "$RUNNER_TEMP/wsd-update-public.der" |
+              od -An -v -tx1 |
+              tr -d ' \n'
+          )"
+          if [[ "${derived,,}" != "${WSD_UPDATE_PUBLIC_KEY,,}" ]]; then
+            echo "The signing key does not match WSD_UPDATE_PUBLIC_KEY." >&2
+            exit 1
+          fi
+          openssl pkeyutl \
+            -sign \
+            -rawin \
+            -inkey "$RUNNER_TEMP/wsd-update-key.pem" \
+            -in release-assets/checksums.txt \
+            -out release-assets/checksums.txt.sig
 
       - name: Upload verified release set
         uses: actions/upload-artifact@v7
