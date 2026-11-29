@@ -3,17 +3,33 @@ pub mod error;
 pub mod identity;
 pub mod pairing;
 pub mod protocol;
+pub mod realtime;
 pub mod secure;
+pub mod session;
+pub mod sync;
 
 pub use api::{ApiClient, StoreConfigRequest};
 pub use error::{NetError, NetResult};
 pub use identity::DeviceIdentity;
-pub use pairing::{PairingCode, PairingRequest, PairingResolveResponse, ResolvedRoom, RoomSecrets};
+pub use pairing::RoomMaterial;
+pub use pairing::{
+    PairingCode, PairingRequest, PairingResolveResponse, ResolvedRoom, RoomSecrets, pair_code_hash,
+    validate_pairing_code,
+};
 pub use protocol::{
     ActionResultStatus, AssetChunk, ConfigChange, Envelope, Message, PermissionDecision, Role,
     UserLevel,
 };
+pub use realtime::{
+    RealtimeCommand, RealtimeConfig, RealtimeEvent, RealtimeHandle, RealtimePresence,
+    spawn_realtime,
+};
 pub use secure::SecureChannel;
+pub use session::{SessionCommand, SessionConfig, SessionEvent, SessionHandle, spawn_session};
+pub use sync::{
+    ASSET_CHUNK_BYTES, DecodedMessage, MAX_TRANSFER_BYTES, MessageAssembler, apply_config_changes,
+    asset_messages, config_changes, config_snapshot_messages, config_store_request,
+};
 
 pub const VERSION: &str = wsd_core::VERSION;
 pub mod api;

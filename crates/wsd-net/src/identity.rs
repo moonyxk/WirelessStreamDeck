@@ -13,17 +13,14 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceIdentity {
+    pub fn load(path: &Path) -> NetResult<Self> {
+        let bytes = fs::read(path)?;
+        Self::from_storage(&bytes)
+    }
+
     pub fn load_or_create(path: &Path) -> NetResult<Self> {
         match fs::read(path) {
-            Ok(bytes) => {
-                let secret: [u8; 32] = bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| NetError::invalid("identity.key must contain 32 bytes"))?;
-                Ok(Self {
-                    signing: SigningKey::from_bytes(&secret),
-                })
-            }
+            Ok(bytes) => Self::from_storage(&bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let mut secret = Zeroizing::new([0_u8; 32]);
                 getrandom::fill(secret.as_mut())?;
@@ -34,6 +31,15 @@ impl DeviceIdentity {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    fn from_storage(bytes: &[u8]) -> NetResult<Self> {
+        let secret: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| NetError::invalid("identity.key must contain 32 bytes"))?;
+        Ok(Self {
+            signing: SigningKey::from_bytes(&secret),
+        })
     }
 
     pub fn from_bytes(secret: [u8; 32]) -> Self {

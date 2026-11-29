@@ -65,6 +65,16 @@ pub struct AssetChunk {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub struct SnapshotChunk {
+    pub sha256: String,
+    pub revision: u64,
+    pub index: u32,
+    pub total: u32,
+    pub data: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionDecision {
     Once,
     Timed { expires_in_seconds: u64 },
@@ -96,6 +106,7 @@ pub enum Message {
         config: Config,
         revision: u64,
     },
+    ConfigSnapshotChunk(SnapshotChunk),
     ConfigPatch {
         changes: Vec<ConfigChange>,
         revision: u64,

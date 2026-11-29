@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::Path;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -68,6 +71,20 @@ impl RoomSecrets {
     #[must_use]
     pub fn crypto(&self) -> &RoomCrypto {
         &self.crypto
+    }
+
+    #[must_use]
+    pub fn into_crypto(self) -> RoomCrypto {
+        self.crypto
+    }
+
+    #[must_use]
+    pub fn password_base64(&self) -> String {
+        BASE64.encode(self.password)
+    }
+
+    pub fn set_room_id(&mut self, room_id: Uuid) {
+        self.room_id = room_id;
     }
 
     pub fn room_request(&self, identity: &DeviceIdentity) -> NetResult<RoomCreateRequest> {
@@ -255,6 +272,59 @@ impl ResolvedRoom {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMaterial {
+    pub room_id: Uuid,
+    pub password: String,
+    pub room_salt: String,
+    pub host_public_key: String,
+}
+
+impl RoomMaterial {
+    #[must_use]
+    pub fn for_host(identity: &DeviceIdentity, secrets: &RoomSecrets) -> Self {
+        Self {
+            room_id: secrets.room_id(),
+            password: secrets.password_base64(),
+            room_salt: secrets.salt_base64(),
+            host_public_key: identity.public_key_base64(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_resolved(room: &ResolvedRoom) -> Self {
+        Self {
+            room_id: room.secrets.room_id(),
+            password: room.secrets.password_base64(),
+            room_salt: room.secrets.salt_base64(),
+            host_public_key: room.host_public_key.clone(),
+        }
+    }
+
+    pub fn secrets(&self) -> NetResult<RoomSecrets> {
+        let password = BASE64.decode(&self.password)?;
+        let password: [u8; ROOM_PASSWORD_BYTES] = password
+            .try_into()
+            .map_err(|_| NetError::invalid("stored room password must contain 16 bytes"))?;
+        let salt = BASE64.decode(&self.room_salt)?;
+        let salt: [u8; ROOM_SALT_BYTES] = salt
+            .try_into()
+            .map_err(|_| NetError::invalid("stored room salt must contain 16 bytes"))?;
+        RoomSecrets::from_parts(self.room_id, password, salt)
+    }
+
+    pub fn load(path: &Path) -> NetResult<Self> {
+        let bytes = fs::read(path)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub fn save_private(&self, path: &Path) -> NetResult<()> {
+        let mut bytes = serde_json::to_vec_pretty(self)?;
+        bytes.push(b'\n');
+        fastframe_file::write_private(path, &bytes).map_err(NetError::from)
+    }
+}
+
 pub fn pair_code_hash(code: &str) -> String {
     Sha256::digest(code.as_bytes())
         .iter()
@@ -267,6 +337,10 @@ fn validate_code(code: &str) -> NetResult<()> {
         return Err(NetError::invalid("pairing code must contain six digits"));
     }
     Ok(())
+}
+
+pub fn validate_pairing_code(code: &str) -> NetResult<()> {
+    validate_code(code)
 }
 
 fn random_pairing_code() -> NetResult<String> {
@@ -370,5 +444,25 @@ mod tests {
         let password = secrets.display_password();
         assert_eq!(password.len(), 26);
         assert!(password.bytes().all(|byte| BASE32_ALPHABET.contains(&byte)));
+    }
+
+    #[test]
+    fn room_material_round_trips_through_private_storage() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("room.json");
+        let identity = DeviceIdentity::from_bytes([1_u8; 32]);
+        let secrets = RoomSecrets::from_parts(
+            Uuid::new_v4(),
+            [2_u8; ROOM_PASSWORD_BYTES],
+            [3_u8; ROOM_SALT_BYTES],
+        )
+        .unwrap();
+        let material = RoomMaterial::for_host(&identity, &secrets);
+
+        material.save_private(&path).unwrap();
+        let loaded = RoomMaterial::load(&path).unwrap();
+
+        assert_eq!(loaded, material);
+        assert_eq!(loaded.secrets().unwrap().room_id(), secrets.room_id());
     }
 }

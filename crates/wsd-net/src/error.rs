@@ -24,6 +24,10 @@ pub enum NetError {
     Url(#[from] url::ParseError),
     #[error("API request failed with HTTP {status}: {message}")]
     Api { status: u16, message: String },
+    #[error("WebSocket error: {0}")]
+    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
+    #[error("Realtime channel closed unexpectedly: {0}")]
+    Realtime(String),
     #[error("{0}")]
     Invalid(String),
     #[error("cryptographic authentication failed")]

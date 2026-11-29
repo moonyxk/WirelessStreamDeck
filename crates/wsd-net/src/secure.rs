@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
@@ -19,7 +20,12 @@ impl SecureChannel {
         Self {
             identity,
             room_crypto,
-            sequence: 0,
+            sequence: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                .try_into()
+                .unwrap_or(1),
             last_seen: BTreeMap::new(),
         }
     }
