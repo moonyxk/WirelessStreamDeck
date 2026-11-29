@@ -13,9 +13,9 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M3a | Backend (Supabase + Vercel) | ✅ fertig |
 | M3b | Netzwerk | ✅ fertig |
 | M4 | Rechte-System | ✅ fertig |
-| M5 | Basis-Aktionen | 🚧 in Arbeit |
+| M5 | Basis-Aktionen | ✅ fertig |
 | M6 | Integrationen | ✅ fertig |
-| M7 | Plugins, Auto-Update, Autostart | 🚧 in Arbeit |
+| M7 | Plugins, Auto-Update, Autostart | ✅ fertig |
 
 ## Abhängigkeiten
 ```
@@ -130,6 +130,11 @@ Multi-Cancel, HTTP, Touchstrip, Navigation/Toggle/Brightness und Live-Status.
 Desktopseitige Hotkey-, Media-, Fenster-, Audio- und Systemeffekte bleiben wie
 in [actions.md](./actions.md) als plattformspezifische Checkliste dokumentiert.
 
+Der Prompt-Abschluss-Audit hat zusätzlich die bisher nur im Modell vorhandenen
+Navigation-/System-/Toggle-/Anzeige-Aktionen, editierbare Multi-Schritte und
+HTTP-Header, Toggle-Zustände sowie Drehregler-/Touchstrip-Bindings in die GUI
+gebracht. Stoppuhr, Timer und Zähler besitzen eigene hostlokale Laufzeitstände.
+
 ## M6 – Integrationen
 **Aufgaben**
 - OBS (obs-websocket v5): Szene, Quelle ein/aus, Aufnahme/Stream starten/stoppen, Mute, Status-Feedback auf der Taste
@@ -156,7 +161,7 @@ installiert und innerhalb der Tests ausgeführt. GUI und Headless senden
 Plugin-Ergebnisse erst nach dem Gastaufruf. Das Editor-Modell liest
 Plugin-Aktionen und JSON-Schemata aus den installierten Deskriptoren.
 
-`fastframe-update` prüft GitHub-Releases, lädt über einen eigenen
+`fastframe-update` 0.18.0 prüft GitHub-Releases, lädt über einen eigenen
 Reqwest-Transport herunter, hält verifizierte Pakete bereit und übergibt sie
 an den Rollback-fähigen Helper. `fastframe-autostart` setzt die native
 Windows-/Linux-/macOS-Registrierung; `--start-hidden` startet im Tray, und das
@@ -170,3 +175,7 @@ den Projektinhaber manuell bestätigt.
 
 Lokaler Volltest, Web-Build und `build.yml` sind grün; die Matrix baut Windows
 x64/ARM64, Linux x64/ARM64/ARMv7 und macOS ARM64 erfolgreich.
+
+Der Abschluss-Audit bestätigte außerdem den aktuellen Fastframe-/egui-Vertrag,
+alle Action-Editor-Varianten und die vollständige sechs-Target-Matrix auf dem
+gepushten Audit-Commit.
