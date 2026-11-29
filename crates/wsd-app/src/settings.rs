@@ -142,6 +142,11 @@ impl AppPaths {
     }
 
     #[must_use]
+    pub fn audit_file(&self) -> PathBuf {
+        self.dirs.state.join("audit.log")
+    }
+
+    #[must_use]
     pub fn log_file(&self) -> PathBuf {
         self.dirs.state.join("wireless-stream-deck.log")
     }

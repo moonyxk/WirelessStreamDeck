@@ -245,6 +245,13 @@ impl NetworkWorker {
             .map_err(|error| error.to_string())
     }
 
+    pub fn close_session(&mut self) {
+        if let Some(session) = self.session.take() {
+            let _ = session.close();
+        }
+        self.session_events = None;
+    }
+
     pub fn poll(&mut self) -> Vec<NetworkUpdate> {
         let mut updates = Vec::new();
         let notices = self.notices.try_iter().collect::<Vec<_>>();

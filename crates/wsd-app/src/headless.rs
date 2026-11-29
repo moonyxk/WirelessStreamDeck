@@ -1,14 +1,23 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
-use wsd_core::{AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId};
+use wsd_actions::{
+    PermissionStatus, change_scopes, consume_once, permission_status, remove_expired,
+    sensitive_scopes,
+};
+use wsd_core::{
+    AclEntry, AclGrant, AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId,
+};
 #[cfg(test)]
 use wsd_core::{DeckModel, DeviceLayout};
 use wsd_deck::{DeckDevice, DeckEvent, DeckHotplugEvent, DeckRegistry, KeyMedia, Renderer};
 use wsd_net::DeviceIdentity;
-use wsd_net::{ActionResultStatus, Message, SessionEvent, UserLevel, apply_config_changes};
+use wsd_net::{
+    ActionResultStatus, Message, PermissionDecision, SessionEvent, UserLevel, apply_config_changes,
+    sign_acl_entry,
+};
 
 use crate::network::{NetworkUpdate, NetworkWorker};
 use crate::settings::{AppPaths, AppRole, AppSettings};
@@ -91,7 +100,26 @@ struct HeadlessState {
     show_menu: bool,
     render_dirty: bool,
     trusted_peers: BTreeSet<String>,
+    trusted_admins: BTreeSet<String>,
+    pending_permissions: BTreeMap<String, HeadlessPendingPermission>,
+    audit_log: VecDeque<String>,
     restart_requested: bool,
+}
+
+#[derive(Clone, Debug)]
+enum HeadlessDeferred {
+    ConfigPatch {
+        changes: Vec<wsd_net::ConfigChange>,
+        revision: u64,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct HeadlessPendingPermission {
+    requester: String,
+    scopes: Vec<String>,
+    received_at: Instant,
+    deferred: Option<HeadlessDeferred>,
 }
 
 impl HeadlessState {
@@ -124,6 +152,12 @@ impl HeadlessState {
             show_menu: false,
             render_dirty: true,
             trusted_peers: BTreeSet::new(),
+            trusted_admins: BTreeSet::new(),
+            pending_permissions: BTreeMap::new(),
+            audit_log: fs::read_to_string(paths.audit_file())
+                .ok()
+                .map(|contents| contents.lines().map(str::to_owned).collect())
+                .unwrap_or_default(),
             restart_requested: false,
         }
     }
@@ -232,6 +266,12 @@ pub fn run_headless(
             }
         }
 
+        expire_headless_permissions(
+            paths,
+            &mut state,
+            network.as_ref(),
+            settings.role.unwrap_or_default(),
+        );
         for id in registry.ids() {
             let Some(deck) = registry.get_mut(&id) else {
                 continue;
@@ -393,6 +433,42 @@ fn handle_message(
             request_missing_assets(paths, state, network);
         }
         Message::ConfigPatch { changes, revision } => {
+            if role == AppRole::Host {
+                let scopes = match changes.iter().try_fold(Vec::new(), |mut scopes, change| {
+                    scopes.extend(change_scopes(change)?);
+                    Ok::<_, wsd_actions::PermissionError>(scopes)
+                }) {
+                    Ok(mut scopes) => {
+                        scopes.sort();
+                        scopes.dedup();
+                        scopes
+                    }
+                    Err(error) => {
+                        record_headless_audit(paths, state, format!("invalid scope: {error}"));
+                        return;
+                    }
+                };
+                if let Err((scope, status)) = authorize_headless_scopes(state, &from, &scopes) {
+                    if status == PermissionStatus::Expired {
+                        send_message(
+                            network,
+                            &from,
+                            Message::PermissionExpired {
+                                scope: scope.clone(),
+                            },
+                        );
+                    }
+                    queue_headless_permission(
+                        paths,
+                        state,
+                        network,
+                        &from,
+                        scopes,
+                        Some(HeadlessDeferred::ConfigPatch { changes, revision }),
+                    );
+                    return;
+                }
+            }
             match apply_config_changes(&mut state.config, changes) {
                 Ok(report) if report.changed() => {
                     if role == AppRole::Host {
@@ -467,13 +543,67 @@ fn handle_message(
                 "headless host received key {key} {} from {deck_id} at {timestamp_ms}",
                 if pressed { "down" } else { "up" }
             );
+            let action = pressed
+                .then(|| {
+                    state
+                        .config
+                        .active_profile()
+                        .and_then(|profile| profile.page(profile.home))
+                        .and_then(|page| page.keys.get(&key))
+                        .map(|binding| binding.action.clone())
+                })
+                .flatten();
+            let scopes = match action.as_ref().map(sensitive_scopes).transpose() {
+                Ok(Some(scopes)) => scopes,
+                Ok(None) => Vec::new(),
+                Err(error) => {
+                    record_headless_audit(paths, state, format!("invalid action scope: {error}"));
+                    return;
+                }
+            };
+            if let Err((scope, status)) = authorize_headless_scopes(state, &from, &scopes) {
+                if status == PermissionStatus::Expired {
+                    send_message(
+                        network,
+                        &from,
+                        Message::PermissionExpired {
+                            scope: scope.clone(),
+                        },
+                    );
+                }
+                let request_id =
+                    queue_headless_permission(paths, state, network, &from, scopes, None);
+                send_message(
+                    network,
+                    &from,
+                    Message::ActionResult {
+                        request_id: format!("{from}:{timestamp_ms}:{key}"),
+                        status: if request_id.is_some() {
+                            ActionResultStatus::PermissionRequired
+                        } else {
+                            ActionResultStatus::Error
+                        },
+                        message: Some(if request_id.is_some() {
+                            "admin approval required".into()
+                        } else {
+                            "no administrator is online".into()
+                        }),
+                    },
+                );
+                return;
+            }
+            record_headless_audit(
+                paths,
+                state,
+                format!("authorized key input from {from} on {deck_id}:{key}"),
+            );
             send_message(
                 network,
                 &from,
                 Message::ActionResult {
                     request_id: format!("{from}:{timestamp_ms}:{key}"),
                     status: ActionResultStatus::Ok,
-                    message: Some("input received".into()),
+                    message: Some("input authorized".into()),
                 },
             );
         }
@@ -524,6 +654,22 @@ fn handle_message(
             app_version,
             ..
         } if role == AppRole::Host => {
+            if state
+                .config
+                .acl
+                .blocked
+                .iter()
+                .any(|device| device.as_str() == from)
+            {
+                send_message(
+                    network,
+                    &from,
+                    Message::Reject {
+                        reason: "blocked".into(),
+                    },
+                );
+                return;
+            }
             if peer_role == wsd_net::Role::Host || app_version != env!("CARGO_PKG_VERSION") {
                 let reason = if peer_role == wsd_net::Role::Host {
                     "second host"
@@ -539,17 +685,37 @@ fn handle_message(
                 );
             } else {
                 state.trusted_peers.insert(from.clone());
+                let is_admin = peer_role == wsd_net::Role::User
+                    && state
+                        .config
+                        .acl
+                        .admins
+                        .iter()
+                        .any(|admin| admin.as_str() == from);
+                if is_admin {
+                    state.trusted_admins.insert(from.clone());
+                }
                 send_message(
                     network,
                     &from,
                     Message::Welcome {
                         role: peer_role,
-                        user_level: Some(UserLevel::User),
+                        user_level: (peer_role == wsd_net::Role::User).then_some(if is_admin {
+                            UserLevel::Admin
+                        } else {
+                            UserLevel::User
+                        }),
                         config_revision: state.revision,
                     },
                 );
                 log::info!("headless host paired {device_name}");
             }
+        }
+        Message::PermissionDecision {
+            request_id,
+            decision,
+        } if role == AppRole::Host => {
+            process_headless_decision(paths, state, network, &from, &request_id, decision);
         }
         Message::ConfigSnapshotRequest if role == AppRole::Host => {
             send_message(
@@ -562,6 +728,337 @@ fn handle_message(
             );
         }
         _ => {}
+    }
+}
+
+fn authorize_headless_scopes(
+    state: &mut HeadlessState,
+    device_id: &str,
+    scopes: &[String],
+) -> Result<(), (String, PermissionStatus)> {
+    let now = OffsetDateTime::now_utc();
+    let device = DeviceId::from(device_id);
+    let statuses = scopes
+        .iter()
+        .map(|scope| {
+            (
+                scope.clone(),
+                permission_status(&state.config.acl, &device, scope, now),
+            )
+        })
+        .collect::<Vec<_>>();
+    if let Some(blocked) = statuses
+        .iter()
+        .find(|(_, status)| !matches!(status, PermissionStatus::Allowed(_)))
+    {
+        return Err(blocked.clone());
+    }
+    for (scope, status) in statuses {
+        if status == PermissionStatus::Allowed(AclGrant::Once) {
+            let _ = consume_once(&mut state.config.acl, &device, &scope);
+        }
+    }
+    Ok(())
+}
+
+fn queue_headless_permission(
+    paths: &AppPaths,
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    requester: &str,
+    scopes: Vec<String>,
+    deferred: Option<HeadlessDeferred>,
+) -> Option<String> {
+    if state.trusted_admins.is_empty() {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        send_message(
+            network,
+            requester,
+            Message::PermissionDenied {
+                request_id,
+                reason: "no administrator is online".into(),
+            },
+        );
+        record_headless_audit(
+            paths,
+            state,
+            format!(
+                "denied permission for {requester}: no administrator online ({})",
+                scopes.join(", ")
+            ),
+        );
+        return None;
+    }
+    if let Some((request_id, pending)) = state
+        .pending_permissions
+        .iter_mut()
+        .find(|(_, pending)| pending.requester == requester && pending.scopes == scopes)
+    {
+        pending.received_at = Instant::now();
+        if deferred.is_some() {
+            pending.deferred = deferred;
+        }
+        return Some(request_id.clone());
+    }
+    let request_id = uuid::Uuid::new_v4().to_string();
+    state.pending_permissions.insert(
+        request_id.clone(),
+        HeadlessPendingPermission {
+            requester: requester.to_owned(),
+            scopes: scopes.clone(),
+            received_at: Instant::now(),
+            deferred,
+        },
+    );
+    send_message(
+        network,
+        "*",
+        Message::PermissionRequest {
+            request_id: request_id.clone(),
+            scope: scopes.join("\n"),
+            description: format!("Headless host permission for {}", scopes.join(", ")),
+        },
+    );
+    record_headless_audit(
+        paths,
+        state,
+        format!(
+            "requested admin permission for {requester}: {}",
+            scopes.join(", ")
+        ),
+    );
+    Some(request_id)
+}
+
+fn process_headless_decision(
+    paths: &AppPaths,
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    decider: &str,
+    request_id: &str,
+    decision: PermissionDecision,
+) {
+    if !state.trusted_admins.contains(decider) {
+        record_headless_audit(
+            paths,
+            state,
+            format!("rejected permission decision from non-admin {decider}"),
+        );
+        return;
+    }
+    let Some(pending) = state.pending_permissions.get(request_id).cloned() else {
+        return;
+    };
+    if decision == PermissionDecision::Deny {
+        state.pending_permissions.remove(request_id);
+        send_message(
+            network,
+            &pending.requester,
+            Message::PermissionDenied {
+                request_id: request_id.into(),
+                reason: "administrator denied".into(),
+            },
+        );
+        record_headless_audit(
+            paths,
+            state,
+            format!(
+                "admin {decider} denied permission for {}",
+                pending.requester
+            ),
+        );
+        return;
+    }
+    let (grant, expires_at) = match decision {
+        PermissionDecision::Once => (AclGrant::Once, None),
+        PermissionDecision::Timed { expires_in_seconds } => {
+            if !(1..=86_400).contains(&expires_in_seconds) {
+                return;
+            }
+            (
+                AclGrant::Timed,
+                Some(
+                    OffsetDateTime::now_utc() + time::Duration::seconds(expires_in_seconds as i64),
+                ),
+            )
+        }
+        PermissionDecision::Permanent => (AclGrant::Permanent, None),
+        PermissionDecision::Deny => unreachable!(),
+    };
+    let identity = match DeviceIdentity::load(&paths.identity_file()) {
+        Ok(identity) => identity,
+        Err(error) => {
+            record_headless_audit(paths, state, format!("ACL signing failed: {error}"));
+            return;
+        }
+    };
+    let mut entries = Vec::with_capacity(pending.scopes.len());
+    for scope in &pending.scopes {
+        let mut entry = AclEntry {
+            device: DeviceId::from(pending.requester.clone()),
+            scope: scope.clone(),
+            grant,
+            expires_at,
+            ..AclEntry::default()
+        };
+        if let Err(error) = sign_acl_entry(&identity, &mut entry) {
+            record_headless_audit(paths, state, format!("ACL signing failed: {error}"));
+            return;
+        }
+        entries.push(entry);
+    }
+    for entry in entries {
+        state
+            .config
+            .acl
+            .entries
+            .retain(|existing| existing.device != entry.device || existing.scope != entry.scope);
+        state.config.acl.entries.push(entry);
+    }
+    state.pending_permissions.remove(request_id);
+    if let Some(HeadlessDeferred::ConfigPatch { changes, revision }) = pending.deferred.as_ref()
+        && let Ok(()) = authorize_headless_scopes(state, &pending.requester, &pending.scopes)
+    {
+        match apply_config_changes(&mut state.config, changes.clone()) {
+            Ok(report) if report.changed() => {
+                state.revision = state.revision.max(*revision).saturating_add(1);
+                persist_config(paths, state);
+                if let Some(network) = network
+                    && let Err(error) = network.store_config(&state.config, state.revision)
+                {
+                    log::warn!("could not store headless configuration: {error}");
+                }
+                send_message(
+                    network,
+                    "*",
+                    Message::ConfigSnapshot {
+                        config: state.config.clone(),
+                        revision: state.revision,
+                    },
+                );
+                state.render_dirty = true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                record_headless_audit(paths, state, format!("config patch failed: {error}"));
+                return;
+            }
+        }
+    }
+    persist_config(paths, state);
+    send_message(
+        network,
+        "*",
+        Message::AclUpdate {
+            entries: state.config.acl.entries.clone(),
+        },
+    );
+    for scope in &pending.scopes {
+        send_message(
+            network,
+            &pending.requester,
+            Message::PermissionGranted {
+                request_id: request_id.into(),
+                scope: scope.clone(),
+            },
+        );
+    }
+    record_headless_audit(
+        paths,
+        state,
+        format!(
+            "admin {decider} granted {grant:?} to {}: {}",
+            pending.requester,
+            pending.scopes.join(", ")
+        ),
+    );
+}
+
+fn expire_headless_permissions(
+    paths: &AppPaths,
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    role: AppRole,
+) {
+    let expired_requests = state
+        .pending_permissions
+        .iter()
+        .filter_map(|(request_id, pending)| {
+            (pending.received_at.elapsed() >= Duration::from_secs(120))
+                .then_some(request_id.clone())
+        })
+        .collect::<Vec<_>>();
+    for request_id in expired_requests {
+        if let Some(pending) = state.pending_permissions.remove(&request_id) {
+            send_message(
+                network,
+                &pending.requester,
+                Message::PermissionDenied {
+                    request_id,
+                    reason: "permission request expired".into(),
+                },
+            );
+            record_headless_audit(
+                paths,
+                state,
+                format!("permission request expired for {}", pending.requester),
+            );
+        }
+    }
+    if role != AppRole::Host {
+        return;
+    }
+    let expired = remove_expired(&mut state.config.acl, OffsetDateTime::now_utc());
+    if expired.is_empty() {
+        return;
+    }
+    for entry in &expired {
+        send_message(
+            network,
+            entry.device.as_str(),
+            Message::PermissionExpired {
+                scope: entry.scope.clone(),
+            },
+        );
+        record_headless_audit(
+            paths,
+            state,
+            format!(
+                "permission expired for {}: {}",
+                entry.device.as_str(),
+                entry.scope
+            ),
+        );
+    }
+    persist_config(paths, state);
+    send_message(
+        network,
+        "*",
+        Message::AclUpdate {
+            entries: state.config.acl.entries.clone(),
+        },
+    );
+}
+
+fn record_headless_audit(paths: &AppPaths, state: &mut HeadlessState, event: impl Into<String>) {
+    state.audit_log.push_back(format!(
+        "{} | {}",
+        OffsetDateTime::now_utc().unix_timestamp(),
+        event.into()
+    ));
+    while state.audit_log.len() > 2_000 {
+        state.audit_log.pop_front();
+    }
+    let mut bytes = state
+        .audit_log
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes();
+    bytes.push(b'\n');
+    if let Err(error) = fastframe_file::write(&paths.audit_file(), bytes) {
+        log::warn!("could not write headless audit log: {error}");
     }
 }
 
@@ -1002,6 +1499,8 @@ fn log_hotplug(event: &DeckHotplugEvent) {
 
 #[cfg(test)]
 mod tests {
+    use fastframe_dirs::Dirs;
+
     use super::*;
 
     #[test]
@@ -1048,5 +1547,53 @@ mod tests {
             assert!(layout.key_count >= 6);
             assert!(!PairingKeypad::default().labels(layout.key_count).is_empty());
         }
+    }
+
+    #[test]
+    fn headless_host_requires_an_online_admin_for_sensitive_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        let mut state = HeadlessState::load(&paths, AppRole::Host);
+        let scope = "shell:sha256:test".to_owned();
+
+        assert!(
+            queue_headless_permission(&paths, &mut state, None, "user", vec![scope.clone()], None)
+                .is_none()
+        );
+        assert!(state.pending_permissions.is_empty());
+
+        state.trusted_admins.insert("admin".into());
+        let request_id =
+            queue_headless_permission(&paths, &mut state, None, "user", vec![scope], None).unwrap();
+        assert!(state.pending_permissions.contains_key(&request_id));
+    }
+
+    #[test]
+    fn headless_admin_decision_signs_and_consumes_once_grant() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        DeviceIdentity::load_or_create(&paths.identity_file()).unwrap();
+        let mut state = HeadlessState::load(&paths, AppRole::Host);
+        state.trusted_admins.insert("admin".into());
+        let scope = "shell:sha256:test".to_owned();
+        let request_id =
+            queue_headless_permission(&paths, &mut state, None, "user", vec![scope.clone()], None)
+                .unwrap();
+
+        process_headless_decision(
+            &paths,
+            &mut state,
+            None,
+            "admin",
+            &request_id,
+            PermissionDecision::Once,
+        );
+        assert_eq!(state.config.acl.entries.len(), 1);
+        let host = DeviceIdentity::load(&paths.identity_file()).unwrap();
+        assert!(
+            wsd_net::verify_acl_entry(&host.device_id(), &state.config.acl.entries[0]).unwrap()
+        );
+        assert!(authorize_headless_scopes(&mut state, "user", &[scope]).is_ok());
+        assert!(state.config.acl.entries.is_empty());
     }
 }

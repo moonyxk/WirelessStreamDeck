@@ -12,14 +12,19 @@ use fastframe_tray::Event as TrayEvent;
 use fastframe_tray::Tray;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
+use wsd_actions::{
+    PermissionStatus, change_scopes, consume_once, permission_status, remove_expired,
+    sensitive_scopes,
+};
 use wsd_core::{
-    Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError, DeckModel, DeviceId,
-    HttpMethod, Key, MediaCommand, Page, PageId, Profile, Rev, Shell, TextPosition,
+    AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
+    DeckModel, DeviceId, HttpMethod, Key, MediaCommand, Page, PageId, Profile, Rev, Shell,
+    TextPosition,
 };
 use wsd_deck::{DeckDevice, DeckEvent, KeyMedia, Renderer, VirtualDeck};
 use wsd_net::{
-    ActionResultStatus, DeviceIdentity, Message, Role, SessionEvent, apply_config_changes,
-    config_changes,
+    ActionResultStatus, DeviceIdentity, Message, PermissionDecision, Role, SessionEvent, UserLevel,
+    apply_config_changes, config_changes, sign_acl_entry, verify_acl_entry,
 };
 
 use crate::i18n::{Locale, text};
@@ -85,12 +90,18 @@ pub struct WirelessStreamDeckApp {
     pairing_code: Option<String>,
     pairing_expires_at: Option<String>,
     pairing_code_input: String,
+    local_device_id: String,
+    is_admin: bool,
+    pending_permissions: BTreeMap<String, PendingPermission>,
+    permission_minutes: u64,
+    audit_log: VecDeque<String>,
 }
 
 impl WirelessStreamDeckApp {
     pub fn new(mut startup: AppStartup) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        DeviceIdentity::load_or_create(&startup.paths.identity_file())
+        let identity = DeviceIdentity::load_or_create(&startup.paths.identity_file())
             .map_err(|error| error.to_string())?;
+        let local_device_id = identity.device_id();
         let config_store = ConfigStore::at(startup.paths.dirs.config.clone());
         let (config, mut startup_warning) = match config_store.load() {
             Ok(config) => (config, startup.startup_warning),
@@ -148,6 +159,19 @@ impl WirelessStreamDeckApp {
         } else {
             0
         };
+        let is_admin = config
+            .acl
+            .admins
+            .iter()
+            .any(|device| device.as_str() == local_device_id);
+        let audit_log = match fs::read_to_string(startup.paths.audit_file()) {
+            Ok(contents) => contents.lines().map(str::to_owned).collect::<VecDeque<_>>(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => VecDeque::new(),
+            Err(error) => {
+                append_warning(&mut startup_warning, error.to_string());
+                VecDeque::new()
+            }
+        };
         fastframe_file::mark_ui_thread();
 
         Ok(Self {
@@ -183,6 +207,11 @@ impl WirelessStreamDeckApp {
             pairing_code: None,
             pairing_expires_at: None,
             pairing_code_input: String::new(),
+            local_device_id,
+            is_admin,
+            pending_permissions: BTreeMap::new(),
+            permission_minutes: 30,
+            audit_log,
         })
     }
 
@@ -200,6 +229,7 @@ impl WirelessStreamDeckApp {
         self.network = None;
         self.network_peers.clear();
         self.pending_peers.clear();
+        self.pending_permissions.clear();
         let Some(role) = self.settings.role else {
             self.network_status = self.t("Offline workspace");
             return;
@@ -331,6 +361,509 @@ impl WirelessStreamDeckApp {
         }
     }
 
+    fn record_audit(&mut self, event: impl Into<String>) {
+        let line = format!(
+            "{} | {}",
+            OffsetDateTime::now_utc().unix_timestamp(),
+            event.into()
+        );
+        self.audit_log.push_back(line);
+        while self.audit_log.len() > 2_000 {
+            self.audit_log.pop_front();
+        }
+        let mut bytes = self
+            .audit_log
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into_bytes();
+        bytes.push(b'\n');
+        self.queue_write("audit", self.paths.audit_file(), bytes, Access::Default);
+    }
+
+    fn authorize_scopes(
+        &mut self,
+        device: &str,
+        scopes: &[String],
+    ) -> Result<(), (String, PermissionStatus)> {
+        let now = OffsetDateTime::now_utc();
+        let device = DeviceId::from(device);
+        let statuses = scopes
+            .iter()
+            .map(|scope| {
+                (
+                    scope.clone(),
+                    permission_status(&self.config.acl, &device, scope, now),
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(blocked) = statuses
+            .iter()
+            .find(|(_, status)| !matches!(status, PermissionStatus::Allowed(_)))
+        {
+            return Err(blocked.clone());
+        }
+        for (scope, status) in statuses {
+            if status == PermissionStatus::Allowed(AclGrant::Once) {
+                let _ = consume_once(&mut self.config.acl, &device, &scope);
+                self.mark_config_dirty();
+            }
+        }
+        Ok(())
+    }
+
+    fn queue_permission_request(
+        &mut self,
+        requester: &str,
+        scopes: Vec<String>,
+        description: impl Into<String>,
+        deferred: Option<DeferredPermission>,
+    ) -> String {
+        let deferred_present = deferred.is_some();
+        if let Some((request_id, pending)) =
+            self.pending_permissions.iter_mut().find(|(_, pending)| {
+                pending.requester == requester
+                    && pending.scopes == scopes
+                    && pending.deferred.is_some() == deferred_present
+            })
+        {
+            pending.received_at = Instant::now();
+            if deferred.is_some() {
+                pending.deferred = deferred;
+            }
+            return request_id.clone();
+        }
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let description = description.into();
+        self.pending_permissions.insert(
+            request_id.clone(),
+            PendingPermission {
+                requester: requester.to_owned(),
+                scopes: scopes.clone(),
+                description: description.clone(),
+                received_at: Instant::now(),
+                deferred,
+            },
+        );
+        self.record_audit(format!(
+            "permission requested by {requester}: {}",
+            scopes.join(", ")
+        ));
+        self.send_network_message(
+            "*",
+            Message::PermissionRequest {
+                request_id: request_id.clone(),
+                scope: scopes.join("\n"),
+                description,
+            },
+        );
+        self.network_status = self.t("Permission approval required");
+        request_id
+    }
+
+    fn apply_host_config_patch(
+        &mut self,
+        from: &str,
+        changes: Vec<wsd_net::ConfigChange>,
+        revision: u64,
+    ) {
+        let scopes = changes.iter().try_fold(Vec::new(), |mut scopes, change| {
+            scopes.extend(change_scopes(change)?);
+            Ok::<_, wsd_actions::PermissionError>(scopes)
+        });
+        let scopes = match scopes {
+            Ok(mut scopes) => {
+                scopes.sort();
+                scopes.dedup();
+                scopes
+            }
+            Err(error) => {
+                self.network_status = error.to_string();
+                self.record_audit(format!(
+                    "invalid config permission scope from {from}: {error}"
+                ));
+                return;
+            }
+        };
+        if !scopes.is_empty()
+            && let Err((scope, status)) = self.authorize_scopes(from, &scopes)
+        {
+            if status == PermissionStatus::Expired {
+                self.send_network_message(
+                    from,
+                    Message::PermissionExpired {
+                        scope: scope.clone(),
+                    },
+                );
+            }
+            let description = format!("config edit requires {}", scopes.join(", "));
+            self.queue_permission_request(
+                from,
+                scopes,
+                description,
+                Some(DeferredPermission::ConfigPatch { changes, revision }),
+            );
+            return;
+        }
+
+        match apply_config_changes(&mut self.config, changes) {
+            Ok(report) if report.changed() => {
+                self.network_revision = self.network_revision.max(revision);
+                self.last_synced_config = self.config.clone();
+                self.request_missing_assets_from(Some(from));
+                self.render_dirty = true;
+                self.queue_config_save();
+                self.record_audit(format!(
+                    "applied configuration patch from {from}: {} changes",
+                    report.added + report.replaced
+                ));
+            }
+            Ok(_) => self.network_revision = self.network_revision.max(revision),
+            Err(error) => {
+                self.network_status = error.to_string();
+                self.record_audit(format!(
+                    "rejected invalid config patch from {from}: {error}"
+                ));
+            }
+        }
+    }
+
+    fn handle_host_input(
+        &mut self,
+        from: &str,
+        request_id: String,
+        description: String,
+        action: Option<Action>,
+    ) {
+        let scopes = match action.as_ref().map(sensitive_scopes).transpose() {
+            Ok(Some(scopes)) => scopes,
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                self.network_status = error.to_string();
+                self.record_audit(format!("invalid action scope from {from}: {error}"));
+                return;
+            }
+        };
+        if let Err((scope, status)) = self.authorize_scopes(from, &scopes) {
+            if status == PermissionStatus::Expired {
+                self.send_network_message(
+                    from,
+                    Message::PermissionExpired {
+                        scope: scope.clone(),
+                    },
+                );
+            }
+            let permission_id = self.queue_permission_request(from, scopes, description, None);
+            self.send_network_message(
+                from,
+                Message::ActionResult {
+                    request_id,
+                    status: ActionResultStatus::PermissionRequired,
+                    message: Some(format!("approval required ({permission_id})")),
+                },
+            );
+            return;
+        }
+        self.push_event_log(format!("{from}: {description} authorized"));
+        self.record_audit(format!("authorized input from {from}: {description}"));
+        self.send_network_message(
+            from,
+            Message::ActionResult {
+                request_id,
+                status: ActionResultStatus::Ok,
+                message: Some("input authorized".into()),
+            },
+        );
+    }
+
+    fn receive_permission_request(
+        &mut self,
+        from: String,
+        request_id: String,
+        scope: String,
+        description: String,
+    ) {
+        if self.settings.role != Some(AppRole::Host) && !self.is_admin {
+            return;
+        }
+        if self.pending_permissions.contains_key(&request_id) {
+            return;
+        }
+        let scopes = scope
+            .lines()
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if scopes.is_empty() {
+            self.record_audit(format!("rejected empty permission scope from {from}"));
+            return;
+        }
+        self.pending_permissions.insert(
+            request_id.clone(),
+            PendingPermission {
+                requester: from.clone(),
+                scopes: scopes.clone(),
+                description: description.clone(),
+                received_at: Instant::now(),
+                deferred: None,
+            },
+        );
+        if self.settings.role == Some(AppRole::Host) {
+            self.send_network_message(
+                "*",
+                Message::PermissionRequest {
+                    request_id,
+                    scope: scopes.join("\n"),
+                    description,
+                },
+            );
+        } else {
+            self.network_status = self.t("Permission approval required");
+        }
+    }
+
+    fn submit_permission_decision(&mut self, request_id: &str, decision: PermissionDecision) {
+        if self.settings.role == Some(AppRole::Host) {
+            self.process_host_permission_decision(
+                request_id,
+                decision,
+                self.local_device_id.clone(),
+            );
+            return;
+        }
+        if !self.is_admin {
+            self.network_status = self.t("Admin permission required");
+            return;
+        }
+        let Some(host) = self
+            .network
+            .as_ref()
+            .and_then(NetworkWorker::host_public_key)
+            .map(str::to_owned)
+        else {
+            self.network_status = self.t("Offline");
+            return;
+        };
+        self.send_network_message(
+            &host,
+            Message::PermissionDecision {
+                request_id: request_id.to_owned(),
+                decision,
+            },
+        );
+        self.pending_permissions.remove(request_id);
+        self.network_status = self.t("Decision sent");
+    }
+
+    fn process_host_permission_decision(
+        &mut self,
+        request_id: &str,
+        decision: PermissionDecision,
+        decider: String,
+    ) {
+        if self.settings.role != Some(AppRole::Host) {
+            return;
+        }
+        if decider != self.local_device_id
+            && !self
+                .config
+                .acl
+                .admins
+                .iter()
+                .any(|admin| admin.as_str() == decider)
+        {
+            self.record_audit(format!(
+                "rejected permission decision from non-admin {decider}"
+            ));
+            return;
+        }
+        let Some(pending) = self.pending_permissions.get(request_id).cloned() else {
+            self.record_audit(format!(
+                "rejected decision for unknown permission request {request_id}"
+            ));
+            return;
+        };
+        if decision == PermissionDecision::Deny {
+            self.pending_permissions.remove(request_id);
+            self.send_network_message(
+                &pending.requester,
+                Message::PermissionDenied {
+                    request_id: request_id.to_owned(),
+                    reason: "host or admin denied".into(),
+                },
+            );
+            self.record_audit(format!(
+                "permission denied by {decider} for {}: {}",
+                pending.requester,
+                pending.scopes.join(", ")
+            ));
+            return;
+        }
+        let (grant, expires_at) = match decision {
+            PermissionDecision::Once => (AclGrant::Once, None),
+            PermissionDecision::Timed { expires_in_seconds } => {
+                if !(1..=86_400).contains(&expires_in_seconds) {
+                    self.network_status = self.t("Invalid permission duration");
+                    return;
+                }
+                (
+                    AclGrant::Timed,
+                    Some(
+                        OffsetDateTime::now_utc()
+                            + time::Duration::seconds(expires_in_seconds as i64),
+                    ),
+                )
+            }
+            PermissionDecision::Permanent => (AclGrant::Permanent, None),
+            PermissionDecision::Deny => unreachable!(),
+        };
+        let identity = match DeviceIdentity::load(&self.paths.identity_file()) {
+            Ok(identity) => identity,
+            Err(error) => {
+                self.network_status = error.to_string();
+                self.record_audit(format!("could not sign permission grant: {error}"));
+                return;
+            }
+        };
+        let mut entries = Vec::with_capacity(pending.scopes.len());
+        for scope in &pending.scopes {
+            let mut entry = AclEntry {
+                device: DeviceId::from(pending.requester.clone()),
+                scope: scope.clone(),
+                grant,
+                expires_at,
+                ..AclEntry::default()
+            };
+            if let Err(error) = sign_acl_entry(&identity, &mut entry) {
+                self.network_status = error.to_string();
+                self.record_audit(format!("could not sign permission grant: {error}"));
+                return;
+            }
+            entries.push(entry);
+        }
+
+        for entry in entries {
+            self.config.acl.entries.retain(|existing| {
+                existing.device != entry.device || existing.scope != entry.scope
+            });
+            self.config.acl.entries.push(entry);
+        }
+        self.pending_permissions.remove(request_id);
+        if let Some(DeferredPermission::ConfigPatch { changes, revision }) =
+            pending.deferred.as_ref()
+        {
+            self.apply_host_config_patch(&pending.requester, changes.clone(), *revision);
+        }
+        self.mark_config_dirty();
+        self.send_network_message(
+            "*",
+            Message::AclUpdate {
+                entries: self.config.acl.entries.clone(),
+            },
+        );
+        for scope in &pending.scopes {
+            self.send_network_message(
+                &pending.requester,
+                Message::PermissionGranted {
+                    request_id: request_id.to_owned(),
+                    scope: scope.clone(),
+                },
+            );
+        }
+        self.record_audit(format!(
+            "permission {grant:?} granted by {decider} for {}: {}",
+            pending.requester,
+            pending.scopes.join(", ")
+        ));
+    }
+
+    fn expire_permissions(&mut self) {
+        let expired_requests = self
+            .pending_permissions
+            .iter()
+            .filter_map(|(request_id, pending)| {
+                (pending.received_at.elapsed() >= Duration::from_secs(120))
+                    .then_some(request_id.clone())
+            })
+            .collect::<Vec<_>>();
+        for request_id in expired_requests {
+            if let Some(pending) = self.pending_permissions.remove(&request_id) {
+                if self.settings.role == Some(AppRole::Host) {
+                    self.send_network_message(
+                        &pending.requester,
+                        Message::PermissionDenied {
+                            request_id,
+                            reason: "permission request expired".into(),
+                        },
+                    );
+                }
+                self.record_audit(format!(
+                    "permission request expired for {}: {}",
+                    pending.requester,
+                    pending.scopes.join(", ")
+                ));
+            }
+        }
+        if self.settings.role != Some(AppRole::Host) {
+            return;
+        }
+        let expired_entries = remove_expired(&mut self.config.acl, OffsetDateTime::now_utc());
+        if expired_entries.is_empty() {
+            return;
+        }
+        for entry in &expired_entries {
+            self.send_network_message(
+                entry.device.as_str(),
+                Message::PermissionExpired {
+                    scope: entry.scope.clone(),
+                },
+            );
+            self.record_audit(format!(
+                "permission expired for {}: {}",
+                entry.device.as_str(),
+                entry.scope
+            ));
+        }
+        self.mark_config_dirty();
+        self.send_network_message(
+            "*",
+            Message::AclUpdate {
+                entries: self.config.acl.entries.clone(),
+            },
+        );
+    }
+
+    fn verify_host_acl(&mut self, config: &mut Config) {
+        let Some(host) = self
+            .network
+            .as_ref()
+            .and_then(NetworkWorker::host_public_key)
+            .map(str::to_owned)
+        else {
+            self.network_status = self.t("Host key unavailable");
+            config.acl.entries.clear();
+            return;
+        };
+        let mut verified = Vec::with_capacity(config.acl.entries.len());
+        for entry in config.acl.entries.drain(..) {
+            match verify_acl_entry(&host, &entry) {
+                Ok(true) => verified.push(entry),
+                Ok(false) => log::warn!("discarded ACL entry with invalid host signature"),
+                Err(error) => {
+                    log::warn!("discarded malformed ACL entry: {error}");
+                }
+            }
+        }
+        config.acl.entries = verified;
+        self.is_admin = config
+            .acl
+            .admins
+            .iter()
+            .any(|device| device.as_str() == self.local_device_id);
+    }
+
     fn handle_network_message(&mut self, from: String, message: Message) {
         let Some(role) = self.settings.role else {
             return;
@@ -355,6 +888,22 @@ impl WirelessStreamDeckApp {
                 ) => {
                     let second_host = peer_role == Role::Host;
                     let incompatible = app_version != env!("CARGO_PKG_VERSION");
+                    if self
+                        .config
+                        .acl
+                        .blocked
+                        .iter()
+                        .any(|device| device.as_str() == from)
+                    {
+                        self.send_network_message(
+                            &from,
+                            Message::Reject {
+                                reason: "blocked".into(),
+                            },
+                        );
+                        self.record_audit(format!("blocked device attempted to join: {from}"));
+                        return;
+                    }
                     if public_key != from {
                         self.startup_warning = Some("Hello sender identity did not match".into());
                         return;
@@ -397,20 +946,7 @@ impl WirelessStreamDeckApp {
                     );
                 }
                 (AppRole::Host, Message::ConfigPatch { changes, revision }) => {
-                    match apply_config_changes(&mut self.config, changes) {
-                        Ok(report) if report.changed() => {
-                            self.network_revision = self.network_revision.max(revision);
-                            self.last_synced_config = self.config.clone();
-                            self.request_missing_assets_from(Some(&from));
-                            self.render_dirty = true;
-                            self.queue_config_save();
-                        }
-                        Ok(_) => self.network_revision = self.network_revision.max(revision),
-                        Err(error) => {
-                            self.network_status = error.to_string();
-                            log::warn!("rejected invalid config patch from {from}: {error}");
-                        }
-                    }
+                    self.apply_host_config_patch(&from, changes, revision);
                 }
                 (AppRole::Host, Message::AssetRequest { sha256 }) => {
                     if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
@@ -419,23 +955,46 @@ impl WirelessStreamDeckApp {
                         log::warn!("asset {sha256} requested by {from} is not available");
                     }
                 }
+                (
+                    AppRole::Host,
+                    Message::PermissionRequest {
+                        request_id,
+                        scope,
+                        description,
+                    },
+                ) => self.receive_permission_request(from, request_id, scope, description),
+                (
+                    AppRole::Host,
+                    Message::PermissionDecision {
+                        request_id,
+                        decision,
+                    },
+                ) => self.process_host_permission_decision(
+                    &request_id,
+                    decision,
+                    from,
+                ),
                 (AppRole::Host, Message::KeyEvent {
                     deck_id,
                     key,
                     pressed,
                     timestamp_ms,
                 }) => {
-                    self.push_event_log(format!(
-                        "{from}: deck {deck_id} key {key} {} at {timestamp_ms}",
-                        if pressed { "down" } else { "up" }
-                    ));
-                    self.send_network_message(
+                    let action = pressed
+                        .then(|| {
+                            self.current_page()
+                                .and_then(|page| page.keys.get(&key))
+                                .map(|binding| binding.action.clone())
+                        })
+                        .flatten();
+                    self.handle_host_input(
                         &from,
-                        Message::ActionResult {
-                            request_id: format!("{from}:{timestamp_ms}:{key}"),
-                            status: ActionResultStatus::Ok,
-                            message: Some("input received".into()),
-                        },
+                        format!("{from}:{timestamp_ms}:{key}"),
+                        format!(
+                            "deck {deck_id} key {key} {} at {timestamp_ms}",
+                            if pressed { "down" } else { "up" }
+                        ),
+                        action,
                     );
                 }
                 (AppRole::Host, Message::DialEvent {
@@ -463,7 +1022,8 @@ impl WirelessStreamDeckApp {
                     Message::ConfigSnapshot { config, revision },
                 ) => {
                     self.network_revision = revision;
-                    let authoritative = config;
+                    let mut authoritative = config;
+                    self.verify_host_acl(&mut authoritative);
                     let mut merged = authoritative.clone();
                     let _ = merged.merge_from(&self.config);
                     self.config = merged;
@@ -499,8 +1059,16 @@ impl WirelessStreamDeckApp {
                         }
                     }
                 },
-                (AppRole::Client | AppRole::User, Message::Welcome { config_revision, .. }) => {
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::Welcome {
+                        config_revision,
+                        user_level,
+                        ..
+                    },
+                ) => {
                     self.network_revision = self.network_revision.max(config_revision);
+                    self.is_admin = user_level == Some(UserLevel::Admin);
                     self.network_status = self.t("Paired");
                 }
                 (AppRole::Client | AppRole::User, Message::Reject { reason }) => {
@@ -510,6 +1078,9 @@ impl WirelessStreamDeckApp {
                 (AppRole::Client | AppRole::User, Message::Kick) => {
                     self.network_status = self.t("Removed from room");
                     self.startup_warning = Some(self.network_status.clone());
+                    if let Some(network) = self.network.as_mut() {
+                        network.close_session();
+                    }
                 }
                 (AppRole::Client | AppRole::User, Message::ActionResult {
                     status,
@@ -520,6 +1091,69 @@ impl WirelessStreamDeckApp {
                     if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
                         self.send_network_asset(&from, sha256, bytes);
                     }
+                }
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::PermissionRequest {
+                        request_id,
+                        scope,
+                        description,
+                    },
+                ) => self.receive_permission_request(from, request_id, scope, description),
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::PermissionGranted { scope, .. },
+                ) => {
+                    self.network_status = format!("{}: {scope}", self.t("Permission granted"));
+                }
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::PermissionDenied { reason, .. },
+                ) => {
+                    self.network_status = format!("{}: {reason}", self.t("Permission denied"));
+                }
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::PermissionExpired { scope },
+                ) => {
+                    self.network_status = format!("{}: {scope}", self.t("Permission expired"));
+                }
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::PermissionRevoked { scope },
+                ) => {
+                    self.network_status = format!("{}: {scope}", self.t("Permission revoked"));
+                }
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::AclUpdate { entries },
+                ) => {
+                    let Some(host) = self
+                        .network
+                        .as_ref()
+                        .and_then(NetworkWorker::host_public_key)
+                        .map(str::to_owned)
+                    else {
+                        self.network_status = self.t("Host key unavailable");
+                        return;
+                    };
+                    let valid = entries
+                        .into_iter()
+                        .filter(|entry| verify_acl_entry(&host, entry).unwrap_or(false))
+                        .collect::<Vec<_>>();
+                    self.config.acl.entries = valid;
+                    self.queue_config_save();
+                }
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::SetAdmin { device_id, admin },
+                ) if device_id.as_str() == self.local_device_id => {
+                    self.is_admin = admin;
+                    self.network_status = if admin {
+                        self.t("Admin access granted")
+                    } else {
+                        self.t("Admin access revoked")
+                    };
                 }
                 (_, message) => {
                     log::debug!("unhandled network message from {from}: {message:?}");
@@ -538,11 +1172,25 @@ impl WirelessStreamDeckApp {
 
     fn welcome_network_peer(&mut self, device_id: &str, role: Role) {
         self.network_peers.insert(device_id.to_owned(), role);
+        let user_level = match role {
+            Role::User
+                if self
+                    .config
+                    .acl
+                    .admins
+                    .iter()
+                    .any(|admin| admin.as_str() == device_id) =>
+            {
+                Some(UserLevel::Admin)
+            }
+            Role::User => Some(UserLevel::User),
+            Role::Host | Role::Client => None,
+        };
         self.send_network_message(
             device_id,
             Message::Welcome {
                 role,
-                user_level: None,
+                user_level,
                 config_revision: self.network_revision,
             },
         );
@@ -554,6 +1202,7 @@ impl WirelessStreamDeckApp {
             },
         );
         self.request_missing_assets_from(Some(device_id));
+        self.record_audit(format!("accepted {role:?} device {device_id}"));
     }
 
     fn approve_pending_peer(&mut self, device_id: &str) {
@@ -573,6 +1222,71 @@ impl WirelessStreamDeckApp {
                 },
             );
         }
+    }
+
+    fn set_peer_admin(&mut self, device_id: &str, admin: bool) {
+        let device = DeviceId::from(device_id);
+        self.config
+            .acl
+            .admins
+            .retain(|existing| existing != &device);
+        if admin {
+            self.config.acl.admins.push(device.clone());
+        }
+        self.mark_config_dirty();
+        self.send_network_message(
+            device_id,
+            Message::SetAdmin {
+                device_id: device,
+                admin,
+            },
+        );
+        self.record_audit(format!(
+            "{} admin access for {device_id}",
+            if admin { "granted" } else { "revoked" }
+        ));
+    }
+
+    fn kick_peer(&mut self, device_id: &str, block: bool) {
+        if block {
+            let device = DeviceId::from(device_id);
+            if !self.config.acl.blocked.contains(&device) {
+                self.config.acl.blocked.push(device);
+            }
+            self.mark_config_dirty();
+        }
+        self.send_network_message(device_id, Message::Kick);
+        self.network_peers.remove(device_id);
+        self.record_audit(format!(
+            "{} {device_id}",
+            if block { "blocked" } else { "kicked" }
+        ));
+    }
+
+    fn revoke_permission(&mut self, device_id: &str, scope: &str) {
+        let device = DeviceId::from(device_id);
+        let before = self.config.acl.entries.len();
+        self.config
+            .acl
+            .entries
+            .retain(|entry| entry.device != device || entry.scope != scope);
+        if before == self.config.acl.entries.len() {
+            return;
+        }
+        self.mark_config_dirty();
+        self.send_network_message(
+            device_id,
+            Message::PermissionRevoked {
+                scope: scope.to_owned(),
+            },
+        );
+        self.send_network_message(
+            "*",
+            Message::AclUpdate {
+                entries: self.config.acl.entries.clone(),
+            },
+        );
+        self.record_audit(format!("revoked {scope} from {device_id}"));
     }
 
     fn send_network_asset(&self, recipient: &str, sha256: String, bytes: Vec<u8>) {
@@ -738,6 +1452,7 @@ impl WirelessStreamDeckApp {
     }
 
     fn process_background(&mut self, ctx: &egui::Context) {
+        self.expire_permissions();
         let network_updates = self
             .network
             .as_mut()
@@ -1810,6 +2525,160 @@ impl WirelessStreamDeckApp {
                 }
             }
         }
+        if self.settings.role == Some(AppRole::Host) || self.is_admin {
+            ui.separator();
+            ui.heading(self.t("Permission requests"));
+            ui.horizontal(|ui| {
+                ui.label(self.t("Custom minutes"));
+                ui.add(egui::DragValue::new(&mut self.permission_minutes).range(1..=1440));
+            });
+            let permissions = self
+                .pending_permissions
+                .iter()
+                .map(|(request_id, request)| {
+                    (
+                        request_id.clone(),
+                        request.requester.clone(),
+                        request.scopes.clone(),
+                        request.description.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut permission_decision = None;
+            for (request_id, requester, scopes, description) in permissions {
+                ui.group(|ui| {
+                    ui.heading(description);
+                    ui.label(format!("{}: {requester}", self.t("Requesting device")));
+                    ui.label(scopes.join(", "));
+                    ui.horizontal(|ui| {
+                        if ui.button(self.t("Allow once")).clicked() {
+                            permission_decision =
+                                Some((request_id.clone(), PermissionDecision::Once));
+                        }
+                        for minutes in [15_u64, 30, 60] {
+                            if ui.button(format!("{minutes} min")).clicked() {
+                                permission_decision = Some((
+                                    request_id.clone(),
+                                    PermissionDecision::Timed {
+                                        expires_in_seconds: minutes * 60,
+                                    },
+                                ));
+                            }
+                        }
+                        if ui.button(self.t("Custom")).clicked() {
+                            permission_decision = Some((
+                                request_id.clone(),
+                                PermissionDecision::Timed {
+                                    expires_in_seconds: self.permission_minutes * 60,
+                                },
+                            ));
+                        }
+                        if ui.button(self.t("Permanent")).clicked() {
+                            permission_decision =
+                                Some((request_id.clone(), PermissionDecision::Permanent));
+                        }
+                        if ui.button(self.t("Deny")).clicked() {
+                            permission_decision = Some((request_id, PermissionDecision::Deny));
+                        }
+                    });
+                });
+            }
+            if let Some((request_id, decision)) = permission_decision {
+                self.submit_permission_decision(&request_id, decision);
+            }
+        }
+        if self.settings.role == Some(AppRole::Host) {
+            ui.separator();
+            ui.heading(self.t("Devices and administrators"));
+            let peers = self
+                .network_peers
+                .iter()
+                .map(|(device, role)| {
+                    (
+                        device.clone(),
+                        *role,
+                        self.config
+                            .acl
+                            .admins
+                            .iter()
+                            .any(|admin| admin.as_str() == device),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut peer_action = None;
+            for (device, role, admin) in peers {
+                ui.group(|ui| {
+                    ui.label(format!("{role:?}: {}", short_device_id(&device)));
+                    if role == Role::User
+                        && ui
+                            .selectable_label(admin, self.t("Administrator"))
+                            .clicked()
+                    {
+                        peer_action = Some((device.clone(), "admin", !admin));
+                    }
+                    if ui.button(self.t("Kick device")).clicked() {
+                        peer_action = Some((device.clone(), "kick", false));
+                    }
+                    if ui.button(self.t("Block device")).clicked() {
+                        peer_action = Some((device, "block", true));
+                    }
+                });
+            }
+            for (device, action, value) in peer_action.into_iter() {
+                match action {
+                    "admin" => self.set_peer_admin(&device, value),
+                    "kick" => self.kick_peer(&device, false),
+                    "block" => self.kick_peer(&device, true),
+                    _ => {}
+                }
+            }
+
+            let blocked = self.config.acl.blocked.clone();
+            if !blocked.is_empty() {
+                ui.heading(self.t("Blocked devices"));
+                let mut unblock = None;
+                for device in blocked {
+                    ui.horizontal(|ui| {
+                        ui.label(short_device_id(device.as_str()));
+                        if ui.button(self.t("Unblock")).clicked() {
+                            unblock = Some(device.clone());
+                        }
+                    });
+                }
+                if let Some(device) = unblock {
+                    self.config.acl.blocked.retain(|blocked| blocked != &device);
+                    self.mark_config_dirty();
+                    self.record_audit(format!("unblocked {}", device.as_str()));
+                }
+            }
+
+            ui.heading(self.t("Active permissions"));
+            let entries = self.config.acl.entries.clone();
+            let mut revoke = None;
+            for entry in entries {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} | {} | {:?}",
+                        short_device_id(entry.device.as_str()),
+                        entry.scope,
+                        entry.grant
+                    ));
+                    if ui.button(self.t("Revoke")).clicked() {
+                        revoke = Some((entry.device.as_str().to_owned(), entry.scope.clone()));
+                    }
+                });
+            }
+            if let Some((device_id, scope)) = revoke {
+                self.revoke_permission(&device_id, &scope);
+            }
+        }
+        if self.settings.role == Some(AppRole::Host) {
+            ui.separator();
+            ui.heading(self.t("Audit log"));
+            for line in self.audit_log.iter().rev().take(30) {
+                ui.monospace(line);
+            }
+        }
         ui.separator();
         ui.label(format!("{}: {}", self.t("Page"), self.paths.mode));
         ui.label(format!("config: {}", self.config_store.path().display()));
@@ -1860,6 +2729,23 @@ struct PendingPeer {
     device_name: String,
     deck_models: Vec<DeckModel>,
     app_version: String,
+}
+
+#[derive(Clone, Debug)]
+enum DeferredPermission {
+    ConfigPatch {
+        changes: Vec<wsd_net::ConfigChange>,
+        revision: u64,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct PendingPermission {
+    requester: String,
+    scopes: Vec<String>,
+    description: String,
+    received_at: Instant,
+    deferred: Option<DeferredPermission>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2124,6 +3010,16 @@ fn remember_asset(assets: &mut BTreeMap<String, Option<String>>, asset: Option<&
     }
 }
 
+fn short_device_id(device_id: &str) -> String {
+    if device_id.chars().count() <= 16 {
+        device_id.to_owned()
+    } else {
+        let mut short = device_id.chars().take(12).collect::<String>();
+        short.push_str("...");
+        short
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fastframe_dirs::Dirs;
@@ -2280,6 +3176,161 @@ mod tests {
                 .appearance
                 .title,
             "Offline edit"
+        );
+    }
+
+    #[test]
+    fn shell_input_requires_one_time_approval_and_consumes_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        let user = "user-key";
+        app.network_peers.insert(user.into(), Role::User);
+        app.current_page_mut().unwrap().keys.insert(
+            0,
+            Key {
+                action: Action::Shell {
+                    command: "echo test".into(),
+                    shell: Shell::PowerShell,
+                },
+                rev: Rev::new(1, OffsetDateTime::now_utc(), DeviceId::from("host")),
+                ..Key::default()
+            },
+        );
+
+        let input = Message::KeyEvent {
+            deck_id: "virtual-user".into(),
+            key: 0,
+            pressed: true,
+            timestamp_ms: 10,
+        };
+        app.handle_network_message(user.into(), input.clone());
+        assert_eq!(app.pending_permissions.len(), 1);
+        assert!(app.config.acl.entries.is_empty());
+
+        let request_id = app.pending_permissions.keys().next().unwrap().clone();
+        let decider = app.local_device_id.clone();
+        app.process_host_permission_decision(&request_id, PermissionDecision::Once, decider);
+        assert!(app.pending_permissions.is_empty());
+        assert_eq!(app.config.acl.entries.len(), 1);
+
+        app.handle_network_message(user.into(), input);
+        assert!(app.config.acl.entries.is_empty());
+        assert!(app.pending_permissions.is_empty());
+
+        app.handle_network_message(
+            user.into(),
+            Message::KeyEvent {
+                deck_id: "virtual-user".into(),
+                key: 0,
+                pressed: true,
+                timestamp_ms: 11,
+            },
+        );
+        assert_eq!(app.pending_permissions.len(), 1);
+        assert!(app.audit_log.iter().any(|line| line.contains("authorized")));
+    }
+
+    #[test]
+    fn sensitive_config_edit_waits_for_signed_admin_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        let user = "user-key";
+        let admin = "admin-key";
+        app.network_peers.insert(user.into(), Role::User);
+        app.network_peers.insert(admin.into(), Role::User);
+        app.config.acl.admins.push(DeviceId::from(admin));
+        let profile_id = app.config.active_profile;
+        let page_id = app.config.active_profile().unwrap().home;
+        app.handle_network_message(
+            user.into(),
+            Message::ConfigPatch {
+                changes: vec![wsd_net::ConfigChange::Key {
+                    profile_id,
+                    page_id,
+                    index: 0,
+                    key: Key {
+                        action: Action::Shell {
+                            command: "whoami".into(),
+                            shell: Shell::default(),
+                        },
+                        rev: Rev::new(2, OffsetDateTime::now_utc(), DeviceId::from(user)),
+                        ..Key::default()
+                    },
+                }],
+                revision: 1,
+            },
+        );
+        assert_eq!(app.pending_permissions.len(), 1);
+        assert!(
+            !app.config.active_profile().unwrap().pages[0]
+                .keys
+                .contains_key(&0)
+        );
+
+        let request_id = app.pending_permissions.keys().next().unwrap().clone();
+        app.process_host_permission_decision(&request_id, PermissionDecision::Once, admin.into());
+        assert!(app.pending_permissions.is_empty());
+        assert_eq!(
+            app.config.active_profile().unwrap().pages[0].keys[&0].action,
+            Action::Shell {
+                command: "whoami".into(),
+                shell: Shell::default(),
+            }
+        );
+        assert!(app.config.acl.entries.is_empty());
+        assert!(
+            app.audit_log
+                .iter()
+                .any(|line| line.contains("applied configuration"))
+        );
+    }
+
+    #[test]
+    fn non_admin_cannot_override_a_host_permission_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        app.pending_permissions.insert(
+            "request".into(),
+            PendingPermission {
+                requester: "user".into(),
+                scopes: vec!["shell:sha256:test".into()],
+                description: "test".into(),
+                received_at: Instant::now(),
+                deferred: None,
+            },
+        );
+        app.process_host_permission_decision(
+            "request",
+            PermissionDecision::Permanent,
+            "not-admin".into(),
+        );
+        assert!(app.pending_permissions.contains_key("request"));
+        assert!(app.config.acl.entries.is_empty());
+    }
+
+    #[test]
+    fn timed_permissions_are_removed_and_return_to_required() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        let device = DeviceId::from("user");
+        app.config.acl.entries.push(AclEntry {
+            device: device.clone(),
+            scope: "shell:sha256:test".into(),
+            grant: AclGrant::Timed,
+            expires_at: Some(OffsetDateTime::UNIX_EPOCH),
+            granted_by: DeviceId::from(app.local_device_id.clone()),
+            signature: "unused-in-local-policy".into(),
+        });
+        app.expire_permissions();
+        assert!(app.config.acl.entries.is_empty());
+        assert_eq!(
+            permission_status(
+                &app.config.acl,
+                &device,
+                "shell:sha256:test",
+                OffsetDateTime::now_utc()
+            ),
+            PermissionStatus::Required
         );
     }
 }
