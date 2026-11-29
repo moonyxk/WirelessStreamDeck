@@ -4,6 +4,7 @@ prompt.txt
 /node_modules/
 /web/node_modules/
 /web/.next/
+/web/*.tsbuildinfo
 /.vercel/
 /.env
 /.env.*
