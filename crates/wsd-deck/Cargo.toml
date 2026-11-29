@@ -17,4 +17,5 @@ gif.workspace = true
 hidapi.workspace = true
 image.workspace = true
 resvg.workspace = true
+time.workspace = true
 wsd-core.workspace = true

@@ -11,6 +11,7 @@ pub use device::{DeckDevice, DeckDeviceDescriptor, DeckEvent, DeckResult, TouchC
 pub use error::DeckError;
 pub use hotplug::{DeckHotplugEvent, DeckRegistry};
 pub use physical::PhysicalDeck;
+pub use render::resolve_live_status;
 pub use render::{KeyMedia, RenderError, RenderedAnimation, RenderedFrame, Renderer};
 pub use virtual_deck::VirtualDeck;
 

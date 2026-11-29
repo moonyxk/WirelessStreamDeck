@@ -11,6 +11,7 @@ use image::{AnimationDecoder, DynamicImage, Rgba, RgbaImage};
 use resvg::tiny_skia::Pixmap;
 use resvg::usvg;
 
+use time::OffsetDateTime;
 use wsd_core::{Color, KeyAppearance, TextPosition};
 
 use crate::AnimationLoop;
@@ -141,24 +142,59 @@ impl Renderer {
             return Err(RenderError::ZeroSize);
         }
 
+        let status = status.map(resolve_live_status);
         match media {
-            Some(KeyMedia::Gif(bytes)) => self.render_gif(width, height, appearance, bytes, status),
+            Some(KeyMedia::Gif(bytes)) => {
+                self.render_gif(width, height, appearance, bytes, status.as_deref())
+            }
             Some(KeyMedia::Raster(bytes)) => {
                 let image = image::load_from_memory(bytes)?.to_rgba8();
-                let frame = self.render_frame(width, height, appearance, Some(&image), status)?;
+                let frame =
+                    self.render_frame(width, height, appearance, Some(&image), status.as_deref())?;
                 Ok(RenderedAnimation::single(frame))
             }
             Some(KeyMedia::Svg(bytes)) => {
                 let svg = std::str::from_utf8(bytes)?;
                 let icon = render_svg(svg, width, height)?;
-                let frame = self.render_frame(width, height, appearance, Some(&icon), status)?;
+                let frame =
+                    self.render_frame(width, height, appearance, Some(&icon), status.as_deref())?;
                 Ok(RenderedAnimation::single(frame))
             }
             None => {
-                let frame = self.render_frame(width, height, appearance, None, status)?;
+                let frame =
+                    self.render_frame(width, height, appearance, None, status.as_deref())?;
                 Ok(RenderedAnimation::single(frame))
             }
         }
+    }
+
+    pub fn render_touchstrip<'a>(
+        &self,
+        width: u32,
+        height: u32,
+        segments: &[(&KeyAppearance, Option<KeyMedia<'a>>)],
+    ) -> Result<RenderedFrame, RenderError> {
+        if width == 0 || height == 0 {
+            return Err(RenderError::ZeroSize);
+        }
+        if segments.is_empty() {
+            return Err(RenderError::EmptyAnimation);
+        }
+        let mut output = RgbaImage::new(width, height);
+        for (index, (appearance, media)) in segments.iter().enumerate() {
+            let left = width as usize * index / segments.len();
+            let right = width as usize * (index + 1) / segments.len();
+            let segment_width = (right - left).max(1) as u32;
+            let animation = self.render(
+                segment_width,
+                height,
+                appearance,
+                *media,
+                appearance.live_status.as_deref(),
+            )?;
+            image::imageops::overlay(&mut output, &animation.first().image, left as i64, 0);
+        }
+        Ok(RenderedFrame::new(output, MIN_FRAME_DELAY))
     }
 
     fn render_gif(
@@ -341,6 +377,20 @@ impl Renderer {
             x += scaled.h_advance(id);
             previous = Some(id);
         }
+    }
+}
+
+pub fn resolve_live_status(status: &str) -> String {
+    let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    match status.trim().to_ascii_lowercase().as_str() {
+        "clock" | "{clock}" => format!("{:02}:{:02}", now.hour(), now.minute()),
+        "date" | "{date}" => format!(
+            "{:04}-{:02}-{:02}",
+            now.year(),
+            u8::from(now.month()),
+            now.day()
+        ),
+        _ => status.to_owned(),
     }
 }
 
@@ -547,5 +597,34 @@ mod tests {
         assert_eq!(animation.frame(0).delay, Duration::from_millis(50));
         assert_eq!(animation.frame(1).delay, Duration::from_millis(100));
         assert_eq!(animation.loop_mode(), AnimationLoop::Infinite);
+    }
+
+    #[test]
+    fn renders_equal_touchstrip_segments_into_one_frame() {
+        let renderer = Renderer::new().unwrap();
+        let left = KeyAppearance {
+            title: "Left".into(),
+            ..KeyAppearance::default()
+        };
+        let right = KeyAppearance {
+            title: "Right".into(),
+            ..KeyAppearance::default()
+        };
+        let frame = renderer
+            .render_touchstrip(800, 100, &[(&left, None), (&right, None)])
+            .unwrap();
+        assert_eq!(frame.image.dimensions(), (800, 100));
+    }
+
+    #[test]
+    fn resolves_clock_and_date_live_status_tokens() {
+        assert_eq!(resolve_live_status("REC"), "REC");
+        let clock = resolve_live_status("{clock}");
+        assert_eq!(clock.len(), 5);
+        assert_eq!(clock.as_bytes()[2], b':');
+        let date = resolve_live_status("date");
+        assert_eq!(date.len(), 10);
+        assert_eq!(date.as_bytes()[4], b'-');
+        assert_eq!(date.as_bytes()[7], b'-');
     }
 }

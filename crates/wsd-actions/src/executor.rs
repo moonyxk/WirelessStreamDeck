@@ -1,0 +1,449 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use thiserror::Error;
+use wsd_core::{Action, HttpMethod, MediaCommand, PageId, ProfileId, Shell, SystemCommand};
+
+use crate::platform::{PlatformBackend, platform_key};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Press,
+    Release,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionOutcome {
+    Completed(String),
+    OpenPage(PageId),
+    SwitchProfile(ProfileId),
+    Toggle,
+    SetDeckBrightness(u8),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionReport {
+    pub outcomes: Vec<ActionOutcome>,
+}
+
+impl ActionReport {
+    #[must_use]
+    pub fn completed(message: impl Into<String>) -> Self {
+        Self {
+            outcomes: vec![ActionOutcome::Completed(message.into())],
+        }
+    }
+
+    #[must_use]
+    pub fn outcome(outcome: ActionOutcome) -> Self {
+        Self {
+            outcomes: vec![outcome],
+        }
+    }
+
+    #[must_use]
+    pub fn message(&self) -> String {
+        self.outcomes
+            .iter()
+            .filter_map(|outcome| match outcome {
+                ActionOutcome::Completed(message) => Some(message.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ActionError {
+    #[error("invalid action configuration: {0}")]
+    Invalid(String),
+    #[error("host action failed: {0}")]
+    Host(String),
+    #[error("{0} is not available until milestone M6")]
+    IntegrationUnavailable(&'static str),
+    #[error("plugin actions are not available until milestone M7")]
+    PluginUnavailable,
+    #[error("action cancelled")]
+    Cancelled,
+}
+
+pub trait ActionBackend {
+    fn hotkey(&mut self, keys: &[String], hold: bool) -> Result<String, ActionError>;
+    fn release_hotkey(&mut self, keys: &[String]) -> Result<String, ActionError>;
+    fn type_text(
+        &mut self,
+        text: &str,
+        delay_ms: u16,
+        press_enter: bool,
+    ) -> Result<String, ActionError>;
+    fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, ActionError>;
+    fn launch(
+        &mut self,
+        path: &str,
+        arguments: &[String],
+        working_directory: Option<&str>,
+    ) -> Result<String, ActionError>;
+    fn shell(&mut self, command: &str, shell: Shell) -> Result<String, ActionError>;
+    fn http(
+        &mut self,
+        method: HttpMethod,
+        url: &str,
+        headers: &std::collections::BTreeMap<String, String>,
+        body: &str,
+    ) -> Result<String, ActionError>;
+    fn media(&mut self, command: MediaCommand) -> Result<String, ActionError>;
+    fn system(&mut self, command: &SystemCommand) -> Result<String, ActionError>;
+}
+
+pub struct ActionExecutor<B> {
+    backend: B,
+}
+
+impl<B> ActionExecutor<B>
+where
+    B: ActionBackend,
+{
+    #[must_use]
+    pub fn new(backend: B) -> Self {
+        Self { backend }
+    }
+
+    pub fn execute(&mut self, action: &Action) -> Result<ActionReport, ActionError> {
+        self.execute_cancellable(action, &AtomicBool::new(false))
+    }
+
+    pub fn execute_cancellable(
+        &mut self,
+        action: &Action,
+        cancelled: &AtomicBool,
+    ) -> Result<ActionReport, ActionError> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(ActionError::Cancelled);
+        }
+        match action {
+            Action::None => Ok(ActionReport::completed("no action configured")),
+            Action::Hotkey { keys, hold } => self
+                .backend
+                .hotkey(keys, *hold)
+                .map(ActionReport::completed),
+            Action::Launch {
+                path,
+                arguments,
+                working_directory,
+            } => self
+                .backend
+                .launch(path, arguments, working_directory.as_deref())
+                .map(ActionReport::completed),
+            Action::Url { url, browser } => self
+                .backend
+                .open_url(url, browser.as_deref())
+                .map(ActionReport::completed),
+            Action::TypeText {
+                text,
+                character_delay_ms,
+                press_enter,
+            } => self
+                .backend
+                .type_text(text, *character_delay_ms, *press_enter)
+                .map(ActionReport::completed),
+            Action::Media { command } => self.backend.media(*command).map(ActionReport::completed),
+            Action::Multi { steps } => {
+                let mut outcomes = Vec::new();
+                for step in steps {
+                    outcomes.extend(self.execute_cancellable(&step.action, cancelled)?.outcomes);
+                    let mut remaining = u64::from(step.delay_after_ms);
+                    while remaining > 0 {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return Err(ActionError::Cancelled);
+                        }
+                        let slice = remaining.min(25);
+                        thread::sleep(Duration::from_millis(slice));
+                        remaining -= slice;
+                    }
+                }
+                Ok(ActionReport { outcomes })
+            }
+            Action::OpenPage { page } => Ok(ActionReport::outcome(ActionOutcome::OpenPage(*page))),
+            Action::SwitchProfile { profile } => Ok(ActionReport::outcome(
+                ActionOutcome::SwitchProfile(*profile),
+            )),
+            Action::Shell { command, shell } => self
+                .backend
+                .shell(command, *shell)
+                .map(ActionReport::completed),
+            Action::Http {
+                url,
+                method,
+                headers,
+                body,
+            } => self
+                .backend
+                .http(*method, url, headers, body)
+                .map(ActionReport::completed),
+            Action::Toggle => Ok(ActionReport::outcome(ActionOutcome::Toggle)),
+            Action::System {
+                command: SystemCommand::SetDeckBrightness { brightness_percent },
+            } => Ok(ActionReport::outcome(ActionOutcome::SetDeckBrightness(
+                *brightness_percent,
+            ))),
+            Action::System { command } => self.backend.system(command).map(ActionReport::completed),
+            Action::Obs { .. } => Err(ActionError::IntegrationUnavailable("OBS")),
+            Action::Spotify { .. } => Err(ActionError::IntegrationUnavailable("Spotify")),
+            Action::Twitch { .. } => Err(ActionError::IntegrationUnavailable("Twitch")),
+            Action::Discord { .. } => Err(ActionError::IntegrationUnavailable("Discord")),
+            Action::Plugin { .. } => Err(ActionError::PluginUnavailable),
+        }
+    }
+
+    pub fn release(&mut self, action: &Action) -> Result<ActionReport, ActionError> {
+        match action {
+            Action::Hotkey { keys, hold: true } => self
+                .backend
+                .release_hotkey(keys)
+                .map(ActionReport::completed),
+            _ => Ok(ActionReport::completed("release ignored")),
+        }
+    }
+}
+
+impl ActionExecutor<PlatformBackend> {
+    pub fn platform() -> Result<Self, ActionError> {
+        Ok(Self::new(PlatformBackend::new()?))
+    }
+}
+
+pub fn shared_cancellation() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
+pub fn validate_hotkey(keys: &[String]) -> Result<Vec<enigo::Key>, ActionError> {
+    if keys.is_empty() {
+        return Err(ActionError::Invalid("hotkey has no keys".into()));
+    }
+    keys.iter().map(|key| platform_key(key)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use wsd_core::IntegrationOperation;
+
+    #[derive(Default)]
+    struct Recorder {
+        calls: Vec<String>,
+    }
+
+    impl ActionBackend for Recorder {
+        fn hotkey(&mut self, keys: &[String], hold: bool) -> Result<String, ActionError> {
+            self.calls.push(format!("hotkey:{}:{hold}", keys.join("+")));
+            Ok("hotkey".into())
+        }
+
+        fn release_hotkey(&mut self, keys: &[String]) -> Result<String, ActionError> {
+            self.calls.push(format!("release:{}", keys.join("+")));
+            Ok("released".into())
+        }
+
+        fn type_text(
+            &mut self,
+            text: &str,
+            delay_ms: u16,
+            press_enter: bool,
+        ) -> Result<String, ActionError> {
+            self.calls
+                .push(format!("text:{text}:{delay_ms}:{press_enter}"));
+            Ok("typed".into())
+        }
+
+        fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, ActionError> {
+            self.calls
+                .push(format!("url:{url}:{}", browser.unwrap_or("default")));
+            Ok("opened".into())
+        }
+
+        fn launch(
+            &mut self,
+            path: &str,
+            arguments: &[String],
+            working_directory: Option<&str>,
+        ) -> Result<String, ActionError> {
+            self.calls.push(format!(
+                "launch:{path}:{:?}:{}",
+                arguments,
+                working_directory.unwrap_or("")
+            ));
+            Ok("launched".into())
+        }
+
+        fn shell(&mut self, command: &str, shell: Shell) -> Result<String, ActionError> {
+            self.calls.push(format!("shell:{shell:?}:{command}"));
+            Ok("shell".into())
+        }
+
+        fn http(
+            &mut self,
+            method: HttpMethod,
+            url: &str,
+            headers: &BTreeMap<String, String>,
+            body: &str,
+        ) -> Result<String, ActionError> {
+            self.calls
+                .push(format!("http:{method:?}:{url}:{headers:?}:{body}"));
+            Ok("200".into())
+        }
+
+        fn media(&mut self, command: MediaCommand) -> Result<String, ActionError> {
+            self.calls.push(format!("media:{command:?}"));
+            Ok("media".into())
+        }
+
+        fn system(&mut self, command: &SystemCommand) -> Result<String, ActionError> {
+            self.calls.push(format!("system:{command:?}"));
+            Ok("system".into())
+        }
+    }
+
+    #[test]
+    fn executes_every_host_backend_action_family() {
+        let mut executor = ActionExecutor::new(Recorder::default());
+        let actions = [
+            Action::Hotkey {
+                keys: vec!["CTRL".into(), "C".into()],
+                hold: false,
+            },
+            Action::Launch {
+                path: "program".into(),
+                arguments: vec!["--flag".into()],
+                working_directory: Some("directory".into()),
+            },
+            Action::Url {
+                url: "https://example.test".into(),
+                browser: None,
+            },
+            Action::TypeText {
+                text: "hello".into(),
+                character_delay_ms: 2,
+                press_enter: true,
+            },
+            Action::Media {
+                command: MediaCommand::PlayPause,
+            },
+            Action::Shell {
+                command: "whoami".into(),
+                shell: Shell::default(),
+            },
+            Action::Http {
+                url: "https://example.test/hook".into(),
+                method: HttpMethod::Post,
+                headers: BTreeMap::new(),
+                body: "{}".into(),
+            },
+            Action::System {
+                command: SystemCommand::Lock,
+            },
+        ];
+        for action in actions {
+            executor.execute(&action).unwrap();
+        }
+        assert_eq!(executor.backend.calls.len(), 8);
+    }
+
+    #[test]
+    fn navigation_toggle_and_brightness_return_host_effects() {
+        let mut executor = ActionExecutor::new(Recorder::default());
+        let page = uuid::Uuid::new_v4();
+        let profile = uuid::Uuid::new_v4();
+        assert_eq!(
+            executor
+                .execute(&Action::OpenPage { page })
+                .unwrap()
+                .outcomes,
+            vec![ActionOutcome::OpenPage(page)]
+        );
+        assert_eq!(
+            executor
+                .execute(&Action::SwitchProfile { profile })
+                .unwrap()
+                .outcomes,
+            vec![ActionOutcome::SwitchProfile(profile)]
+        );
+        assert_eq!(
+            executor.execute(&Action::Toggle).unwrap().outcomes,
+            vec![ActionOutcome::Toggle]
+        );
+        assert_eq!(
+            executor
+                .execute(&Action::System {
+                    command: SystemCommand::SetDeckBrightness {
+                        brightness_percent: 70,
+                    }
+                })
+                .unwrap()
+                .outcomes,
+            vec![ActionOutcome::SetDeckBrightness(70)]
+        );
+    }
+
+    #[test]
+    fn multi_actions_preserve_effects_and_future_integrations_fail_explicitly() {
+        let mut executor = ActionExecutor::new(Recorder::default());
+        let page = uuid::Uuid::new_v4();
+        let report = executor
+            .execute(&Action::Multi {
+                steps: vec![
+                    wsd_core::ActionStep {
+                        action: Action::Url {
+                            url: "https://example.test".into(),
+                            browser: None,
+                        },
+                        delay_after_ms: 0,
+                    },
+                    wsd_core::ActionStep {
+                        action: Action::OpenPage { page },
+                        delay_after_ms: 0,
+                    },
+                ],
+            })
+            .unwrap();
+        assert_eq!(report.outcomes.len(), 2);
+        assert!(matches!(
+            executor.execute(&Action::Obs {
+                operation: IntegrationOperation {
+                    name: "scene".into(),
+                    parameters: BTreeMap::new(),
+                },
+            }),
+            Err(ActionError::IntegrationUnavailable("OBS"))
+        ));
+    }
+
+    #[test]
+    fn held_hotkeys_are_released_only_on_release_events() {
+        let mut executor = ActionExecutor::new(Recorder::default());
+        let action = Action::Hotkey {
+            keys: vec!["CTRL".into(), "S".into()],
+            hold: true,
+        };
+        executor.execute(&action).unwrap();
+        executor.release(&action).unwrap();
+        assert_eq!(
+            executor.backend.calls,
+            ["hotkey:CTRL+S:true", "release:CTRL+S"]
+        );
+    }
+
+    #[test]
+    fn cancellation_stops_a_multi_action_before_the_next_step() {
+        let mut executor = ActionExecutor::new(Recorder::default());
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            executor.execute_cancellable(&Action::Multi { steps: Vec::new() }, &cancelled),
+            Err(ActionError::Cancelled)
+        ));
+    }
+}
