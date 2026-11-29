@@ -45,13 +45,14 @@ export class BackendError extends Error {
 export class SupabaseBackend implements Backend {
   constructor(
     private readonly url: string,
-    private readonly serviceRoleKey: string,
+    private readonly serverKey: string,
     private readonly fetcher: typeof fetch = fetch,
   ) {}
 
   static fromEnvironment(fetcher: typeof fetch = fetch): SupabaseBackend {
     const url = process.env.SUPABASE_URL;
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const key =
+      process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!url || !key) {
       throw new BackendError("Supabase server environment is not configured", 503);
     }
@@ -164,8 +165,8 @@ export class SupabaseBackend implements Backend {
     const response = await this.fetcher(`${this.url}/rest/v1/${path}`, {
       method: init.method,
       headers: {
-        apikey: this.serviceRoleKey,
-        Authorization: `Bearer ${this.serviceRoleKey}`,
+        apikey: this.serverKey,
+        Authorization: `Bearer ${this.serverKey}`,
         "Content-Type": "application/json",
         ...(init.prefer ? { Prefer: init.prefer } : {}),
       },

@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { configPut, health, pairDelete, pairGet, pairPost, roomsPost } from "../lib/api";
-import type { Backend, PairRecord, StoredRoom } from "../lib/backend";
+import { SupabaseBackend, type Backend, type PairRecord, type StoredRoom } from "../lib/backend";
 import {
   configSignatureMessage,
   deletePairSignatureMessage,
@@ -92,6 +92,30 @@ beforeEach(async () => {
     "base64",
   );
   backend.rooms.set(roomId, { id: roomId, host_pubkey: publicKey });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+test("Supabase accepts the current secret-key environment name", async () => {
+  vi.stubEnv("SUPABASE_URL", "https://example.supabase.co");
+  vi.stubEnv("SUPABASE_SECRET_KEY", "sb_secret_current");
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "legacy-key");
+  let requestInit: RequestInit | undefined;
+  const fetcher: typeof fetch = async (_input, init) => {
+    requestInit = init;
+    return new Response(JSON.stringify([{ id: roomId }]), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const service = SupabaseBackend.fromEnvironment(fetcher);
+  await service.createRoom({ salt, host_pubkey: publicKey, verifier });
+
+  const headers = new Headers(requestInit?.headers);
+  expect(headers.get("apikey")).toBe("sb_secret_current");
+  expect(headers.get("Authorization")).toBe("Bearer sb_secret_current");
 });
 
 describe("room API", () => {

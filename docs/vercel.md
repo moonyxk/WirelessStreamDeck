@@ -15,7 +15,8 @@
 | `/api/health` | `GET` | Statusprüfung |
 
 Die Handler laufen ausdrücklich in der Node.js-Runtime. Vercel liest die
-Service-Role-`SUPABASE_SERVICE_ROLE_KEY` nur serverseitig; sie wird nie in die
+Der geheime `SUPABASE_SECRET_KEY` (bzw. bei älteren Supabase-Projekten
+`SUPABASE_SERVICE_ROLE_KEY`) wird nur serverseitig gelesen; er wird nie in die
 App oder die Downloads-Seite serialisiert.
 
 ## Signaturen und Grenzwerte
@@ -47,7 +48,9 @@ App oder die Downloads-Seite serialisiert.
 
 ## Einrichtung (Projektinhaber)
 1. Auf Vercel *New Project* → GitHub-Repo `moonyxk/WirelessStreamDeck` importieren, **Root Directory = `web`**.
-2. Environment Variables: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, optional `GITHUB_TOKEN` (höheres API-Limit).
+2. Environment Variables: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`
+   (`SUPABASE_SERVICE_ROLE_KEY` bleibt als Altname kompatibel), optional
+   `GITHUB_TOKEN` (höheres API-Limit für `/downloads`).
 3. Domain zuweisen. Die URL wird der App beim Build über die GitHub-Variable `WSD_API_BASE` mitgegeben (Standard: die Vercel-Projekt-URL).
 4. Ignored Build Step: Nur bauen, wenn sich `web/` ändert (`git diff --quiet HEAD^ HEAD -- .`).
 
@@ -62,5 +65,10 @@ npm test
 npm run build
 ```
 
-`SUPABASE_SERVICE_ROLE_KEY` und `GITHUB_TOKEN` bleiben leer, solange nur
+`SUPABASE_SECRET_KEY` und `GITHUB_TOKEN` bleiben leer, solange nur
 Build und Unit-Tests ausgeführt werden.
+
+`SUPABASE_PUBLISHABLE_KEY` ist für browserseitige Supabase-Aufrufe gedacht und
+wird von diesem Backend nicht benötigt. `SUPABASE_JWKS_URL` wird nur benötigt,
+wenn die App selbst Supabase-User-JWTs verifizieren soll; dieser Ablauf ist
+nicht Teil des signierten Pairing-Protokolls.

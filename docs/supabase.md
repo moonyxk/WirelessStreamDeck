@@ -10,7 +10,8 @@
 3. Unter *Project Settings → API* die `Project URL` und den `anon`-Key notieren, außerdem den `service_role`-Key (geheim!).
 4. GitHub → *Settings → Secrets and variables → Actions*:
    - `SUPABASE_URL`, `SUPABASE_ANON_KEY` (werden beim Build in die App eingebettet; der Anon-Key ist nicht geheim, RLS schützt die Daten)
-5. Vercel → *Environment Variables*: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (siehe [vercel.md](./vercel.md))
+5. Vercel → *Environment Variables*: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`
+   (älter: `SUPABASE_SERVICE_ROLE_KEY`, siehe [vercel.md](./vercel.md))
 6. Unter *Realtime*: Broadcast und Presence müssen aktiv sein (Standard).
 
 Die verbindliche Einrichtung liegt in
