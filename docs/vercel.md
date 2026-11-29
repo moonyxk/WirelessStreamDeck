@@ -14,6 +14,26 @@
 | `/api/config` | `PUT` | Host speichert den verschlüsselten Config-Snapshot (signiert, `rev` muss steigen) |
 | `/api/health` | `GET` | Statusprüfung |
 
+Die Handler laufen ausdrücklich in der Node.js-Runtime. Vercel liest die
+Service-Role-`SUPABASE_SERVICE_ROLE_KEY` nur serverseitig; sie wird nie in die
+App oder die Downloads-Seite serialisiert.
+
+## Signaturen und Grenzwerte
+- Alle Binärfelder sind kanonisches Standard-Base64. Erwartete Längen:
+  Raum-Salt 16 B, Host-Public-Key 32 B, Verifier 32 B, Pair-Salt 16 B,
+  XChaCha20-Nonce 24 B und Ed25519-Signatur 64 B.
+- Pairing-POST signiert UTF-8 über sechs Zeilen:
+  `wsd-pair-v1`, Raum-ID, `code_hash`, `salt_code`, `payload`, `ttl_seconds`.
+- Pairing-DELETE signiert:
+  `wsd-pair-delete-v1`, Raum-ID und `code_hash` jeweils auf eigener Zeile.
+- Config-PUT signiert exakt
+  `<room_id>|<revision>|<nonce>|<ciphertext>`, mit `|` wie dokumentiert in
+  [security.md](./security.md).
+- Schreibende Routen erlauben 10 Anfragen/Minute/IP, Pairing-GET 5. Die
+  Datenbankfunktion zählt atomar; in Tabellen liegt nur ein SHA-256 der IP.
+- Pairing-Code-Auflösung konsumiert den Code in einem Schritt. Unbekannter und
+  abgelaufener Code liefern dieselbe `404 Pairing code not found`.
+
 - **Rate-Limit** über die Tabelle `rate_limits` in Supabase: 5 Anfragen/min/IP für `GET /api/pair`, 10/min für schreibende Routen.
 - Antworten bei unbekanntem oder abgelaufenem Code sind identisch (`404`), damit nichts verraten wird.
 
@@ -30,3 +50,17 @@
 2. Environment Variables: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, optional `GITHUB_TOKEN` (höheres API-Limit).
 3. Domain zuweisen. Die URL wird der App beim Build über die GitHub-Variable `WSD_API_BASE` mitgegeben (Standard: die Vercel-Projekt-URL).
 4. Ignored Build Step: Nur bauen, wenn sich `web/` ändert (`git diff --quiet HEAD^ HEAD -- .`).
+
+Vor dem Verbinden reichen lokale Prüfungen:
+
+```bash
+cd web
+cp .env.example .env.local
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+`SUPABASE_SERVICE_ROLE_KEY` und `GITHUB_TOKEN` bleiben leer, solange nur
+Build und Unit-Tests ausgeführt werden.

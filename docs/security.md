@@ -32,6 +32,10 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
 ## Weitere Maßnahmen
 - TLS (rustls) für alle Verbindungen
 - Replay-Schutz über `seq` pro Absender + Nonces
+- Die Vercel-Pairing-API prüft Host-Signaturen in kanonischer, versionsfester
+  Form: `wsd-pair-v1\n<room_id>\n<code_hash>\n<salt_code>\n<payload>\n<ttl>`.
+  Config-Snapshots verwenden die im API-Vertrag dokumentierte
+  Pipe-formige Signatur über Raum, Revision, Nonce und Ciphertext.
 - Integrations-Tokens (Spotify, Twitch, Discord, OBS-Passwort) **nur beim Host**, nicht in der synchronisierten Config
 - Die Supabase-**Anon-Key**-Rechte sind über RLS minimal gehalten. Der **Service-Role-Key** existiert nur in Vercel (serverseitig).
 - Plugins laufen als WASM-Sandbox mit expliziten Capabilities.

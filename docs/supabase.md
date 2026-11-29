@@ -13,6 +13,24 @@
 5. Vercel → *Environment Variables*: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (siehe [vercel.md](./vercel.md))
 6. Unter *Realtime*: Broadcast und Presence müssen aktiv sein (Standard).
 
+Die verbindliche Einrichtung liegt in
+`supabase/migrations/0001_init.sql`. Sie kann als vollständiger Block im SQL
+Editor ausgeführt werden und enthält Tabellen, RLS, atomare
+Rate-/Pairing-/Config-Funktionen sowie den minütlichen Cleanup. Bis die
+Migration ausgeführt und Vercel mit dem Service-Role-Key verbunden ist,
+antworten die API-Routen mit einem kontrollierten `503`; sie haben keinen
+lokalen Geheimwert-Fallback.
+
+## Funktionsrechte der Migration
+- `get_room(uuid)` und `get_config(uuid)` sind die einzigen
+  öffentlichen Lesefunktionen für `anon`/`authenticated`.
+- `consume_rate_limit`, `consume_pair_code` und `store_room_config` sind nur
+  für `service_role` ausführbar.
+- Direkter Zugriff auf `rooms`, `pair_codes`, `room_configs` und
+  `rate_limits` ist für Client-Rollen widerrufen.
+- `store_room_config` schreibt nur bei strikt höherer Revision und decodiert
+  Nonce/Ciphertext serverseitig aus Base64.
+
 ## Geplantes Schema (`0001_init.sql`)
 ```sql
 create table public.rooms (
