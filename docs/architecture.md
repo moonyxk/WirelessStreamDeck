@@ -62,6 +62,15 @@ docs/                        # diese Dokumentation
 - **Tokio-Runtime** im Hintergrund für Netzwerk, Deck-I/O und Aktionen. Die egui-UI läuft im Haupt-Thread.
 - Kommunikation über Kanäle (`tokio::sync::mpsc`/`watch`): `AppCommand` (UI → Backend) und `AppEvent` (Backend → UI)
 - **Headless** (`--headless` oder automatisch ohne Display): kein eframe, nur Backend + Deck-UI (Status/Pairing auf den Tasten).
+- Vorhandene UI-Schicht: `settings.json`, lokale `config.json`, ein
+  Rollen-Assistent, ein Profil/Seiten-Editor, ein virtuelles Deck und ein
+  fastframe-Tray. Speichern wird über `fastframe-file::Writer` vom UI-Thread
+  an einen eigenen Schreib-Thread gegeben; Fehler laufen über einen Kanal
+  zurück in die Statusleiste.
+- `Locale` und `ThemePreference` werden in `settings.json` gehalten.
+  `fastframe-i18n` kompiliert DE/EN-PO-Kataloge in `build.rs`,
+  `fastframe-theme` liefert die Palette. Tray, Einzellauf und Logs kommen
+  ebenfalls aus den gleichnamigen fastframe-Crates.
 
 ## Datenmodell (vereinfacht)
 ```rust
@@ -100,3 +109,7 @@ Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Sch
   Portable, installierte und zurückgefallene Verzeichnisse bleiben über
   `ConfigDirectoryMode` sichtbar, statt einen Fallback still zu verbergen.
 - `settings.json` (Rolle, Raum, Sprache), `config.json` (nur Host), `assets/` (Bilder nach SHA-256), `identity.key` (Ed25519, private Dateirechte), `audit.log` (Host)
+- Datei-Drops werden als PNG/JPEG/GIF geprüft, als SHA-256-Dateiname unter
+  `assets/` gespeichert und als `AssetReference` an die gewählte Taste
+  gebunden. Gleichartiges Bearbeiten ist für Host und User möglich; die
+  Client-Rolle erhält nur Deck-Ansicht und Eingabeereignisse.

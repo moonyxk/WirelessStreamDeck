@@ -75,4 +75,8 @@ So kann die vollständige Artefaktmenge geprüft werden, ohne `version.txt` zu �
 oder einen Release-Tag anzulegen. Der reguläre Release bleibt an die Änderung von
 `version.txt` auf `main` gebunden.
 
+Der App-Build kompiliert die PO-Kataloge aus `/i18n` über
+`fastframe-i18n` direkt in `$OUT_DIR`; weder ein installiertes GNU Gettext
+noch Laufzeit-Dateien werden benötigt.
+
 Linux-Build-Abhängigkeiten (endgültige Liste in M1): `libudev-dev libhidapi-dev libxkbcommon-dev libgtk-3-dev libayatana-appindicator3-dev pkg-config`

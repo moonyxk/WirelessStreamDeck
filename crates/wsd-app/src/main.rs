@@ -1,8 +1,21 @@
+mod app;
+mod i18n;
+mod settings;
+mod theme;
+
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
 use clap::Parser;
 use eframe::egui;
-use std::time::{Duration, Instant};
+use fastframe_instance::{Claim, Slot};
+use fastframe_tray::{Config as TrayConfig, MenuItem, Tray};
 use wsd_core::{DeckModel, KeyAppearance};
 use wsd_deck::{DeckDevice, DeckRegistry, Renderer};
+
+use crate::app::{AppSignal, AppStartup, WirelessStreamDeckApp};
+use crate::i18n::text;
+use crate::settings::{AppPaths, AppSettings};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -29,25 +42,132 @@ struct Cli {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+    let paths = AppPaths::discover()?;
+    fastframe_log::Logging::new("wireless-stream-deck", env!("CARGO_PKG_VERSION"))
+        .filter("warn,wireless_stream_deck=info,wsd_deck=info")
+        .file(paths.log_file())
+        .panic_log(paths.panic_file())
+        .init()?;
+    log::info!("directory mode: {}", paths.mode);
 
     if cli.deck_test {
         return run_deck_test(Duration::from_secs(cli.deck_test_seconds));
     }
+
+    let (settings, startup_warning) = match paths.load_settings() {
+        Ok(Some(settings)) => (settings, None),
+        Ok(None) => (AppSettings::default(), None),
+        Err(error) => {
+            log::warn!("could not load settings: {error}");
+            (AppSettings::default(), Some(error.to_string()))
+        }
+    };
+
+    let (signals, receiver) = mpsc::channel();
+    let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let claim_signals = signals.clone();
+    let claim_repaint = Arc::clone(&repaint);
+    let instance =
+        match Slot::new("io.github.moonyxk.WirelessStreamDeck").claim("show", move |request| {
+            if request != "show" {
+                return None;
+            }
+            let _ = claim_signals.send(AppSignal::Show);
+            if let Some(context) = claim_repaint
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+            {
+                context.request_repaint();
+            }
+            Some("ok".to_owned())
+        }) {
+            Claim::First(guard) => guard,
+            Claim::Running(reply) => {
+                log::info!("a running Wireless Stream Deck instance accepted launch: {reply}");
+                return Ok(());
+            }
+            Claim::Declined => {
+                log::warn!("a running Wireless Stream Deck instance declined launch");
+                return Ok(());
+            }
+            Claim::Unanswered => {
+                log::warn!("a running Wireless Stream Deck instance did not answer");
+                return Ok(());
+            }
+        };
 
     if cli.headless {
         println!(
             "Wireless Stream Deck {} is running in headless mode.",
             env!("CARGO_PKG_VERSION")
         );
+        drop(instance);
         return Ok(());
     }
 
-    let options = eframe::NativeOptions::default();
+    let tray_signals = signals;
+    let tray_repaint = Arc::clone(&repaint);
+    let tray = Tray::spawn(
+        TrayConfig {
+            id: "wireless-stream-deck",
+            title: text(settings.locale, "Wireless Stream Deck"),
+            icon: tray_icon_rgba,
+            template_icon: Some(tray_template_rgba),
+            themed_icon: false,
+            menu: vec![
+                MenuItem::action("show", text(settings.locale, "Show window")),
+                MenuItem::action("save", text(settings.locale, "Save")),
+                MenuItem::Separator,
+                MenuItem::action("quit", text(settings.locale, "Quit")),
+            ],
+        },
+        move || {
+            let _ = tray_signals.send(AppSignal::Wake);
+            if let Some(context) = tray_repaint
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+            {
+                context.request_repaint();
+            }
+        },
+    );
+
+    let startup_repaint = Arc::clone(&repaint);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_app_id("io.github.moonyxk.WirelessStreamDeck")
+            .with_inner_size(egui::vec2(1180.0, 760.0))
+            .with_min_inner_size(egui::vec2(760.0, 520.0)),
+        ..eframe::NativeOptions::default()
+    };
     eframe::run_native(
         "Wireless Stream Deck",
         options,
-        Box::new(|_| Ok(Box::new(WirelessStreamDeckApp))),
+        Box::new(move |creation| {
+            *startup_repaint
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(creation.egui_ctx.clone());
+            let app = WirelessStreamDeckApp::new(AppStartup {
+                paths,
+                settings,
+                startup_warning,
+                tray,
+                signals: receiver,
+                repaint: Arc::clone(&startup_repaint),
+                system_dark: matches!(
+                    creation
+                        .egui_ctx
+                        .system_theme()
+                        .unwrap_or_else(|| creation.egui_ctx.theme()),
+                    egui::Theme::Dark
+                ),
+            })?;
+            Ok(Box::new(app))
+        }),
     )?;
+    drop(instance);
     Ok(())
 }
 
@@ -113,14 +233,48 @@ fn run_deck_test(duration: Duration) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[derive(Default)]
-struct WirelessStreamDeckApp;
-
-impl eframe::App for WirelessStreamDeckApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Wireless Stream Deck");
-            ui.label("The workspace is ready.");
-        });
+fn tray_icon_rgba(size: usize) -> Vec<u8> {
+    let mut pixels = vec![0_u8; size.saturating_mul(size).saturating_mul(4)];
+    let scale = size as f32 / 32.0;
+    let dark = [17, 24, 39, 255];
+    let accent = [96, 165, 250, 255];
+    for y in 0..size {
+        for x in 0..size {
+            let offset = (y * size + x) * 4;
+            let ux = x as f32 / scale;
+            let uy = y as f32 / scale;
+            if (4.0..28.0).contains(&ux) && (4.0..28.0).contains(&uy) {
+                pixels[offset..offset + 4].copy_from_slice(&dark);
+            }
+        }
     }
+    for (column, row) in [
+        (8.0, 9.0),
+        (14.0, 9.0),
+        (20.0, 9.0),
+        (8.0, 16.0),
+        (14.0, 16.0),
+        (20.0, 16.0),
+    ] {
+        let left = column * scale;
+        let top = row * scale;
+        for y in (top.floor() as usize)..((top + 4.0 * scale).ceil() as usize) {
+            for x in (left.floor() as usize)..((left + 4.0 * scale).ceil() as usize) {
+                if x < size && y < size {
+                    let offset = (y * size + x) * 4;
+                    pixels[offset..offset + 4].copy_from_slice(&accent);
+                }
+            }
+        }
+    }
+    pixels
+}
+
+fn tray_template_rgba(size: usize) -> Vec<u8> {
+    let mut pixels = tray_icon_rgba(size);
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        pixel.copy_from_slice(&[0, 0, 0, alpha]);
+    }
+    pixels
 }

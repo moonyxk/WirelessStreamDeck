@@ -1,0 +1,205 @@
+use std::error::Error;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use fastframe_dirs::{App, Dirs, Mode};
+use serde::{Deserialize, Serialize};
+use wsd_core::DeckModel;
+
+use crate::i18n::Locale;
+
+const APP_DIRS: App = App {
+    not_copied: &[
+        "instance",
+        "wireless-stream-deck.log",
+        "panic.log",
+        "audit.log",
+    ],
+    ..App::new(
+        "wireless-stream-deck",
+        "io.github",
+        "moonyxk",
+        "WirelessStreamDeck",
+    )
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRole {
+    #[default]
+    Host,
+    Client,
+    User,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub role: Option<AppRole>,
+    pub locale: Locale,
+    pub theme: ThemePreference,
+    pub virtual_model: DeckModel,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            role: None,
+            locale: Locale::detect(),
+            theme: ThemePreference::System,
+            virtual_model: DeckModel::Mk2,
+        }
+    }
+}
+
+pub struct AppPaths {
+    pub dirs: Dirs,
+    pub mode: String,
+}
+
+impl AppPaths {
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_test(dirs: Dirs) -> Self {
+        Self {
+            dirs,
+            mode: "test".to_owned(),
+        }
+    }
+
+    pub fn discover() -> Result<Self, SettingsError> {
+        let discovery = APP_DIRS.discover(|_, _| Ok(()));
+        let dirs = discovery.dirs.ok_or(SettingsError::NoPlatformDirectory)?;
+        let mode = match discovery.mode {
+            Mode::Installed => "installed".to_owned(),
+            Mode::Portable { folder, .. } => {
+                format!("portable ({})", folder.display())
+            }
+            Mode::Fallback { folder, error } => {
+                format!("fallback at {}: {error}", folder.display())
+            }
+        };
+        Ok(Self { dirs, mode })
+    }
+
+    #[must_use]
+    pub fn settings_file(&self) -> PathBuf {
+        self.dirs.config.join("settings.json")
+    }
+
+    #[must_use]
+    pub fn assets_dir(&self) -> PathBuf {
+        self.dirs.config.join("assets")
+    }
+
+    #[must_use]
+    pub fn log_file(&self) -> PathBuf {
+        self.dirs.state.join("wireless-stream-deck.log")
+    }
+
+    #[must_use]
+    pub fn panic_file(&self) -> PathBuf {
+        self.dirs.state.join("panic.log")
+    }
+
+    pub fn load_settings(&self) -> Result<Option<AppSettings>, SettingsError> {
+        match fs::read_to_string(self.settings_file()) {
+            Ok(contents) => serde_json::from_str(&contents)
+                .map(Some)
+                .map_err(SettingsError::Decode),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(SettingsError::Read(error)),
+        }
+    }
+
+    pub fn encode_settings(settings: &AppSettings) -> Result<Vec<u8>, SettingsError> {
+        let mut bytes = serde_json::to_vec_pretty(settings).map_err(SettingsError::Encode)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
+
+#[derive(Debug)]
+pub enum SettingsError {
+    NoPlatformDirectory,
+    Read(io::Error),
+    Decode(serde_json::Error),
+    Encode(serde_json::Error),
+}
+
+impl fmt::Display for SettingsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoPlatformDirectory => {
+                formatter.write_str("no usable platform configuration directory is available")
+            }
+            Self::Read(error) => write!(formatter, "failed to read settings: {error}"),
+            Self::Decode(error) => write!(formatter, "settings JSON is invalid: {error}"),
+            Self::Encode(error) => write!(formatter, "settings could not be serialized: {error}"),
+        }
+    }
+}
+
+impl Error for SettingsError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read(error) => Some(error),
+            Self::Decode(error) | Self::Encode(error) => Some(error),
+            Self::NoPlatformDirectory => None,
+        }
+    }
+}
+
+pub fn media_extension(path: &Path) -> Option<(&'static str, &'static str)> {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => Some(("png", "image/png")),
+        Some("jpg" | "jpeg") => Some(("jpg", "image/jpeg")),
+        Some("gif") => Some(("gif", "image/gif")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_all_ui_preferences() {
+        let settings = AppSettings {
+            role: Some(AppRole::User),
+            locale: Locale::German,
+            theme: ThemePreference::Dark,
+            virtual_model: DeckModel::Plus,
+        };
+        let bytes = AppPaths::encode_settings(&settings).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<AppSettings>(&bytes).unwrap(),
+            settings
+        );
+    }
+
+    #[test]
+    fn only_supported_image_types_are_accepted() {
+        assert_eq!(
+            media_extension(Path::new("cover.GIF")),
+            Some(("gif", "image/gif"))
+        );
+        assert_eq!(media_extension(Path::new("cover.webp")), None);
+    }
+}

@@ -1,0 +1,159 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Wireless Stream Deck 0.1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: de\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Wireless Stream Deck"
+msgstr "Wireless Stream Deck"
+
+msgid "Choose a role"
+msgstr "Rolle auswählen"
+
+msgid "Host"
+msgstr "Host"
+
+msgid "Client"
+msgstr "Client"
+
+msgid "User"
+msgstr "Benutzer"
+
+msgid "Runs every action and owns the authoritative configuration."
+msgstr "Führt alle Aktionen aus und besitzt die maßgebliche Konfiguration."
+
+msgid "Connects a physical or virtual deck and reports inputs."
+msgstr "Verbindet ein physisches oder virtuelles Deck und meldet Eingaben."
+
+msgid "Edits layouts remotely without executing actions locally."
+msgstr "Bearbeitet Layouts remote, führt Aktionen lokal aber nicht aus."
+
+msgid "Continue"
+msgstr "Weiter"
+
+msgid "Editor"
+msgstr "Editor"
+
+msgid "Virtual deck"
+msgstr "Virtuelles Deck"
+
+msgid "Settings"
+msgstr "Einstellungen"
+
+msgid "Profiles"
+msgstr "Profile"
+
+msgid "Pages"
+msgstr "Seiten"
+
+msgid "Profile"
+msgstr "Profil"
+
+msgid "Page"
+msgstr "Seite"
+
+msgid "Add profile"
+msgstr "Profil hinzufügen"
+
+msgid "Add page"
+msgstr "Seite hinzufügen"
+
+msgid "Key"
+msgstr "Taste"
+
+msgid "Appearance"
+msgstr "Darstellung"
+
+msgid "Action"
+msgstr "Aktion"
+
+msgid "Title"
+msgstr "Titel"
+
+msgid "Icon"
+msgstr "Symbol"
+
+msgid "Drop PNG, JPEG, or GIF here"
+msgstr "PNG, JPEG oder GIF hier ablegen"
+
+msgid "Save"
+msgstr "Speichern"
+
+msgid "Saved"
+msgstr "Gespeichert"
+
+msgid "Save queued"
+msgstr "Speichern vorgemerkt"
+
+msgid "Saving failed; try again"
+msgstr "Speichern fehlgeschlagen; erneut versuchen"
+
+msgid "Role"
+msgstr "Rolle"
+
+msgid "Language"
+msgstr "Sprache"
+
+msgid "Theme"
+msgstr "Darstellung"
+
+msgid "System"
+msgstr "System"
+
+msgid "Light"
+msgstr "Hell"
+
+msgid "Dark"
+msgstr "Dunkel"
+
+msgid "Deck model"
+msgstr "Deck-Modell"
+
+msgid "No key selected"
+msgstr "Keine Taste ausgewählt"
+
+msgid "None"
+msgstr "Keine"
+
+msgid "Hotkey"
+msgstr "Hotkey"
+
+msgid "Program"
+msgstr "Programm"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "Text"
+msgstr "Text"
+
+msgid "Media"
+msgstr "Medien"
+
+msgid "Shell"
+msgstr "Shell"
+
+msgid "HTTP"
+msgstr "HTTP"
+
+msgid "Command"
+msgstr "Befehl"
+
+msgid "Path"
+msgstr "Pfad"
+
+msgid "Method"
+msgstr "Methode"
+
+msgid "Drag keys to reorder them"
+msgstr "Tasten per Ziehen umordnen"
+
+msgid "Offline workspace"
+msgstr "Offline-Arbeitsbereich"
+
+msgid "Show window"
+msgstr "Fenster anzeigen"
+
+msgid "Quit"
+msgstr "Beenden"

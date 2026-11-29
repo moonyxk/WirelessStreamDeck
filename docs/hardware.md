@@ -26,6 +26,10 @@ implementiert, sodass Editor und Tests ohne USB-Hardware laufen.
 ## Virtuelles Deck
 - In der GUI als Panel, wählbares Modell-Layout
 - Funktioniert in jeder Rolle: Host (lokal testen), User (Remote-Auslösen), Client (Deck-Ersatz)
+- Die Taste setzt `KeyDown`/`KeyUp` auf dem `VirtualDeck`; Drehregler und
+  Touchstrip erzeugen ebenfalls echte `DeckEvent`-Werte. Bilder, GIF-Frames,
+  Text und Lucide-Icons werden mit demselben RGBA-Renderer wie beim
+  physischen Deck gezeichnet.
 
 ## Headless-Client (z. B. Raspberry Pi ohne Bildschirm)
 - Start: `wireless-stream-deck --headless` oder automatisch, wenn kein Display gefunden wird (Linux: weder `DISPLAY` noch `WAYLAND_DISPLAY` gesetzt)
