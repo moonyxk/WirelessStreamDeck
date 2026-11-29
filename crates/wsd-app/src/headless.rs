@@ -2673,4 +2673,55 @@ mod tests {
         );
         assert_eq!(state.active_page, page_id);
     }
+
+    #[test]
+    fn headless_plugin_action_waits_for_the_real_guest_result() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        let sample = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        wsd_actions::PluginManager::install(&sample, &paths.plugins_dir()).unwrap();
+        let plugin_worker = PluginWorker::new(paths.plugins_dir()).unwrap();
+        let mut state = HeadlessState::load(&paths, AppRole::Host);
+        let request_id = "plugin-headless".to_owned();
+
+        handle_headless_action_finished(
+            &paths,
+            &mut state,
+            None,
+            "host",
+            None,
+            Some(&plugin_worker),
+            ActionFinished {
+                request_id: request_id.clone(),
+                requester: "host".into(),
+                origin: ActionOrigin::None,
+                result: Ok(wsd_actions::ActionReport::outcome(ActionOutcome::Plugin {
+                    plugin_id: "sample".into(),
+                    action_id: "echo".into(),
+                    settings: serde_json::json!({"source": "headless"}),
+                })),
+            },
+        );
+        assert!(state.pending_integrations.contains_key(&request_id));
+
+        let mut finished = Vec::new();
+        for _ in 0..500 {
+            finished = plugin_worker.poll();
+            if !finished.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(finished.len(), 1);
+        handle_plugin_finished(&paths, &mut state, None, "host", finished.remove(0));
+        assert!(!state.pending_integrations.contains_key(&request_id));
+        assert!(
+            state
+                .status
+                .contains(r#"sample-plugin: {"source":"headless"}"#)
+        );
+    }
 }

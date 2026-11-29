@@ -165,12 +165,14 @@ fn check(updater: &Updater) -> Result<Option<AvailableUpdate>> {
     let Some(release) = updater.check()? else {
         return Ok(None);
     };
-    if CONFIG.publisher_key.is_some() {
-        updater
+    let installable = if updater.config().publisher_key.is_some() {
+        let verified = updater
             .verify(&release)
             .context("the update release signature or assets are invalid")?;
-    }
-    let installable = updater.installation();
+        updater.installable(&verified)
+    } else {
+        updater.installation()
+    };
     let managed_command = updater.managed_update().and_then(|update| update.command);
     Ok(Some(AvailableUpdate {
         reason: installable.as_ref().err().map(ToString::to_string),
@@ -305,5 +307,87 @@ mod tests {
         assert_eq!(release.version, version);
         let verified = updater.verify(&release).unwrap();
         assert!(verified.lists(&asset));
+    }
+
+    #[test]
+    fn signed_feed_covers_every_update_asset_contract_and_rejects_tampering() {
+        let signing = SigningKey::from_bytes(&[11; 32]);
+        let public: &'static str =
+            Box::leak(hex(signing.verifying_key().as_bytes()).into_boxed_str());
+        let config = fastframe_update::UpdateConfig {
+            publisher_key: Some(public),
+            ..CONFIG
+        };
+        let base = "http://127.0.0.1:43872";
+        let version = "0.1.1";
+        let expected = [
+            format!("wireless-stream-deck-v{version}-x86_64-pc-windows-msvc.zip"),
+            format!("wireless-stream-deck-v{version}-aarch64-pc-windows-msvc.zip"),
+            format!("wireless-stream-deck-v{version}-x86_64-pc-windows-msvc.msi"),
+            format!("wireless-stream-deck-v{version}-aarch64-pc-windows-msvc.msi"),
+            format!("wireless-stream-deck-v{version}-x86_64-unknown-linux-gnu.tar.gz"),
+            format!("wireless-stream-deck-v{version}-aarch64-unknown-linux-gnu.tar.gz"),
+            format!("wireless-stream-deck-{version}-x86_64.AppImage"),
+            format!("wireless-stream-deck-v{version}-macos-arm64.dmg"),
+        ];
+        let checksums = expected
+            .iter()
+            .map(|name| format!("{}  {name}\n", "0".repeat(64)))
+            .collect::<String>();
+        let signature = signing.sign(checksums.as_bytes());
+        let asset_url = |name: &str| format!("{base}/{name}");
+        let assets = expected
+            .iter()
+            .map(|name| {
+                serde_json::json!({
+                    "name": name,
+                    "size": 1,
+                    "browser_download_url": asset_url(name)
+                })
+            })
+            .chain([
+                serde_json::json!({
+                    "name": "checksums.txt",
+                    "size": checksums.len(),
+                    "browser_download_url": asset_url("checksums.txt")
+                }),
+                serde_json::json!({
+                    "name": "checksums.txt.sig",
+                    "size": 64,
+                    "browser_download_url": asset_url("checksums.txt.sig")
+                }),
+            ])
+            .collect::<Vec<_>>();
+        let metadata = serde_json::json!({
+            "tag_name": format!("v{version}"),
+            "html_url": format!("{base}/release"),
+            "assets": assets
+        })
+        .to_string();
+        let valid = FakeTransport::default()
+            .serve(format!("{base}/latest.json"), metadata.clone())
+            .serve(asset_url("checksums.txt"), checksums.clone())
+            .serve(
+                asset_url("checksums.txt.sig"),
+                signature.to_bytes().to_vec(),
+            );
+        let updater =
+            Updater::new(config, valid).with_source(fastframe_update::Source::local(base).unwrap());
+        let release = updater.check().unwrap().unwrap();
+        let verified = updater.verify(&release).unwrap();
+        for name in expected {
+            assert!(verified.lists(&name), "missing signed asset {name}");
+        }
+
+        let mut tampered = signature.to_bytes();
+        tampered[0] ^= 1;
+        let invalid = FakeTransport::default()
+            .serve(format!("{base}/latest.json"), metadata)
+            .serve(asset_url("checksums.txt"), checksums)
+            .serve(asset_url("checksums.txt.sig"), tampered.to_vec());
+        let invalid_updater = Updater::new(config, invalid)
+            .with_source(fastframe_update::Source::local(base).unwrap());
+        let invalid_release = invalid_updater.check().unwrap().unwrap();
+        assert!(invalid_updater.verify(&invalid_release).is_err());
     }
 }

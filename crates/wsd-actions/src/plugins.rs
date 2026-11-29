@@ -20,8 +20,10 @@ mod bindings {
 use crate::executor::ActionError;
 
 const MAX_COMPONENT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FUEL: u64 = 20_000_000;
+const MAX_RESULT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -138,6 +140,9 @@ impl PluginManager {
         };
         for entry in entries {
             let entry = entry.map_err(|error| error.to_string())?;
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             if !entry
                 .file_type()
                 .map_err(|error| error.to_string())?
@@ -191,8 +196,10 @@ impl PluginManager {
                     .map_err(|error| format!("could not back up installed plugin: {error}"))?;
             }
             if let Err(error) = fs::rename(&staging, &destination) {
-                if had_previous {
-                    let _ = fs::rename(&backup, &destination);
+                if had_previous && let Err(rollback) = fs::rename(&backup, &destination) {
+                    return Err(format!(
+                        "could not install plugin: {error}; rollback also failed: {rollback}"
+                    ));
                 }
                 return Err(format!("could not install plugin: {error}"));
             }
@@ -202,8 +209,13 @@ impl PluginManager {
             }
             Ok(())
         })();
-        if install_result.is_err() {
-            let _ = fs::remove_dir_all(&staging);
+        if let Err(install_error) = &install_result
+            && let Err(cleanup) = fs::remove_dir_all(&staging)
+            && staging.exists()
+        {
+            return Err(format!(
+                "{install_error}; staging cleanup also failed: {cleanup}"
+            ));
         }
         install_result?;
         Ok(descriptor)
@@ -263,10 +275,15 @@ impl PluginManager {
             .map_err(|error| ActionError::Host(error.to_string()))?;
         let settings = serde_json::to_string(settings)
             .map_err(|error| ActionError::Invalid(error.to_string()))?;
-        instance
+        let result = instance
             .call_execute(&mut store, action_id, &settings)
-            .map_err(|error| ActionError::Host(error.to_string()))?
-            .map_err(ActionError::Host)
+            .map_err(|error| ActionError::Host(error.to_string()))?;
+        match result {
+            Ok(message) if message.len() <= MAX_RESULT_BYTES => Ok(message),
+            Ok(_) => Err(ActionError::Host("plugin result exceeds 64 KiB".into())),
+            Err(error) if error.len() <= MAX_RESULT_BYTES => Err(ActionError::Host(error)),
+            Err(_) => Err(ActionError::Host("plugin error exceeds 64 KiB".into())),
+        }
     }
 }
 
@@ -406,6 +423,20 @@ fn plugin_engine() -> Result<Engine, String> {
 
 fn load_plugin(engine: &Engine, directory: &Path) -> Result<InstalledPlugin, String> {
     let manifest_path = directory.join("plugin.toml");
+    let metadata = fs::metadata(&manifest_path)
+        .map_err(|error| format!("could not read {}: {error}", manifest_path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "plugin manifest {} is not a file",
+            manifest_path.display()
+        ));
+    }
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "plugin manifest {} exceeds 1 MiB",
+            manifest_path.display()
+        ));
+    }
     let manifest: PluginManifest = toml::from_str(
         &fs::read_to_string(&manifest_path)
             .map_err(|error| format!("could not read {}: {error}", manifest_path.display()))?,
@@ -503,6 +534,20 @@ mod tests {
     }
 
     #[test]
+    fn oversized_manifests_are_rejected_before_parsing() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::write(
+            temporary.path().join("plugin.toml"),
+            "x".repeat(MAX_MANIFEST_BYTES as usize + 1),
+        )
+        .unwrap();
+        let error = load_plugin(&plugin_engine().unwrap(), temporary.path())
+            .err()
+            .unwrap();
+        assert!(error.contains("exceeds 1 MiB"));
+    }
+
+    #[test]
     fn sample_component_executes_inside_the_sandbox() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -529,6 +574,17 @@ mod tests {
     }
 
     #[test]
+    fn sample_component_results_are_bounded() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins");
+        let manager = PluginManager::discover(&directory).unwrap();
+        let settings = serde_json::json!({"text": "x".repeat(MAX_RESULT_BYTES)});
+        let error = manager.execute("sample", "echo", &settings).unwrap_err();
+        assert!(error.to_string().contains("exceeds 64 KiB"));
+    }
+
+    #[test]
     fn installs_and_validates_a_plugin_atomically() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -543,6 +599,41 @@ mod tests {
                 .execute("sample", "echo", &serde_json::json!({"installed": true}))
                 .unwrap(),
             r#"sample-plugin: {"installed":true}"#
+        );
+    }
+
+    #[test]
+    fn invalid_replacement_keeps_the_installed_plugin_and_ignores_recovery_folders() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        let temporary = tempfile::tempdir().unwrap();
+        PluginManager::install(&source, temporary.path()).unwrap();
+
+        let invalid = tempfile::tempdir().unwrap();
+        fs::copy(
+            source.join("plugin.wasm"),
+            invalid.path().join("plugin.wasm"),
+        )
+        .unwrap();
+        fs::write(
+            invalid.path().join("plugin.toml"),
+            "id = \"sample\"\nname = \"Broken\"\nversion = \"0.1.1\"\ncomponent = \"missing.wasm\"\ncapabilities = []\n",
+        )
+        .unwrap();
+        assert!(PluginManager::install(invalid.path(), temporary.path()).is_err());
+
+        let recovery = temporary.path().join(".sample-install-interrupted");
+        fs::create_dir(&recovery).unwrap();
+        fs::write(recovery.join("plugin.toml"), "invalid").unwrap();
+        let manager = PluginManager::discover(temporary.path()).unwrap();
+        assert_eq!(manager.descriptors().len(), 1);
+        assert_eq!(
+            manager
+                .execute("sample", "status", &serde_json::json!({}))
+                .unwrap(),
+            "sample plugin ready"
         );
     }
 }

@@ -302,7 +302,7 @@ mod tests {
             "../../../packaging/macos/io.github.moonyxk.WirelessStreamDeck.autostart.plist"
         );
         assert_eq!(
-            packaged,
+            packaged.replace("\r\n", "\n"),
             fastframe_autostart::macos_agent_plist(
                 "io.github.moonyxk.WirelessStreamDeck",
                 "--start-hidden"

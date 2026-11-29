@@ -1,6 +1,7 @@
 prompt.txt
 
 /target/
+/plugins/sample/target/
 /node_modules/
 /web/node_modules/
 /web/.next/

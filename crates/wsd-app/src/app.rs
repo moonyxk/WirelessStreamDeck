@@ -4677,6 +4677,7 @@ mod tests {
             paths: AppPaths::for_test(Dirs::inside(temp.path())),
             settings: AppSettings {
                 role: Some(AppRole::Host),
+                automatic_updates: false,
                 ..AppSettings::default()
             },
             startup_warning: None,
@@ -4727,6 +4728,52 @@ mod tests {
         );
         let settings = app.paths.load_settings().unwrap().unwrap();
         assert_eq!(settings.locale, Locale::German);
+    }
+
+    #[test]
+    fn gui_plugin_action_finishes_after_the_real_guest_result() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        PluginManager::install(&sample, &app.paths.plugins_dir()).unwrap();
+        app.restart_plugin_worker();
+
+        let request_id = "plugin-gui".to_owned();
+        app.handle_action_finished(ActionFinished {
+            request_id: request_id.clone(),
+            requester: app.local_device_id.clone(),
+            origin: ActionOrigin::None,
+            result: Ok(wsd_actions::ActionReport::outcome(ActionOutcome::Plugin {
+                plugin_id: "sample".into(),
+                action_id: "echo".into(),
+                settings: serde_json::json!({"source": "gui"}),
+            })),
+        });
+        assert!(app.pending_integrations.contains_key(&request_id));
+
+        let mut finished = Vec::new();
+        for _ in 0..500 {
+            finished = app
+                .plugin_worker
+                .as_ref()
+                .map(PluginWorker::poll)
+                .unwrap_or_default();
+            if !finished.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(finished.len(), 1);
+        app.handle_plugin_finished(finished.remove(0));
+        assert!(!app.pending_integrations.contains_key(&request_id));
+        assert!(
+            app.event_log
+                .iter()
+                .any(|event| event.contains(r#"sample-plugin: {"source":"gui"}"#))
+        );
     }
 
     #[test]

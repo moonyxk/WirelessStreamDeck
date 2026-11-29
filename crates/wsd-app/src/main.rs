@@ -183,8 +183,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
 
+    let has_tray = tray.is_some();
     let startup_repaint = Arc::clone(&repaint);
-    let start_visible = !cli.start_hidden || update_receipt.is_some() || startup_warning.is_some();
+    let start_visible =
+        !cli.start_hidden || !has_tray || update_receipt.is_some() || startup_warning.is_some();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("io.github.moonyxk.WirelessStreamDeck")

@@ -60,10 +60,12 @@ Prozesszugriff.
 
 | Grenze | Wert |
 |---|---:|
+| `plugin.toml` | 1 MiB |
 | Komponente | 16 MiB |
 | Store-Speicher | 32 MiB |
 | Rechenbudget pro Instanz | 20 Mio. Fuel-Einheiten |
 | Instanzen / Memories / Tabellen | 4 / 4 / 16 |
+| Erfolgs-/Fehlertext | 64 KiB |
 
 Plugin-Aktionen sind automatisch sensible Aktionen. Remote-Geräte benötigen
 dafür die vorhandene, hostsignierte Freigabe; Tokens oder Host-Credentials
@@ -76,7 +78,7 @@ werden nicht in Plugin-Einstellungen oder die WASM-Umgebung gelegt.
 ```powershell
 cd plugins\sample
 cargo build --release --target wasm32-wasip2
-Copy-Item target\wasm32_wasip2\release\wsd_sample_plugin.wasm plugin.wasm
+Copy-Item target\wasm32-wasip2\release\wsd_sample_plugin.wasm plugin.wasm
 ```
 
 Das resultierende `plugin.wasm` ist eine WASI-Preview-2-Komponente. Im

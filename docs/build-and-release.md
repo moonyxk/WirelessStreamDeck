@@ -42,20 +42,73 @@
 Ubuntu 22.04 wird wegen der älteren glibc genutzt (bessere Kompatibilität mit Raspberry Pi OS / Debian 12).
 
 ## Dateinamen der Release-Anhänge
-`wireless-stream-deck-<version>-<os>-<arch>.<ext>`, z. B.
-- `wireless-stream-deck-1.0.1-windows-x64.msi`, `…-windows-x64-portable.zip`, `…-windows-arm64.msi`, `…-windows-arm64-portable.zip`
+Die für `fastframe-update` selbst aktualisierbaren Kopien folgen direkt dem
+Target-Namen aus Rust:
+- `wireless-stream-deck-v1.0.1-x86_64-pc-windows-msvc.msi` und
+  `…-aarch64-pc-windows-msvc.msi`
+- `wireless-stream-deck-v1.0.1-x86_64-pc-windows-msvc.zip` und
+  `…-aarch64-pc-windows-msvc.zip`
+- `wireless-stream-deck-v1.0.1-x86_64-unknown-linux-gnu.tar.gz`,
+  `…-aarch64-unknown-linux-gnu.tar.gz` und
+  `…-armv7-unknown-linux-gnueabihf.tar.gz`
+- `wireless-stream-deck-v1.0.1-macos-arm64.dmg`
+- `wireless-stream-deck-1.0.1-x86_64.AppImage`
+
+Die übrigen Paketmanager-Artefakte behalten ihre etablierte Benennung:
 - `wireless-stream-deck_1.0.1_amd64.deb`, `…_arm64.deb`, `…_armhf.deb`
-- `wireless-stream-deck-1.0.1-1.x86_64.rpm`, `…-linux-x86_64.AppImage`, `…-linux-x86_64.flatpak`, `…-linux-<arch>.tar.gz`
-- `wireless-stream-deck-1.0.1-macos-arm64.dmg`
-- `SHA256SUMS.txt`
+- `wireless-stream-deck-1.0.1-1.x86_64.rpm` und
+  `wireless-stream-deck-1.0.1-linux-x86_64.flatpak`
+- `checksums.txt`, optional `checksums.txt.sig`, sowie `SHA256SUMS.txt`
 
 ## Paket-Details
 - **Linux-Pakete** enthalten: Binary, `.desktop`, Icons, AppStream-Metainfo, udev-Regel. Die **Pi-.debs** enthalten zusätzlich `wireless-stream-deck.service` (deaktiviert installiert; Aktivierung mit `sudo systemctl enable --now wireless-stream-deck`).
 - Alle Pakete enthalten außerdem die benötigten Fastframe-, Inter-,
   Lucide-/Feather- und elgato-streamdeck-Lizenztexte aus `/licenses`.
 - **AppImage / tar.gz:** Die udev-Regel muss manuell installiert werden: `sudo cp 70-streamdeck.rules /etc/udev/rules.d/ && sudo udevadm control --reload`.
+  Die Archive enthalten den fastframe-Marker
+  `wireless-stream-deck-portable.txt`; er identifiziert nur diese portable
+  Installation und ermöglicht die Selbstaktualisierung.
 - **Flatpak:** Manifest `packaging/linux/io.github.moonyxk.WirelessStreamDeck.yml`. Für den HID-Zugriff ist `--device=all` nötig.
-- **macOS/Windows:** unsigniert. Signierung kann später über Secrets ergänzt werden.
+- **Windows MSI:** Wird pro Benutzer installiert; die `INSTALLFOLDER`-Variable
+  und der Marker `wireless-stream-deck-installer.txt` erlauben dem
+  Updater-Helfer einen stillen, rollback-fähigen Austausch.
+- **macOS:** Das Bundle enthält den LaunchAgent
+  `io.github.moonyxk.WirelessStreamDeck.autostart.plist` für versteckten
+  Login-Start.
+- **Code-Signierung:** macOS und Windows bleiben zurzeit unsigniert.
+
+## Update-Prüfung
+
+Die Anwendung fängt zuerst `fastframe-update`-Helper/Receipt-Flags ab. Nach
+einem erfolgreichen GitHub-Release-Check lädt sie das Paket der aktuellen
+Plattform in ein Staging-Verzeichnis, prüft SHA-256 gegen `checksums.txt`,
+führt den mitgelieferten Helper aus und quittiert die neue Version nach dem
+Start. Eine fehlende Quittung oder ein fehlgeschlagener Helfer-Schritt stellt
+die vorherige Installation wieder her. Heruntergeladene, noch nicht installierte
+Updates werden beim nächsten Start erneut geprüft.
+
+Damit ein Release zusätzlich publisher-signiert ist, müssen dieselbe
+Ed25519-Identität in zwei GitHub-Konfigurationen stehen:
+
+- Repository-Variable `WSD_UPDATE_PUBLIC_KEY`: genau 64 Hex-Zeichen. Sie wird
+  als öffentliche, vertrauenswürdige Identität in die App kompiliert.
+- Secret `WSD_UPDATE_SIGNING_KEY`: der zugehörige private Ed25519-Key als
+  OpenSSL-PEM. Der Release-Workflow erzeugt nur daraus `checksums.txt.sig` und
+  löscht die temporäre Datei.
+
+Sind beide Werte leer, baut die App mit SHA-256-Verifikation; ist nur einer
+gesetzt, bricht der Release-Workflow explizit ab. Nach Einbettung des
+öffentlichen Schlüssels verweigert `fastframe-update` jedes Release ohne
+gültige Signatur.
+
+Der lokale N→N+1-Test in `wsd-app` verwendet einen Loopback-Feed, eine
+temporäre Ed25519-Testidentität und genau die Release-/Assetform. Er prüft
+Version, Namensvertrag und Publisher-Signatur. Die reale Paketinstallation
+und das Receipt/Rollback bleiben Teil des Release-Dry-Runs bzw. der manuellen
+Plattformabnahme, damit keine installierte Benutzerkopie im Test ersetzt wird.
+Das gepinnte `fastframe-update` 0.17.1 unterstützt ARMv7 noch nicht als
+Selbstupdate-Ziel; das ARMHF-Paket wird weiter gebaut und muss per
+Paketmanager bzw. als neues tar.gz manuell aktualisiert werden.
 
 ## Lokal bauen
 ```bash
