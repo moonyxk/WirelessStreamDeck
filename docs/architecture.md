@@ -116,6 +116,9 @@ Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Sch
   `assets/` (Bilder nach SHA-256), `identity.key` (Ed25519, private
   Dateirechte), `room.json` (Raum-Passwort/Salt/Host-Key, private
   Dateirechte) und `audit.log` (Host).
+- `integrations.key` + `integrations.vault`: privater Host-Token-Speicher.
+  Access-/Refresh-Token, OBS-Passwort, Discord-Secret und User-IDs erreichen
+  keine synchronisierte Konfiguration.
 - Datei-Drops werden als PNG/JPEG/GIF geprüft, als SHA-256-Dateiname unter
   `assets/` gespeichert und als `AssetReference` an die gewählte Taste
   gebunden. Gleichartiges Bearbeiten ist für Host und User möglich; die

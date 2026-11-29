@@ -14,7 +14,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M3b | Netzwerk | ✅ fertig |
 | M4 | Rechte-System | ✅ fertig |
 | M5 | Basis-Aktionen | ✅ fertig |
-| M6 | Integrationen | ⏳ offen |
+| M6 | Integrationen | ✅ fertig |
 | M7 | Plugins, Auto-Update, Autostart | ⏳ offen |
 
 ## Abhängigkeiten
@@ -137,6 +137,11 @@ in [actions.md](./actions.md) als plattformspezifische Checkliste dokumentiert.
 - Speicherung der Tokens nur beim Host (verschlüsselt)
 
 **Abnahme:** Jede Integration lässt sich in der GUI verbinden, und die Aktionen funktionieren mit Status-Feedback.
+
+Lokale Tests prüfen Vault-Geheimhaltung, PKCE-/Refresh-Formen, OBS-Befehle,
+Spotify-/Twitch-Requests, EventSub-Frames, Discord-RPC-Frames, Worker-Ergebnisse
+und RenderHint-Status. Live-Verbindungen zu echten Konten/Clients bleiben eine
+Projektinhaber-Abnahme mit den erforderlichen App-IDs.
 
 ## M7 – Plugins, Auto-Update, Autostart
 **Aufgaben**

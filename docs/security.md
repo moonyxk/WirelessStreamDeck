@@ -62,3 +62,8 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   keine Shell-/HTTP-/Plugin-Freigabe selbst hinzufügen. Admin-Entscheidungen
   sind durch den signierten Umschlag des Admin-Geräts authentifiziert, die
   finale ACL-Änderung kann nur der Host signieren.
+- Integrations-Tokens werden ausschließlich lokal beim Host gespeichert.
+  `integrations.key` enthält einen zufälligen 256-Bit-Schlüssel; der mit
+  XChaCha20-Poly1305 verschlüsselte Vault ist getrennt von `config.json` und
+  wird nie synchronisiert. OAuth-Callbacks vergleichen State, PKCE bindet Code
+  und Verifier, und Provider-Antworten werden nicht in Logs geloggt.

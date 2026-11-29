@@ -36,6 +36,44 @@ Developer-App-IDs (Spotify, Twitch, Discord) kommen aus Build-Variablen bzw. las
 - Installation nur am Host. Plugin-Aktionen sind immer 🔒.
 - Die API wird in `docs/plugin-api.md` dokumentiert (entsteht in M7).
 
+## Umsetzung M6
+
+Integrations-Aktionen werden vom Host nach dem normalen Action-/M4-Gate in den
+separaten `IntegrationWorker` geschickt. Ein `ActionResult` wird erst nach dem
+Provider-Ergebnis gesendet; Statusänderungen gehen als `RenderHint` an alle
+Clients.
+
+`IntegrationOperation.name` verwendet folgende feste Werte:
+
+| Integration | Operationen |
+|---|---|
+| OBS | `set_scene`, `source_enabled`, `mute`, `volume_db`, `toggle_stream`, `toggle_recording`, `toggle_replay`, `save_replay`, `toggle_studio`, `screenshot`, `status` |
+| Spotify | `play_pause`, `next`, `previous`, `toggle_like`, `volume`, `playlist`, `shuffle`, `repeat`, `status` |
+| Twitch | `marker`, `clip`, `ad`, `chat`, `title`, `category`, `slow_mode`, `emote_only`, `subscriber_only`, `status` |
+| Discord | `toggle_mute`, `toggle_deafen`, `join_voice`, `leave_voice`, `push_to_talk`, `status` |
+
+Parameter (`scene`, `source`, `input`, `db`, `percent`, `uri`, `message`,
+`title`, `game_id`, `channel_id`, `seconds`, `enabled`, `path` usw.) werden im
+Editor als JSON-Objekt gepflegt. Unbekannte Operationen und fehlende/ungeeignete
+Parameter werden vor einem Provider-Aufruf abgelehnt.
+
+Spotify und Twitch verwenden Authorization Code + PKCE und einen lokalen
+Loopback-Callback (`127.0.0.1`), validieren `state` und erneuern abgelaufene
+Tokens automatisch. Twitch-Status nutzt Helix und außerdem ein
+EventSub-WebSocket mit `session_welcome`/Reconnect-Handling und Stream-Online-
+bzw. Offline-Benachrichtigungen. OBS nutzt obs-websocket v5 über `obws`.
+Discord nutzt die lokale RPC-IPC mit Handshake/AUTHORIZE/AUTHENTICATE sowie
+`SET_VOICE_SETTINGS`, `SELECT_VOICE_CHANNEL` und den Status-Kommandos.
+
+`integrations.key` (32 zufällige Bytes, private Dateirechte) verschlüsselt
+`integrations.vault` mit XChaCha20-Poly1305. Datei, Key und alle Access-,
+Refresh- und OBS/Discord-Secrets verbleiben beim Host. Sie werden weder in
+`config.json` noch in Realtime-Broadcasts serialisiert.
+
+Der automatisierte Test nutzt lokale Mock-HTTP-/Frame-Antworten. Die finale
+Live-Abnahme pro Integration (OBS-Instanz, Spotify-/Twitch-Konto und Discord-
+RPC-Client) erfordert die Entwickler-App-IDs und Konten des Projektinhabers.
+
 ## Tasten-Darstellung
 - Hintergrund: Farbe, eigenes Bild (PNG/JPG), **animiertes GIF** (Frames werden auf dem Gerät abgespielt, das das Deck hat), Lucide-Icon (mit Farbe)
 - Titel: Text, Position (oben/mitte/unten), Größe, Farbe, Umriss

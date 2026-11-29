@@ -334,3 +334,30 @@ msgstr "Aktion abbrechen"
 
 msgid "Live status (clock/date)"
 msgstr "Live-Status (clock/date)"
+
+msgid "Integrations"
+msgstr "Integrationen"
+
+msgid "Reload integrations"
+msgstr "Integrationen neu laden"
+
+msgid "Connect OBS"
+msgstr "OBS verbinden"
+
+msgid "Connect Spotify"
+msgstr "Spotify verbinden"
+
+msgid "Connect Twitch"
+msgstr "Twitch verbinden"
+
+msgid "Connect Discord"
+msgstr "Discord verbinden"
+
+msgid "Connecting OBS"
+msgstr "OBS wird verbunden"
+
+msgid "Connecting Discord"
+msgstr "Discord wird verbunden"
+
+msgid "Integrations unavailable"
+msgstr "Integrationen nicht verfügbar"
