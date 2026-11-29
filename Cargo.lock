@@ -5839,6 +5839,8 @@ dependencies = [
  "sha2",
  "tempfile",
  "time",
+ "tokio",
+ "uuid",
  "wsd-actions",
  "wsd-core",
  "wsd-deck",

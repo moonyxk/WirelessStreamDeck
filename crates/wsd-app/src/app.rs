@@ -17,8 +17,13 @@ use wsd_core::{
     HttpMethod, Key, MediaCommand, Page, PageId, Profile, Rev, Shell, TextPosition,
 };
 use wsd_deck::{DeckDevice, DeckEvent, KeyMedia, Renderer, VirtualDeck};
+use wsd_net::{
+    ActionResultStatus, DeviceIdentity, Message, Role, SessionEvent, apply_config_changes,
+    config_changes,
+};
 
 use crate::i18n::{Locale, text};
+use crate::network::{NetworkUpdate, NetworkWorker};
 use crate::settings::{AppPaths, AppRole, AppSettings, ThemePreference, media_extension};
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -39,6 +44,12 @@ pub struct AppStartup {
     pub signals: Receiver<AppSignal>,
     pub repaint: Arc<Mutex<Option<egui::Context>>>,
     pub system_dark: bool,
+}
+
+fn initial_network_revision() -> u64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+        .try_into()
+        .unwrap_or(1)
 }
 
 pub struct WirelessStreamDeckApp {
@@ -65,13 +76,23 @@ pub struct WirelessStreamDeckApp {
     signals: Receiver<AppSignal>,
     startup_warning: Option<String>,
     system_dark: bool,
+    network: Option<NetworkWorker>,
+    network_status: String,
+    network_revision: u64,
+    last_synced_config: Config,
+    network_peers: BTreeMap<String, Role>,
+    pending_peers: BTreeMap<String, PendingPeer>,
+    pairing_code: Option<String>,
+    pairing_expires_at: Option<String>,
+    pairing_code_input: String,
 }
 
 impl WirelessStreamDeckApp {
     pub fn new(mut startup: AppStartup) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        fastframe_file::mark_ui_thread();
+        DeviceIdentity::load_or_create(&startup.paths.identity_file())
+            .map_err(|error| error.to_string())?;
         let config_store = ConfigStore::at(startup.paths.dirs.config.clone());
-        let (config, startup_warning) = match config_store.load() {
+        let (config, mut startup_warning) = match config_store.load() {
             Ok(config) => (config, startup.startup_warning),
             Err(ConfigStoreError::Read { source, .. })
                 if source.kind() == io::ErrorKind::NotFound =>
@@ -101,12 +122,33 @@ impl WirelessStreamDeckApp {
         let renderer = Renderer::new().map_err(|error| error.to_string())?;
         let virtual_deck =
             VirtualDeck::new("local-virtual-deck", startup.settings.virtual_model.clone());
+        let network = match startup.settings.role {
+            Some(role) => NetworkWorker::new(
+                &startup.paths,
+                &startup.settings,
+                vec![startup.settings.virtual_model.clone()],
+                role,
+            )
+            .map(Some)
+            .unwrap_or_else(|error| {
+                append_warning(&mut startup_warning, error);
+                None
+            }),
+            None => None,
+        };
         let (save_failure_sender, save_failures) = std::sync::mpsc::channel();
         if let Some(tray) = startup.tray.as_mut() {
             tray.attach();
         }
         let (repaint, system_dark) = (startup.repaint, startup.system_dark);
         let _ = repaint;
+        let last_synced_config = config.clone();
+        let network_revision = if startup.settings.role == Some(AppRole::Host) {
+            initial_network_revision()
+        } else {
+            0
+        };
+        fastframe_file::mark_ui_thread();
 
         Ok(Self {
             paths: startup.paths,
@@ -132,6 +174,15 @@ impl WirelessStreamDeckApp {
             signals: startup.signals,
             startup_warning,
             system_dark,
+            network,
+            network_status: "Offline".into(),
+            network_revision,
+            last_synced_config,
+            network_peers: BTreeMap::new(),
+            pending_peers: BTreeMap::new(),
+            pairing_code: None,
+            pairing_expires_at: None,
+            pairing_code_input: String::new(),
         })
     }
 
@@ -145,12 +196,494 @@ impl WirelessStreamDeckApp {
         self.save_status = self.t("Save queued");
     }
 
+    fn restart_network(&mut self) {
+        self.network = None;
+        self.network_peers.clear();
+        self.pending_peers.clear();
+        let Some(role) = self.settings.role else {
+            self.network_status = self.t("Offline workspace");
+            return;
+        };
+        if role == AppRole::Host && self.network_revision == 0 {
+            self.network_revision = initial_network_revision();
+        }
+        match NetworkWorker::new(
+            &self.paths,
+            &self.settings,
+            vec![self.settings.virtual_model.clone()],
+            role,
+        ) {
+            Ok(worker) => {
+                self.network = Some(worker);
+                self.network_status = self.t("Connecting");
+            }
+            Err(error) => {
+                self.network_status = error.clone();
+                self.startup_warning = Some(error);
+            }
+        }
+    }
+
+    fn sync_network_config(&mut self) {
+        let Some(network) = self.network.as_ref() else {
+            return;
+        };
+        let next_revision = self.network_revision.saturating_add(1);
+        let result = match self.settings.role {
+            Some(AppRole::Host) => network.send(
+                "*",
+                Message::ConfigSnapshot {
+                    config: self.config.clone(),
+                    revision: next_revision,
+                },
+            ),
+            Some(AppRole::User) => {
+                let changes = config_changes(&self.last_synced_config, &self.config);
+                let Some(host) = network.host_public_key() else {
+                    return;
+                };
+                if changes.is_empty() {
+                    return;
+                }
+                network.send(
+                    host,
+                    Message::ConfigPatch {
+                        changes,
+                        revision: next_revision,
+                    },
+                )
+            }
+            Some(AppRole::Client) | None => return,
+        };
+        match result {
+            Ok(()) => {
+                self.network_revision = next_revision;
+                self.last_synced_config = self.config.clone();
+                if self.settings.role == Some(AppRole::Host)
+                    && let Err(error) = network.store_config(&self.config, next_revision)
+                {
+                    self.network_status = error.clone();
+                    log::warn!("could not queue encrypted configuration storage: {error}");
+                }
+            }
+            Err(error) => {
+                self.network_status = error.clone();
+                log::warn!("could not synchronize configuration: {error}");
+            }
+        }
+    }
+
+    fn handle_network_update(&mut self, update: NetworkUpdate) {
+        match update {
+            NetworkUpdate::RoomReady(room) => {
+                self.network_status = format!("Room {}", room.room_id);
+            }
+            NetworkUpdate::PairingReady {
+                code,
+                code_hash,
+                expires_at,
+            } => {
+                log::info!("created pairing code hash {code_hash}");
+                self.pairing_code = Some(code);
+                self.pairing_expires_at = Some(expires_at);
+                self.network_status = self.t("Pairing code ready");
+            }
+            NetworkUpdate::Error(error) => {
+                self.network_status = error.clone();
+                log::warn!("network error: {error}");
+            }
+            NetworkUpdate::Session(event) => self.handle_session_event(event),
+        }
+    }
+
+    fn handle_session_event(&mut self, event: SessionEvent) {
+        match event {
+            SessionEvent::Connected => self.network_status = self.t("Transport connected"),
+            SessionEvent::Joined => {
+                self.network_status = self.t("Connected");
+                if self.settings.role != Some(AppRole::Client) {
+                    self.sync_network_config();
+                }
+            }
+            SessionEvent::Message { from, message } => {
+                self.handle_network_message(from, message);
+            }
+            SessionEvent::Asset { sha256, bytes } => {
+                if let Err(error) = self.save_received_asset(&sha256, bytes.clone()) {
+                    self.startup_warning = Some(error.clone());
+                    log::warn!("could not store synchronized asset {sha256}: {error}");
+                } else if self.settings.role == Some(AppRole::Host) {
+                    self.send_network_asset("*", sha256, bytes);
+                }
+            }
+            SessionEvent::PresenceState(_) => {
+                self.network_status = self.t("Presence updated");
+            }
+            SessionEvent::PresenceDiff(_) => {}
+            SessionEvent::Reconnecting(delay) => {
+                self.network_status = format!("{} {delay:?}", self.t("Reconnecting"));
+            }
+            SessionEvent::Closed => self.network_status = self.t("Offline"),
+            SessionEvent::Error(error) => {
+                self.network_status = error.clone();
+                log::warn!("secure session error: {error}");
+            }
+        }
+    }
+
+    fn handle_network_message(&mut self, from: String, message: Message) {
+        let Some(role) = self.settings.role else {
+            return;
+        };
+        if role == AppRole::Host
+            && !self.network_peers.contains_key(&from)
+            && !matches!(&message, Message::Hello { .. })
+        {
+            log::warn!("ignored network message from unapproved device {from}");
+            return;
+        }
+        match (role, message) {
+                (
+                    AppRole::Host,
+                    Message::Hello {
+                        role: peer_role,
+                        device_name,
+                        deck_models,
+                        public_key,
+                        app_version,
+                    },
+                ) => {
+                    let second_host = peer_role == Role::Host;
+                    let incompatible = app_version != env!("CARGO_PKG_VERSION");
+                    if public_key != from {
+                        self.startup_warning = Some("Hello sender identity did not match".into());
+                        return;
+                    }
+                    if second_host || incompatible {
+                        let reason = if second_host {
+                            "second host"
+                        } else {
+                            "version"
+                        };
+                        self.send_network_message(&from, Message::Reject { reason: reason.into() });
+                        return;
+                    }
+                    if self.network_peers.contains_key(&from) {
+                        self.welcome_network_peer(&from, peer_role);
+                    } else {
+                        self.pending_peers.insert(
+                            from.clone(),
+                            PendingPeer {
+                                role: peer_role,
+                                device_name,
+                                deck_models,
+                                app_version,
+                            },
+                        );
+                        self.network_status = self.t("Device approval required");
+                        self.push_event_log(format!(
+                            "approval required for {} ({peer_role:?})",
+                            self.pending_peers[&from].device_name
+                        ));
+                    }
+                }
+                (AppRole::Host, Message::ConfigSnapshotRequest) => {
+                    self.send_network_message(
+                        &from,
+                        Message::ConfigSnapshot {
+                            config: self.config.clone(),
+                            revision: self.network_revision,
+                        },
+                    );
+                }
+                (AppRole::Host, Message::ConfigPatch { changes, revision }) => {
+                    match apply_config_changes(&mut self.config, changes) {
+                        Ok(report) if report.changed() => {
+                            self.network_revision = self.network_revision.max(revision);
+                            self.last_synced_config = self.config.clone();
+                            self.request_missing_assets_from(Some(&from));
+                            self.render_dirty = true;
+                            self.queue_config_save();
+                        }
+                        Ok(_) => self.network_revision = self.network_revision.max(revision),
+                        Err(error) => {
+                            self.network_status = error.to_string();
+                            log::warn!("rejected invalid config patch from {from}: {error}");
+                        }
+                    }
+                }
+                (AppRole::Host, Message::AssetRequest { sha256 }) => {
+                    if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
+                        self.send_network_asset(&from, sha256, bytes);
+                    } else {
+                        log::warn!("asset {sha256} requested by {from} is not available");
+                    }
+                }
+                (AppRole::Host, Message::KeyEvent {
+                    deck_id,
+                    key,
+                    pressed,
+                    timestamp_ms,
+                }) => {
+                    self.push_event_log(format!(
+                        "{from}: deck {deck_id} key {key} {} at {timestamp_ms}",
+                        if pressed { "down" } else { "up" }
+                    ));
+                    self.send_network_message(
+                        &from,
+                        Message::ActionResult {
+                            request_id: format!("{from}:{timestamp_ms}:{key}"),
+                            status: ActionResultStatus::Ok,
+                            message: Some("input received".into()),
+                        },
+                    );
+                }
+                (AppRole::Host, Message::DialEvent {
+                    deck_id,
+                    dial,
+                    rotation,
+                    pressed,
+                    timestamp_ms,
+                }) => self.push_event_log(format!(
+                    "{from}: deck {deck_id} dial {dial}, rotate {rotation:?}, pressed {pressed:?}, at {timestamp_ms}"
+                )),
+                (AppRole::Host, Message::TouchEvent {
+                    deck_id,
+                    kind,
+                    x,
+                    y,
+                    end_x,
+                    end_y,
+                    timestamp_ms,
+                }) => self.push_event_log(format!(
+                    "{from}: deck {deck_id} touch {kind} {x},{y} -> {end_x:?},{end_y:?} at {timestamp_ms}"
+                )),
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::ConfigSnapshot { config, revision },
+                ) => {
+                    self.network_revision = revision;
+                    let authoritative = config;
+                    let mut merged = authoritative.clone();
+                    let _ = merged.merge_from(&self.config);
+                    self.config = merged;
+                    self.last_synced_config = authoritative;
+                    self.ensure_selection();
+                    self.render_dirty = true;
+                    self.queue_config_save();
+                    self.request_missing_assets_from(None);
+                }
+                (
+                    AppRole::Client | AppRole::User,
+                    Message::ConfigPatch { changes, revision },
+                ) => {
+                    let mut authoritative = self.last_synced_config.clone();
+                    let mut merged = self.config.clone();
+                    match (
+                        apply_config_changes(&mut authoritative, changes.clone()),
+                        apply_config_changes(&mut merged, changes),
+                    ) {
+                        (Ok(_), Ok(report)) => {
+                            self.last_synced_config = authoritative;
+                            self.config = merged;
+                            self.network_revision = self.network_revision.max(revision);
+                            if report.changed() {
+                                self.render_dirty = true;
+                                self.queue_config_save();
+                                self.request_missing_assets_from(None);
+                            }
+                        }
+                        (_, Err(error)) | (Err(error), _) => {
+                            self.network_status = error.to_string();
+                            log::warn!("rejected host config patch: {error}");
+                        }
+                    }
+                },
+                (AppRole::Client | AppRole::User, Message::Welcome { config_revision, .. }) => {
+                    self.network_revision = self.network_revision.max(config_revision);
+                    self.network_status = self.t("Paired");
+                }
+                (AppRole::Client | AppRole::User, Message::Reject { reason }) => {
+                    self.network_status = format!("{}: {reason}", self.t("Connection rejected"));
+                    self.startup_warning = Some(self.network_status.clone());
+                }
+                (AppRole::Client | AppRole::User, Message::Kick) => {
+                    self.network_status = self.t("Removed from room");
+                    self.startup_warning = Some(self.network_status.clone());
+                }
+                (AppRole::Client | AppRole::User, Message::ActionResult {
+                    status,
+                    message,
+                    ..
+                }) => self.push_event_log(format!("{status:?}: {}", message.unwrap_or_default())),
+                (AppRole::Client | AppRole::User, Message::AssetRequest { sha256 }) => {
+                    if let Some(bytes) = self.asset_bytes_by_sha(&sha256) {
+                        self.send_network_asset(&from, sha256, bytes);
+                    }
+                }
+                (_, message) => {
+                    log::debug!("unhandled network message from {from}: {message:?}");
+                }
+            }
+    }
+
+    fn send_network_message(&self, recipient: &str, message: Message) {
+        let Some(network) = self.network.as_ref() else {
+            return;
+        };
+        if let Err(error) = network.send(recipient, message) {
+            log::warn!("could not send network message to {recipient}: {error}");
+        }
+    }
+
+    fn welcome_network_peer(&mut self, device_id: &str, role: Role) {
+        self.network_peers.insert(device_id.to_owned(), role);
+        self.send_network_message(
+            device_id,
+            Message::Welcome {
+                role,
+                user_level: None,
+                config_revision: self.network_revision,
+            },
+        );
+        self.send_network_message(
+            device_id,
+            Message::ConfigSnapshot {
+                config: self.config.clone(),
+                revision: self.network_revision,
+            },
+        );
+        self.request_missing_assets_from(Some(device_id));
+    }
+
+    fn approve_pending_peer(&mut self, device_id: &str) {
+        if let Some(peer) = self.pending_peers.remove(device_id) {
+            self.push_event_log(format!("approved {}", peer.device_name));
+            self.welcome_network_peer(device_id, peer.role);
+        }
+    }
+
+    fn reject_pending_peer(&mut self, device_id: &str) {
+        if let Some(peer) = self.pending_peers.remove(device_id) {
+            self.push_event_log(format!("rejected {}", peer.device_name));
+            self.send_network_message(
+                device_id,
+                Message::Reject {
+                    reason: "host rejected device".into(),
+                },
+            );
+        }
+    }
+
+    fn send_network_asset(&self, recipient: &str, sha256: String, bytes: Vec<u8>) {
+        let Some(network) = self.network.as_ref() else {
+            return;
+        };
+        if let Err(error) = network.send_asset(recipient, sha256, bytes) {
+            log::warn!("could not send network asset: {error}");
+        }
+    }
+
+    fn push_event_log(&mut self, event: String) {
+        self.event_log.push_back(event);
+        while self.event_log.len() > MAX_EVENTS {
+            self.event_log.pop_front();
+        }
+    }
+
+    fn configured_assets(&self) -> BTreeMap<String, Option<String>> {
+        let mut assets = BTreeMap::new();
+        for profile in &self.config.profiles {
+            for page in &profile.pages {
+                for key in page.keys.values() {
+                    remember_asset(&mut assets, key.appearance.image.as_ref());
+                    for state in &key.states {
+                        remember_asset(&mut assets, state.appearance.image.as_ref());
+                    }
+                }
+                for dial in page.dials.values() {
+                    remember_asset(&mut assets, dial.appearance.image.as_ref());
+                }
+                if let Some(strip) = page.touchstrip.as_ref() {
+                    for segment in &strip.segments {
+                        remember_asset(&mut assets, segment.appearance.image.as_ref());
+                    }
+                }
+            }
+        }
+        assets
+    }
+
+    fn request_missing_assets_from(&self, requested_from: Option<&str>) {
+        let recipient = requested_from.or_else(|| {
+            self.network
+                .as_ref()
+                .and_then(NetworkWorker::host_public_key)
+        });
+        let Some(recipient) = recipient else {
+            return;
+        };
+        for (sha256, file_name) in self.configured_assets() {
+            let exists = file_name
+                .as_ref()
+                .is_some_and(|name| self.pending_assets.contains_key(name))
+                || file_name
+                    .as_ref()
+                    .is_some_and(|name| self.paths.assets_dir().join(name).is_file());
+            if !exists {
+                self.send_network_message(
+                    recipient,
+                    Message::AssetRequest {
+                        sha256: sha256.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    fn asset_bytes_by_sha(&self, sha256: &str) -> Option<Vec<u8>> {
+        let file_name = self
+            .configured_assets()
+            .get(sha256)
+            .and_then(Clone::clone)?;
+        let bytes = self
+            .pending_assets
+            .get(&file_name)
+            .cloned()
+            .or_else(|| fs::read(self.paths.assets_dir().join(file_name)).ok())?;
+        let actual = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        (actual == sha256).then_some(bytes)
+    }
+
+    fn save_received_asset(&mut self, sha256: &str, bytes: Vec<u8>) -> Result<(), String> {
+        let file_name = self
+            .configured_assets()
+            .get(sha256)
+            .and_then(Clone::clone)
+            .ok_or_else(|| {
+                "asset was not referenced by the synchronized configuration".to_owned()
+            })?;
+        self.pending_assets.insert(file_name.clone(), bytes.clone());
+        self.queue_write(
+            "asset",
+            self.paths.assets_dir().join(file_name),
+            bytes,
+            Access::Default,
+        );
+        self.render_dirty = true;
+        Ok(())
+    }
+
     fn mark_settings_dirty(&mut self) {
         self.settings_dirty_at = Some(Instant::now());
         self.save_status = self.t("Save queued");
     }
 
     fn queue_config_save(&mut self) {
+        self.sync_network_config();
         match self.config.to_json() {
             Ok(bytes) => self.queue_write(
                 "configuration",
@@ -205,6 +738,14 @@ impl WirelessStreamDeckApp {
     }
 
     fn process_background(&mut self, ctx: &egui::Context) {
+        let network_updates = self
+            .network
+            .as_mut()
+            .map(NetworkWorker::poll)
+            .unwrap_or_default();
+        for update in network_updates {
+            self.handle_network_update(update);
+        }
         for failure in self.save_failures.try_iter() {
             self.save_status = self.t("Saving failed; try again");
             log::warn!("could not save {failure}");
@@ -384,6 +925,14 @@ impl WirelessStreamDeckApp {
             Ok(_) => {}
             Err(error) => self.startup_warning = Some(error.to_string()),
         }
+        match self.virtual_deck.poll_events(Duration::ZERO) {
+            Ok(events) => {
+                for event in events {
+                    self.forward_deck_event("local-virtual-deck", event);
+                }
+            }
+            Err(error) => self.startup_warning = Some(error.to_string()),
+        }
     }
 
     fn handle_dropped_file(&mut self, ctx: &egui::Context) {
@@ -447,6 +996,7 @@ impl WirelessStreamDeckApp {
             Screen::Editor
         };
         self.mark_settings_dirty();
+        self.restart_network();
     }
 
     fn refresh_tray_labels(&mut self) {
@@ -542,10 +1092,20 @@ impl WirelessStreamDeckApp {
                 self.screen = Screen::Settings;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.pending_peers.is_empty() {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        format!(
+                            "{}: {}",
+                            self.t("Pending devices"),
+                            self.pending_peers.len()
+                        ),
+                    );
+                }
                 if ui.button(self.t("Save")).clicked() {
                     self.save_all();
                 }
-                ui.label(self.t("Offline workspace"));
+                ui.label(&self.network_status);
                 if !self.save_status.is_empty() {
                     ui.label(&self.save_status);
                 }
@@ -969,13 +1529,95 @@ impl WirelessStreamDeckApp {
     fn push_virtual_event(&mut self, event: DeckEvent) {
         match self.virtual_deck.push_event(event) {
             Ok(()) => {
-                self.event_log.push_back(format!("{event:?}"));
-                while self.event_log.len() > MAX_EVENTS {
-                    self.event_log.pop_front();
-                }
+                self.push_event_log(format!("{event:?}"));
             }
             Err(error) => self.startup_warning = Some(error.to_string()),
         }
+    }
+
+    fn forward_deck_event(&mut self, deck_id: &str, event: DeckEvent) {
+        if self.settings.role != Some(AppRole::Client) && self.settings.role != Some(AppRole::User)
+        {
+            return;
+        }
+        let host = self
+            .network
+            .as_ref()
+            .and_then(NetworkWorker::host_public_key)
+            .map(str::to_owned);
+        let Some(host) = host else {
+            return;
+        };
+        let timestamp_ms = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        let Ok(timestamp_ms) = i64::try_from(timestamp_ms) else {
+            return;
+        };
+        let message = match event {
+            DeckEvent::KeyDown(key) | DeckEvent::KeyUp(key) => Message::KeyEvent {
+                deck_id: deck_id.into(),
+                key,
+                pressed: matches!(event, DeckEvent::KeyDown(_)),
+                timestamp_ms,
+            },
+            DeckEvent::DialDown(dial) | DeckEvent::DialUp(dial) => Message::DialEvent {
+                deck_id: deck_id.into(),
+                dial,
+                rotation: None,
+                pressed: Some(matches!(event, DeckEvent::DialDown(_))),
+                timestamp_ms,
+            },
+            DeckEvent::DialRotate { dial, delta } => Message::DialEvent {
+                deck_id: deck_id.into(),
+                dial,
+                rotation: Some(delta),
+                pressed: None,
+                timestamp_ms,
+            },
+            DeckEvent::TouchPointDown(point) | DeckEvent::TouchPointUp(point) => {
+                Message::TouchEvent {
+                    deck_id: deck_id.into(),
+                    kind: if matches!(event, DeckEvent::TouchPointDown(_)) {
+                        "touch_point_down"
+                    } else {
+                        "touch_point_up"
+                    }
+                    .into(),
+                    x: u16::from(point),
+                    y: 0,
+                    end_x: None,
+                    end_y: None,
+                    timestamp_ms,
+                }
+            }
+            DeckEvent::TouchPress(position) => Message::TouchEvent {
+                deck_id: deck_id.into(),
+                kind: "tap".into(),
+                x: position.x,
+                y: position.y,
+                end_x: None,
+                end_y: None,
+                timestamp_ms,
+            },
+            DeckEvent::TouchLongPress(position) => Message::TouchEvent {
+                deck_id: deck_id.into(),
+                kind: "long".into(),
+                x: position.x,
+                y: position.y,
+                end_x: None,
+                end_y: None,
+                timestamp_ms,
+            },
+            DeckEvent::TouchSwipe { from, to } => Message::TouchEvent {
+                deck_id: deck_id.into(),
+                kind: "swipe".into(),
+                x: from.x,
+                y: from.y,
+                end_x: Some(to.x),
+                end_y: Some(to.y),
+                timestamp_ms,
+            },
+        };
+        self.send_network_message(&host, message);
     }
 
     fn show_settings(&mut self, ui: &mut egui::Ui) {
@@ -993,7 +1635,13 @@ impl WirelessStreamDeckApp {
                     .clicked()
                 {
                     self.settings.role = Some(role);
+                    self.screen = if role == AppRole::Client {
+                        Screen::VirtualDeck
+                    } else {
+                        Screen::Editor
+                    };
                     self.mark_settings_dirty();
+                    self.restart_network();
                 }
             }
         });
@@ -1048,6 +1696,121 @@ impl WirelessStreamDeckApp {
             }
         });
         ui.separator();
+        ui.heading(self.t("Networking"));
+        ui.label(format!("{}: {}", self.t("Status"), self.network_status));
+        if let Some(room) = self.network.as_ref().and_then(NetworkWorker::room) {
+            ui.label(format!("{}: {}", self.t("Room"), room.room_id));
+        }
+        let mut network_changed = false;
+        network_changed |= ui
+            .text_edit_singleline(&mut self.settings.network.device_name)
+            .on_hover_text(self.t("Device name"))
+            .changed();
+        network_changed |= ui
+            .text_edit_singleline(&mut self.settings.network.api_base_url)
+            .on_hover_text(self.t("API base URL"))
+            .changed();
+        network_changed |= ui
+            .text_edit_singleline(&mut self.settings.network.supabase_url)
+            .on_hover_text(self.t("Supabase project URL"))
+            .changed();
+        let anon_key_hint = self.t("Supabase anon key");
+        network_changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut self.settings.network.anon_key)
+                    .password(true)
+                    .hint_text(anon_key_hint),
+            )
+            .changed();
+        if network_changed {
+            self.mark_settings_dirty();
+        }
+        ui.horizontal(|ui| {
+            if ui.button(self.t("Connect")).clicked() {
+                self.restart_network();
+            }
+            match self.settings.role {
+                Some(AppRole::Host) => {
+                    if ui.button(self.t("Create room")).clicked() {
+                        match self.network.as_ref().map(NetworkWorker::create_room) {
+                            Some(Ok(())) => self.network_status = self.t("Creating room"),
+                            Some(Err(error)) => self.network_status = error,
+                            None => self.network_status = self.t("Networking unavailable"),
+                        }
+                    }
+                    if ui.button(self.t("Generate pairing code")).clicked() {
+                        match self
+                            .network
+                            .as_ref()
+                            .map(NetworkWorker::create_pairing_code)
+                        {
+                            Some(Ok(())) => self.network_status = self.t("Generating code"),
+                            Some(Err(error)) => self.network_status = error,
+                            None => self.network_status = self.t("Networking unavailable"),
+                        }
+                    }
+                }
+                Some(AppRole::Client | AppRole::User) => {
+                    ui.text_edit_singleline(&mut self.pairing_code_input);
+                    if ui.button(self.t("Pair")).clicked() {
+                        match self
+                            .network
+                            .as_ref()
+                            .map(|network| network.join_with_code(&self.pairing_code_input))
+                        {
+                            Some(Ok(())) => self.network_status = self.t("Pairing"),
+                            Some(Err(error)) => self.network_status = error,
+                            None => self.network_status = self.t("Networking unavailable"),
+                        }
+                    }
+                }
+                None => {}
+            }
+        });
+        if let Some(code) = self.pairing_code.as_deref() {
+            ui.heading(code);
+            if let Some(expires_at) = self.pairing_expires_at.as_deref() {
+                ui.label(format!("{}: {expires_at}", self.t("Expires")));
+            }
+        }
+        if self.settings.role == Some(AppRole::Host) {
+            let pending = self
+                .pending_peers
+                .iter()
+                .map(|(device_id, peer)| {
+                    (
+                        device_id.clone(),
+                        peer.device_name.clone(),
+                        peer.role,
+                        peer.deck_models.clone(),
+                        peer.app_version.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut decision = None;
+            for (device_id, device_name, role, deck_models, app_version) in pending {
+                ui.group(|ui| {
+                    ui.heading(format!("{device_name} ({role:?})"));
+                    ui.label(format!("{deck_models:?}, v{app_version}"));
+                    ui.horizontal(|ui| {
+                        if ui.button(self.t("Allow")).clicked() {
+                            decision = Some((device_id.clone(), true));
+                        }
+                        if ui.button(self.t("Reject")).clicked() {
+                            decision = Some((device_id, false));
+                        }
+                    });
+                });
+            }
+            if let Some((device_id, approved)) = decision {
+                if approved {
+                    self.approve_pending_peer(&device_id);
+                } else {
+                    self.reject_pending_peer(&device_id);
+                }
+            }
+        }
+        ui.separator();
         ui.label(format!("{}: {}", self.t("Page"), self.paths.mode));
         ui.label(format!("config: {}", self.config_store.path().display()));
         ui.label(format!(
@@ -1089,6 +1852,14 @@ impl eframe::App for WirelessStreamDeckApp {
     fn on_exit(&mut self) {
         self.flush();
     }
+}
+
+#[derive(Clone, Debug)]
+struct PendingPeer {
+    role: Role,
+    device_name: String,
+    deck_models: Vec<DeckModel>,
+    app_version: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1337,6 +2108,22 @@ fn touch_revision(revision: &mut Rev) {
     revision.updated_by = DeviceId::from("local-editor");
 }
 
+fn append_warning(slot: &mut Option<String>, warning: impl Into<String>) {
+    let warning = warning.into();
+    if let Some(existing) = slot.as_mut() {
+        existing.push_str("; ");
+        existing.push_str(&warning);
+    } else {
+        *slot = Some(warning);
+    }
+}
+
+fn remember_asset(assets: &mut BTreeMap<String, Option<String>>, asset: Option<&AssetReference>) {
+    if let Some(asset) = asset {
+        assets.insert(asset.sha256.clone(), asset.file_name.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fastframe_dirs::Dirs;
@@ -1399,5 +2186,100 @@ mod tests {
         );
         let settings = app.paths.load_settings().unwrap().unwrap();
         assert_eq!(settings.locale, Locale::German);
+    }
+
+    #[test]
+    fn host_queues_a_new_device_until_explicitly_approved() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        app.handle_network_message(
+            "client-key".into(),
+            Message::Hello {
+                role: Role::Client,
+                device_name: "Pi".into(),
+                deck_models: vec![DeckModel::Mini],
+                public_key: "client-key".into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+            },
+        );
+        assert!(app.pending_peers.contains_key("client-key"));
+        assert!(!app.network_peers.contains_key("client-key"));
+
+        let profile_id = app.config.active_profile;
+        let page_id = app.config.active_profile().unwrap().home;
+        app.handle_network_message(
+            "client-key".into(),
+            Message::ConfigPatch {
+                changes: vec![wsd_net::ConfigChange::Key {
+                    profile_id,
+                    page_id,
+                    index: 0,
+                    key: Key {
+                        appearance: wsd_core::KeyAppearance {
+                            title: "not approved".into(),
+                            ..wsd_core::KeyAppearance::default()
+                        },
+                        rev: Rev::new(9, OffsetDateTime::now_utc(), DeviceId::from("client-key")),
+                        ..Key::default()
+                    },
+                }],
+                revision: 1,
+            },
+        );
+        assert!(
+            !app.config.active_profile().unwrap().pages[0]
+                .keys
+                .contains_key(&0)
+        );
+
+        app.approve_pending_peer("client-key");
+        assert!(!app.pending_peers.contains_key("client-key"));
+        assert_eq!(app.network_peers.get("client-key"), Some(&Role::Client));
+    }
+
+    #[test]
+    fn user_keeps_newer_local_work_when_a_host_snapshot_arrives() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        app.settings.role = Some(AppRole::User);
+        let authoritative = app.config.clone();
+        let profile_id = app.config.active_profile;
+        let page_id = app.config.active_profile().unwrap().home;
+        let local_rev = Rev::new(3, OffsetDateTime::now_utc(), DeviceId::from("local-user"));
+        app.config.active_profile_mut().unwrap().pages[0]
+            .keys
+            .insert(
+                0,
+                Key {
+                    appearance: wsd_core::KeyAppearance {
+                        title: "Offline edit".into(),
+                        ..wsd_core::KeyAppearance::default()
+                    },
+                    rev: local_rev,
+                    ..Key::default()
+                },
+            );
+
+        app.handle_network_message(
+            "host-key".into(),
+            Message::ConfigSnapshot {
+                config: authoritative,
+                revision: 4,
+            },
+        );
+
+        assert_eq!(
+            app.config
+                .profiles
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .unwrap()
+                .page(page_id)
+                .unwrap()
+                .keys[&0]
+                .appearance
+                .title,
+            "Offline edit"
+        );
     }
 }

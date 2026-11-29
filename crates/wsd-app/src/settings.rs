@@ -45,11 +45,38 @@ pub enum ThemePreference {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct NetworkSettings {
+    pub api_base_url: String,
+    pub supabase_url: String,
+    pub anon_key: String,
+    pub device_name: String,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            api_base_url: option_env!("WSD_API_BASE").unwrap_or_default().to_owned(),
+            supabase_url: option_env!("WSD_SUPABASE_URL")
+                .unwrap_or_default()
+                .to_owned(),
+            anon_key: option_env!("WSD_SUPABASE_ANON_KEY")
+                .unwrap_or_default()
+                .to_owned(),
+            device_name: std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .unwrap_or_else(|_| "Wireless Stream Deck".into()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub role: Option<AppRole>,
     pub locale: Locale,
     pub theme: ThemePreference,
     pub virtual_model: DeckModel,
+    pub network: NetworkSettings,
 }
 
 impl Default for AppSettings {
@@ -59,6 +86,7 @@ impl Default for AppSettings {
             locale: Locale::detect(),
             theme: ThemePreference::System,
             virtual_model: DeckModel::Mk2,
+            network: NetworkSettings::default(),
         }
     }
 }
@@ -101,6 +129,16 @@ impl AppPaths {
     #[must_use]
     pub fn assets_dir(&self) -> PathBuf {
         self.dirs.config.join("assets")
+    }
+
+    #[must_use]
+    pub fn identity_file(&self) -> PathBuf {
+        self.dirs.config.join("identity.key")
+    }
+
+    #[must_use]
+    pub fn room_file(&self) -> PathBuf {
+        self.dirs.config.join("room.json")
     }
 
     #[must_use]
@@ -186,6 +224,7 @@ mod tests {
             locale: Locale::German,
             theme: ThemePreference::Dark,
             virtual_model: DeckModel::Plus,
+            network: NetworkSettings::default(),
         };
         let bytes = AppPaths::encode_settings(&settings).unwrap();
         assert_eq!(

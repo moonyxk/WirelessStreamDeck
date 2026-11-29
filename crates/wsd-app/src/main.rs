@@ -1,5 +1,7 @@
 mod app;
+mod headless;
 mod i18n;
+mod network;
 mod settings;
 mod theme;
 
@@ -38,6 +40,12 @@ struct Cli {
         help = "Number of seconds to read Stream Deck input during --deck-test"
     )]
     deck_test_seconds: u64,
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(String),
+        help = "Resolve a six-digit pairing code in headless mode"
+    )]
+    pair_code: Option<String>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -97,13 +105,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
 
-    if cli.headless {
-        println!(
-            "Wireless Stream Deck {} is running in headless mode.",
-            env!("CARGO_PKG_VERSION")
+    if cli.headless || should_start_headless() {
+        let result = headless::run_headless(
+            &paths,
+            settings,
+            headless::HeadlessOptions {
+                pair_code: cli.pair_code,
+            },
         );
         drop(instance);
-        return Ok(());
+        return result;
+    }
+
+    fn should_start_headless() -> bool {
+        cfg!(target_os = "linux")
+            && std::env::var_os("DISPLAY").is_none()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
     }
 
     let tray_signals = signals;
