@@ -15,7 +15,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M4 | Rechte-System | ✅ fertig |
 | M5 | Basis-Aktionen | ✅ fertig |
 | M6 | Integrationen | ✅ fertig |
-| M7 | Plugins, Auto-Update, Autostart | 🚧 in Arbeit |
+| M7 | Plugins, Auto-Update, Autostart | ✅ fertig |
 
 ## Abhängigkeiten
 ```
@@ -167,3 +167,6 @@ Die N→N+1-Lösung wird mit einem signierten lokalen Fixture-Feed sowie
 standardisierten, updater-kompatiblen Paketnamen automatisiert geprüft; die
 echte GitHub-/Installer-Übergabe wird beim ersten Release-Dry-Run bzw. durch
 den Projektinhaber manuell bestätigt.
+
+Lokaler Volltest, Web-Build und `build.yml` sind grün; die Matrix baut Windows
+x64/ARM64, Linux x64/ARM64/ARMv7 und macOS ARM64 erfolgreich.
