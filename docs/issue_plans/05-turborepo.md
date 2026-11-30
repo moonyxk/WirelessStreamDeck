@@ -1,7 +1,7 @@
 # Plan: TurboRepo evaluieren (#5)
 
 - Issue: [#5](https://github.com/moonyxk/WirelessStreamDeck/issues/5)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: umgesetzt (2026-11-30) – Ergebnis: kein Turborepo, siehe `docs/decisions.md` („Monorepo-Tooling“)
 
 ## Ziel
 Entscheiden, ob Turborepo das Repo verbessert. Ergebnis wird dokumentiert, nicht automatisch eingeführt.

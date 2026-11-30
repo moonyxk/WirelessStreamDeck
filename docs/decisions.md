@@ -49,6 +49,7 @@ Antworten aus der Planungsphase (Stand: 2026-11-30). Wer eine Entscheidung ände
 | Docs | Alle Docs in `/docs`, außer README |
 | Lizenz | MIT OR Apache-2.0 |
 | Vorgehen | Meilensteine (siehe [milestones.md](./milestones.md)) |
+| Monorepo-Tooling (#5) | **Kein Turborepo, keine npm-Workspaces.** Cargo-Workspace + `xtask` für Rust, eigenständige npm-Projekte (`web/`, `npm/<paket>/`). Messung 2026-11-30: lokal `web` typecheck 1,0 s, test 1,8 s, build 7,5 s; CI-Job „Web“ 21 s gegenüber „Rust checks“ 301 s und Packaging 135–777 s (Run `46522250143`). Turborepo cached Rust nicht, die npm-Wrapper (#3, #6) werden in CI erzeugt und haben keinen Task-Graph. Wiedervorlage: ab ≥ 2 voneinander abhängigen JS-Paketen mit eigenem Build oder Web-CI > 3 min. Zielstruktur: `web/`, `npm/wireless-stream-deck*`, `npm/wsd-plugin*`, WASM unter `web/public/wasm` (#19). |
 
 ## Ergänzungen der Umsetzung
 | Thema | Entscheidung |

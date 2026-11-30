@@ -11,7 +11,7 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 |---|---|---|---|---|---|
 | 1 | #3 | Headless/Command Line for AnyDistro | [03-tui-client.md](03-tui-client.md) | Feature | Umgesetzt |
 | 2 | #4 | Only-LAN-Verbindung | [04-lan-mode.md](04-lan-mode.md) | Feature (Netzwerk) | Nicht gemacht |
-| 3 | #5 | TurboRepo? | [05-turborepo.md](05-turborepo.md) | Evaluierung | Nicht gemacht |
+| 3 | #5 | TurboRepo? | [05-turborepo.md](05-turborepo.md) | Evaluierung | Umgesetzt |
 | 4 | #6 | Plugins als `.wsd` + Doppelklick-Installation | [06-wsd-plugin-package.md](06-wsd-plugin-package.md) | Feature (Plugins) | Nicht gemacht |
 | 5 | #7 | Nur am PC nutzen (Rolle „Lokal“) | [07-local-role.md](07-local-role.md) | Feature | Nicht gemacht |
 | 6 | #8 | Tray (mit Windows-Start) | [08-tray-autostart.md](08-tray-autostart.md) | Feature | Nicht gemacht |
