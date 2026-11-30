@@ -23,8 +23,10 @@ use wsd_net::{
 };
 
 use crate::network::{NetworkUpdate, NetworkWorker};
-use crate::settings::{AppPaths, AppRole, AppSettings};
+use crate::settings::{AppPaths, AppRole, AppSettings, ThemePreference};
+use crate::theme::{Palette, Tone};
 use crate::update::{UpdateEvent, UpdateWorker};
+use crate::widgets::Status;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
@@ -1932,33 +1934,11 @@ fn render_deck(
         return Ok(());
     };
     if network.is_some_and(|worker| worker.room().is_none()) && state.host_code.is_none() {
-        let labels = state.pairing.labels(layout.key_count);
-        for key in 0..layout.key_count {
-            render_key(
-                deck,
-                renderer,
-                key,
-                width,
-                height,
-                &wsd_core::KeyAppearance {
-                    title: labels[key as usize].clone(),
-                    icon: Some(
-                        if labels[key as usize].starts_with("OK") {
-                            "check"
-                        } else {
-                            "hash"
-                        }
-                        .into(),
-                    ),
-                    ..wsd_core::KeyAppearance::default()
-                },
-                None,
-            )?;
-        }
+        render_pairing_keys(deck, renderer, width, height, &state.pairing)?;
         return Ok(());
     }
     if let Some(code) = state.host_code.as_ref() {
-        render_status_keys(deck, renderer, width, height, "Pair", code)?;
+        render_status_keys(deck, renderer, width, height, "Pair", Status::Waiting, code)?;
         return Ok(());
     }
     if state.show_menu {
@@ -1966,7 +1946,15 @@ fn render_deck(
         return Ok(());
     }
     let Some(profile) = state.config.active_profile() else {
-        render_status_keys(deck, renderer, width, height, "Status", &state.status)?;
+        render_status_keys(
+            deck,
+            renderer,
+            width,
+            height,
+            "Status",
+            headless_status(&state.status),
+            &state.status,
+        )?;
         return Ok(());
     };
     let page = profile
@@ -2065,32 +2053,147 @@ fn is_integration_status(status: &str) -> bool {
         .any(|provider| status.starts_with(provider))
 }
 
+/// The GUI's dark palette, so the deck and the window share one status
+/// language. Status color tints only icons and headings; long text stays
+/// white on the dark key for physical readability.
+fn deck_color(tone: Tone) -> wsd_core::Color {
+    let palette = Palette::for_preference(ThemePreference::Dark, true);
+    let color = match tone {
+        Tone::Neutral => palette.text,
+        tone => palette.tone(tone),
+    };
+    wsd_core::Color {
+        r: color.r(),
+        g: color.g(),
+        b: color.b(),
+        a: 255,
+    }
+}
+
+/// Deck-renderable Lucide icon for the shared status vocabulary.
+fn deck_status_icon(status: Status) -> &'static str {
+    match status {
+        Status::Connected => "circle-check",
+        Status::Waiting => "clock",
+        Status::Error => "circle-alert",
+        Status::Locked => "lock",
+        Status::Unknown | Status::Neutral => "info",
+    }
+}
+
+/// Maps free-form headless status text onto the GUI's status vocabulary.
+fn headless_status(status: &str) -> Status {
+    let status = status.trim().to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| status.contains(word));
+    if has(&[
+        "rejected",
+        "removed",
+        "error",
+        "failed",
+        "could not",
+        "invalid",
+        "denied",
+        "not connected",
+    ]) {
+        Status::Error
+    } else if has(&[
+        "reconnecting",
+        "connecting",
+        "pairing",
+        "restarting",
+        "transport connected",
+    ]) {
+        Status::Waiting
+    } else if has(&["paired", "online", "room ", "config revision"]) {
+        Status::Connected
+    } else {
+        Status::Neutral
+    }
+}
+
+/// A key with a tinted icon and a short caption under it.
+fn icon_key(icon: &str, caption: &str, tone: Tone) -> wsd_core::KeyAppearance {
+    wsd_core::KeyAppearance {
+        title: caption.into(),
+        title_position: wsd_core::TextPosition::Bottom,
+        title_size: 14,
+        text_color: deck_color(tone),
+        icon: Some(icon.into()),
+        ..wsd_core::KeyAppearance::default()
+    }
+}
+
+fn pairing_key_appearance(label: &str, ready: bool) -> wsd_core::KeyAppearance {
+    match label {
+        "" => wsd_core::KeyAppearance::default(),
+        "<" => icon_key("arrow-left", "Delete", Tone::Neutral),
+        ">" => icon_key("chevron-right", "More", Tone::Neutral),
+        label if label.starts_with("OK") => {
+            let entered = label.trim_start_matches("OK").trim();
+            icon_key(
+                "check",
+                if entered.is_empty() { "OK" } else { entered },
+                if ready {
+                    Tone::Connected
+                } else {
+                    Tone::Neutral
+                },
+            )
+        }
+        digit => wsd_core::KeyAppearance {
+            title: digit.into(),
+            title_size: 28,
+            ..wsd_core::KeyAppearance::default()
+        },
+    }
+}
+
+fn render_pairing_keys(
+    deck: &mut impl DeckDevice,
+    renderer: &Renderer,
+    width: u16,
+    height: u16,
+    keypad: &PairingKeypad,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let key_count = deck.layout().key_count;
+    let ready = keypad.entered.len() == 6;
+    for (key, label) in (0..key_count).zip(keypad.labels(key_count)) {
+        render_key(
+            deck,
+            renderer,
+            key,
+            width,
+            height,
+            &pairing_key_appearance(&label, ready),
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 fn render_menu(
     deck: &mut impl DeckDevice,
     renderer: &Renderer,
     width: u16,
     height: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let labels = [
-        "Status",
-        "Bright 25%",
-        "Bright 75%",
-        "Back",
-        "Reset",
-        "Restart",
+    let items = [
+        ("info", "Status", Tone::Neutral),
+        ("moon", "Bright 25%", Tone::Neutral),
+        ("sun", "Bright 75%", Tone::Neutral),
+        ("arrow-left", "Back", Tone::Neutral),
+        ("trash-2", "Reset", Tone::Danger),
+        ("refresh-cw", "Restart", Tone::Warning),
     ];
     for key in 0..deck.layout().key_count {
-        if let Some(label) = labels.get(key as usize) {
+        if let Some((icon, caption, tone)) = items.get(key as usize) {
             render_key(
                 deck,
                 renderer,
                 key,
                 width,
                 height,
-                &wsd_core::KeyAppearance {
-                    title: (*label).into(),
-                    ..wsd_core::KeyAppearance::default()
-                },
+                &icon_key(icon, caption, *tone),
                 None,
             )?;
         } else {
@@ -2106,9 +2209,12 @@ fn render_status_keys(
     width: u16,
     height: u16,
     heading: &str,
-    status: &str,
+    status: Status,
+    detail: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for key in 0..deck.layout().key_count {
+    let key_count = deck.layout().key_count;
+    let lines = wrap_for_keys(detail, usize::from(key_count.saturating_sub(1)).max(1));
+    for key in 0..key_count {
         if key == 0 {
             render_key(
                 deck,
@@ -2116,14 +2222,10 @@ fn render_status_keys(
                 key,
                 width,
                 height,
-                &wsd_core::KeyAppearance {
-                    title: heading.into(),
-                    icon: Some("radio".into()),
-                    ..wsd_core::KeyAppearance::default()
-                },
+                &icon_key(deck_status_icon(status), heading, status.tone()),
                 None,
             )?;
-        } else if key == 1 {
+        } else if let Some(line) = lines.get(usize::from(key - 1)) {
             render_key(
                 deck,
                 renderer,
@@ -2131,7 +2233,7 @@ fn render_status_keys(
                 width,
                 height,
                 &wsd_core::KeyAppearance {
-                    title: status.into(),
+                    title: line.clone(),
                     ..wsd_core::KeyAppearance::default()
                 },
                 None,
@@ -2141,6 +2243,28 @@ fn render_status_keys(
         }
     }
     Ok(())
+}
+
+/// Characters per key that keep the default title size legible.
+const DECK_LINE_CHARS: usize = 9;
+
+/// Splits status text word by word over at most `keys` keys, read left to
+/// right, so long messages stay at a legible size instead of shrinking.
+fn wrap_for_keys(text: &str, keys: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let full = lines.len() >= keys;
+        match lines.last_mut() {
+            Some(line)
+                if full || line.chars().count() + 1 + word.chars().count() <= DECK_LINE_CHARS =>
+            {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 fn render_key(
@@ -2619,6 +2743,137 @@ mod tests {
         for digit in 0..=9 {
             assert!(labels.contains(&digit.to_string()));
         }
+    }
+
+    #[test]
+    fn deck_status_language_uses_renderable_icons() {
+        let renderer = Renderer::new().unwrap();
+        for model in [DeckModel::Mini, DeckModel::Original, DeckModel::Xl] {
+            let mut deck = wsd_deck::VirtualDeck::new("test", model);
+            let (width, height) = deck.layout().image_size.unwrap();
+            for status in [
+                Status::Connected,
+                Status::Waiting,
+                Status::Error,
+                Status::Locked,
+                Status::Unknown,
+                Status::Neutral,
+            ] {
+                render_status_keys(
+                    &mut deck, &renderer, width, height, "Status", status, "Offline",
+                )
+                .unwrap();
+            }
+            render_menu(&mut deck, &renderer, width, height).unwrap();
+            let keypad = PairingKeypad {
+                entered: "123456".into(),
+                ..PairingKeypad::default()
+            };
+            render_pairing_keys(&mut deck, &renderer, width, height, &keypad).unwrap();
+            assert!(deck.key_frame(0).is_some());
+        }
+    }
+
+    /// Writes the headless deck screens as key grids to `WSD_CAPTURE_DIR`.
+    #[test]
+    #[ignore = "writes deck screenshots to WSD_CAPTURE_DIR"]
+    fn deck_capture() {
+        let dir = std::path::PathBuf::from(
+            std::env::var("WSD_CAPTURE_DIR").expect("WSD_CAPTURE_DIR is not set"),
+        );
+        fs::create_dir_all(&dir).unwrap();
+        let renderer = Renderer::new().unwrap();
+        let save = |deck: &wsd_deck::VirtualDeck, name: &str| {
+            let layout = deck.layout();
+            let (width, height) = layout.image_size.unwrap();
+            let (width, height, gap) = (u32::from(width), u32::from(height), 12);
+            let mut grid = image::RgbaImage::from_pixel(
+                u32::from(layout.columns) * (width + gap) + gap,
+                u32::from(layout.rows) * (height + gap) + gap,
+                image::Rgba([0, 0, 0, 255]),
+            );
+            for key in 0..layout.key_count {
+                if let Some(frame) = deck.key_frame(key) {
+                    let column = u32::from(key % layout.columns);
+                    let row = u32::from(key / layout.columns);
+                    image::imageops::overlay(
+                        &mut grid,
+                        frame,
+                        i64::from(gap + column * (width + gap)),
+                        i64::from(gap + row * (height + gap)),
+                    );
+                }
+            }
+            grid.save(dir.join(format!("deck-{name}.png"))).unwrap();
+        };
+        let mut deck = wsd_deck::VirtualDeck::new("capture", DeckModel::Original);
+        let (width, height) = deck.layout().image_size.unwrap();
+        let keypad = PairingKeypad {
+            entered: "4829".into(),
+            ..PairingKeypad::default()
+        };
+        render_pairing_keys(&mut deck, &renderer, width, height, &keypad).unwrap();
+        save(&deck, "pairing");
+        render_status_keys(
+            &mut deck,
+            &renderer,
+            width,
+            height,
+            "Pair",
+            Status::Waiting,
+            "482913",
+        )
+        .unwrap();
+        save(&deck, "host-code");
+        render_menu(&mut deck, &renderer, width, height).unwrap();
+        save(&deck, "menu");
+        for (name, text) in [
+            ("connected", "Paired and online"),
+            ("reconnecting", "Reconnecting in 2s"),
+            ("error", "Rejected: invalid pairing code"),
+            ("offline", "Offline"),
+        ] {
+            render_status_keys(
+                &mut deck,
+                &renderer,
+                width,
+                height,
+                "Status",
+                headless_status(text),
+                text,
+            )
+            .unwrap();
+            save(&deck, &format!("status-{name}"));
+        }
+    }
+
+    #[test]
+    fn long_deck_status_wraps_across_keys_without_losing_words() {
+        assert_eq!(
+            wrap_for_keys("Rejected: invalid pairing code", 5),
+            ["Rejected:", "invalid", "pairing", "code"]
+        );
+        assert_eq!(
+            wrap_for_keys("Paired and online", 5),
+            ["Paired", "and", "online"]
+        );
+        assert_eq!(wrap_for_keys("a b c", 1), ["a b c"]);
+        assert_eq!(
+            wrap_for_keys("Reconnecting in 2s now", 2),
+            ["Reconnecting", "in 2s now"]
+        );
+    }
+
+    #[test]
+    fn headless_status_text_maps_to_shared_vocabulary() {
+        assert_eq!(headless_status("Paired and online"), Status::Connected);
+        assert_eq!(headless_status("Config revision 4"), Status::Connected);
+        assert_eq!(headless_status("Reconnecting in 2s"), Status::Waiting);
+        assert_eq!(headless_status("Transport connected"), Status::Waiting);
+        assert_eq!(headless_status("Rejected: bad code"), Status::Error);
+        assert_eq!(headless_status("Removed from room"), Status::Error);
+        assert_eq!(headless_status("Offline"), Status::Neutral);
+        assert_eq!(headless_status("Host"), Status::Neutral);
     }
 
     #[test]
