@@ -29,3 +29,20 @@ Diese Regeln gelten für jede Person und jede KI, die an diesem Projekt arbeitet
 2. Pro Meilenstein: Aufgaben → kleine Commits → Tests → Docs aktualisieren → Push → CI prüfen
 3. Bei Unklarheiten den Projektinhaber fragen, statt zu raten.
 4. Was der Projektinhaber selbst erledigen muss (Supabase-SQL ausführen, Secrets setzen, Vercel verbinden, Developer-Apps anlegen), wird klar gemeldet und in [supabase.md](./supabase.md) bzw. [vercel.md](./vercel.md) beschrieben.
+
+## Fehlermeldungen und Copilot
+- Nutzer melden Fehler über das Issue-Formular `.github/ISSUE_TEMPLATE/bug_report.yml`
+  (App: Hilfe → „Fehler melden“ bzw. Debug-Fenster → Info, Website-Footer). Die App
+  befüllt nur Version, OS und Rolle vor; Logs kommen als Diagnose-ZIP-Anhang.
+- `.github/workflows/copilot-bug.yml` weist ein Issue mit Label `bug` dem
+  **Copilot Coding Agent** zu, wenn
+  - der Autor `OWNER`, `MEMBER` oder `COLLABORATOR` ist, oder
+  - ein Maintainer (Schreibrecht) das Label `copilot` setzt (Freigabe für Issues von Fremden).
+- Schutz vor Prompt-Injection: Fremde Issues laufen nie automatisch. Der Workflow
+  liest den Issue-Text nicht und führt ihn nie aus; Copilot bekommt die Anweisung,
+  den Text nur als Fehlerbeschreibung zu behandeln.
+- Copilot arbeitet als einzige Ausnahme in einem eigenen Branch und öffnet einen PR.
+  Gemergt wird nur nach Review durch den Projektinhaber.
+- Einrichtung: Secret `COPILOT_ASSIGN_TOKEN` und optional Variable `COPILOT_MODEL`,
+  siehe [build-and-release.md](./build-and-release.md#githubworkflowscopilot-bugyml).
+  Ohne Secret überspringt der Workflow die Zuweisung mit einem Hinweis.

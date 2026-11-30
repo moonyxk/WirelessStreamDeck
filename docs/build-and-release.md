@@ -57,6 +57,22 @@
 - Berechtigungen: `contents: write` für Releases, zusätzlich `id-token: write`
   im npm-Job. Das GitHub-Actions-Secret `NPM_TOKEN` wird nur dort eingelesen.
 
+### `.github/workflows/copilot-bug.yml`
+- **Trigger:** `issues` (`opened`, `labeled`). Weist Bug-Issues dem Copilot
+  Coding Agent zu (REST `POST /repos/{owner}/{repo}/issues/{n}/assignees` mit
+  `copilot-swe-agent[bot]` und `agent_assignment`). Regeln siehe
+  [ai-workflow.md](./ai-workflow.md#fehlermeldungen-und-copilot).
+- Secret `COPILOT_ASSIGN_TOKEN` (Pflicht für die Zuweisung): Personal Access
+  Token des Projektinhabers (Copilot-Abo nötig). Fine-grained PAT für dieses
+  Repo mit *Read* auf Metadata sowie *Read and write* auf Actions, Contents,
+  Issues und Pull requests, oder klassischer PAT mit `repo`. `GITHUB_TOKEN`
+  und GitHub-App-Installationstoken werden von der Copilot-Zuweisung abgelehnt.
+  Fehlt das Secret, endet der Job mit einem Hinweis (kein Fehler).
+- Variable `COPILOT_MODEL` (optional): Modell für Copilot (`agent_assignment.model`).
+  Leer = automatische Modellwahl. Gültige Namen stehen in der Modellauswahl
+  des Copilot Coding Agent; ein unbekannter Name lässt die Zuweisung scheitern.
+- Berechtigungen: `permissions: {}`; der Job nutzt nur das PAT.
+
 ## Build-Matrix
 | Target | Runner | Pakete |
 |---|---|---|
