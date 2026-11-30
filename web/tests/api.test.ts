@@ -118,6 +118,48 @@ test("Supabase accepts the current secret-key environment name", async () => {
   expect(headers.get("Authorization")).toBe("Bearer sb_secret_current");
 });
 
+test("Supabase accepts empty successful minimal responses for pairing writes", async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 201 }));
+  const service = new SupabaseBackend("https://example.supabase.co", "key", fetcher);
+
+  await expect(service.createPair({
+    room_id: roomId,
+    salt_code: pairSalt,
+    payload: pairPayload,
+    expires_at: "2026-11-29T12:10:00.000Z",
+  }, codeHash)).resolves.toBeUndefined();
+  await expect(service.revokePair(roomId, codeHash)).resolves.toBeUndefined();
+  expect(new Headers(fetcher.mock.calls[0][1]?.headers).get("Prefer")).toBe("return=minimal");
+  expect(new Headers(fetcher.mock.calls[1][1]?.headers).get("Prefer")).toBe("return=minimal");
+});
+
+test.each([
+  [200, ""],
+  [200, "not json"],
+  [204, null],
+])("invalid Supabase JSON with status %i produces a controlled backend error", async (status, body) => {
+  const service = new SupabaseBackend(
+    "https://example.supabase.co",
+    "key",
+    async () => new Response(body, { status }),
+  );
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const response = await roomsPost(
+      jsonRequest("http://localhost/api/rooms", { salt, host_pubkey: publicKey, verifier }),
+      { backend: service },
+    );
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "Backend unavailable" });
+    expect(log).toHaveBeenCalledWith(
+      "Wireless Stream Deck backend failed",
+      `Supabase rpc/consume_rate_limit returned invalid JSON (${status})`,
+    );
+  } finally {
+    log.mockRestore();
+  }
+});
+
 describe("room API", () => {
   test("creates a strictly validated room", async () => {
     const response = await roomsPost(

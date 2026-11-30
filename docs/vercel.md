@@ -40,6 +40,8 @@ App oder die Downloads-Seite serialisiert.
   Datenbankfunktion zählt atomar; in Tabellen liegt nur ein SHA-256 der IP.
 - Pairing-Code-Auflösung konsumiert den Code in einem Schritt. Unbekannter und
   abgelaufener Code liefern dieselbe `404 Pairing code not found`.
+- Supabase-Schreibzugriffe mit `return=minimal` benötigen keinen Antwort-Body;
+  ungültiges JSON bei anderen Supabase-Antworten führt zu `502 Backend unavailable`.
 
 - **Rate-Limit** über die Tabelle `rate_limits` in Supabase: 5 Anfragen/min/IP für `GET /api/pair`, 10/min für schreibende Routen.
 - Antworten bei unbekanntem oder abgelaufenem Code sind identisch (`404`), damit nichts verraten wird.

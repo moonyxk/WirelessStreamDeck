@@ -179,10 +179,16 @@ export class SupabaseBackend implements Backend {
         cause: new Error(detail),
       });
     }
-    if (response.status === 204) {
+    if (init.prefer === "return=minimal") {
       return undefined as T;
     }
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch (error) {
+      throw new BackendError(`Supabase ${path} returned invalid JSON (${response.status})`, 502, {
+        cause: error,
+      });
+    }
   }
 }
 
