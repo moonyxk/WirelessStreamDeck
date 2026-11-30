@@ -9,7 +9,7 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 ## Übersicht
 | Aufgaben-Nr. | Issue | Titel | Plan | Art | Status |
 |---|---|---|---|---|---|
-| 1 | #3 | Headless/Command Line for AnyDistro | [03-tui-client.md](03-tui-client.md) | Feature | Nicht gemacht |
+| 1 | #3 | Headless/Command Line for AnyDistro | [03-tui-client.md](03-tui-client.md) | Feature | Umgesetzt |
 | 2 | #4 | Only-LAN-Verbindung | [04-lan-mode.md](04-lan-mode.md) | Feature (Netzwerk) | Nicht gemacht |
 | 3 | #5 | TurboRepo? | [05-turborepo.md](05-turborepo.md) | Evaluierung | Nicht gemacht |
 | 4 | #6 | Plugins als `.wsd` + Doppelklick-Installation | [06-wsd-plugin-package.md](06-wsd-plugin-package.md) | Feature (Plugins) | Nicht gemacht |

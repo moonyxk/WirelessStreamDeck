@@ -55,6 +55,11 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   erzeugt. Sequenzzähler starten aus der aktuellen Unix-Nanosekunde, damit
   ein Neustart nicht die anfängliche Sequenznummer eines laufenden Empfängers
   zurücksetzt.
+- Synchronisierte Asset-Namen müssen eine einzelne lokale Datei ohne `/`,
+  `\`, absoluten Pfad oder `..` ergeben. GUI, Headless und TUI lesen/schreiben
+  Bilder ausschließlich über diese geprüfte Wurzel `assets/`; ein
+  hostgelieferter Dateiname kann damit keine andere lokale Datei überschreiben.
+  Der vorhandene Chunk-Assembler prüft zusätzlich den SHA-256 des Inhalts.
 - Plugins laufen als WASM-Sandbox. M7 erlaubt keine Host-Capabilities und
   stellt keinen Dateisystem-, Netzwerk-, Prozess- oder Eingabezugriff bereit.
   Komponenten sind auf 16 MiB, Store-Speicher auf 32 MiB und Ausführung auf

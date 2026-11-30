@@ -17,6 +17,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M6 | Integrationen | ✅ fertig |
 | M7 | Plugins, Auto-Update, Autostart | ✅ fertig |
 | M8 | UI-Redesign „Modern Control Center“ | ✅ fertig |
+| M9 | TUI-Client + npm-Distribution | ✅ umgesetzt |
 
 ## Abhängigkeiten
 ```
@@ -201,3 +202,17 @@ Aktionen bleiben unverändert. Entscheidungen und Abweichungen vom Plan stehen i
 sind je mindestens einmal abgebildet. Verbleibende Abweichungen vom Zielbild sind
 in `final.md` konkret benannt. `cargo fmt`, Clippy mit `-D warnings`,
 `cargo test --workspace` und `cargo xtask sync-version --check` sind grün.
+
+## M9 – TUI-Client + npm-Distribution
+**Umsetzung**
+- `wsd-app` bietet `gui`, `tui` und optionales `hardware`; der schlanke
+  TUI-Build enthält weder eframe noch Tray/GTK.
+- ratatui/crossterm-TUI mit Pairing, Deck-Raster, Tastatur/Maus, Netzwerkstatus,
+  ActionResult, RenderHint, physischem Deck und lokalem Log.
+- Release-Matrix für Linux-musl, Windows und macOS sowie npm-Launcher und
+  optionale Plattformpakete.
+
+**Abnahme:** `cargo clippy`/Tests für den TUI-Feature-Build, Desktop-Suite,
+npm-Launcher-Tests und versionssynchronisierte Plattformpakete sind grün.
+Die externe Zwei-Geräte-Abnahme gegen einen bereitgestellten Desktop-Host bleibt
+als Betriebsprüfung dokumentiert.

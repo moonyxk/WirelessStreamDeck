@@ -37,6 +37,45 @@ behandelt.
   Text und Lucide-Icons werden mit demselben RGBA-Renderer wie beim
   physischen Deck gezeichnet.
 
+## Terminal-Client (Linux ohne GUI, Windows, macOS)
+
+```bash
+npx wireless-stream-deck tui
+# oder mit bereits bekanntem Host-Code:
+npx wireless-stream-deck tui --pair-code 123456
+```
+
+Das npm-Hauptpaket lädt nur das zum System passende optionale Plattformpaket.
+Die Linux-Binaries sind statisch für musl gebaut, enthalten keinen
+GUI-/GTK-/AppIndicator-Pfad und laufen als reines virtuelles Terminal-Deck ohne
+HID. `hidapi` braucht für Linux-Hardware sonst libudev und wäre damit nicht
+plattformunabhängig; x64/ARM64 für Windows und macOS werden mit `hardware`
+gebaut. Außerdem bleibt der lokale Linux-Build `tui,hardware` für Systeme mit
+libudev verfügbar.
+
+Die TUI ist ausschließlich ein **Client**:
+
+- 6-stelliger Pairing-Code als Terminalformular, Fehler und Wartezustand
+- Deck-Raster aus dem in `settings.json` gespeicherten `virtual_model`
+- Titel, Farbe und Live-Status jeder Taste, abgerundete Pink/Violett-Rahmen
+- Pfeiltasten wählen, Enter/Leertaste oder Maus drücken; `1`–`9`/`0` drücken
+  die ersten zehn Tasten direkt
+- `ActionResult` erscheint unmittelbar mit Erfolgs-/Fehlerstatus; `RenderHint`
+  wechselt Profil und Seite
+- `l` wechselt zwischen Deck und lokalem Log; `q`, Escape oder Strg+C beendet
+- Wenn das Binary mit `hardware` gebaut ist, wird ein angeschlossenes physisches
+  Deck parallel erkannt, gerendert und als Eingabegerät weitergeleitet
+
+Bis #9 umgesetzt ist, verwaltet die TUI genau einen Raum/Host wie der
+bestehende Desktop-Client.
+
+```bash
+cargo build --release -p wsd-app \
+  --no-default-features --features tui,hardware
+```
+
+Ohne das Feature `hardware` läuft weiterhin das virtuelle TUI-Raster ohne HID.
+
 ## Headless-Client (z. B. Raspberry Pi ohne Bildschirm)
 - Start: `wireless-stream-deck --headless` oder automatisch, wenn kein Display gefunden wird (Linux: weder `DISPLAY` noch `WAYLAND_DISPLAY` gesetzt)
 - systemd-Dienst `wireless-stream-deck.service` (im Pi-.deb enthalten, läuft als eigener Benutzer `wsd`, Gruppe `plugdev`)

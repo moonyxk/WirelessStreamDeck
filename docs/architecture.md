@@ -34,8 +34,9 @@ crates/
   wsd-deck/                  # Hardware + virtuelles Deck, Rendering
   wsd-net/                   # Supabase Realtime/REST, Pairing, Presence, Sync
   wsd-actions/               # Aktions-Executor, Integrationen, Plugin-Host
-  wsd-app/                   # Binary `wireless-stream-deck`: GUI + --headless
+  wsd-app/                   # Binary `wireless-stream-deck`: GUI, Headless, TUI
 xtask/                       # cargo xtask sync-version | package <format>
+npm/wireless-stream-deck/    # JS-Launcher + optionale native Plattformpakete
 web/                         # Vercel-Projekt (Landing, Downloads, /api/pair)
 supabase/migrations/         # SQL-Migrationen
 packaging/
@@ -57,7 +58,7 @@ docs/                        # diese Dokumentation
 | `wsd-deck` | elgato-streamdeck, hidapi, image, gif, resvg (Lucide-SVG), ab_glyph | `DeckDevice`-Trait, Hotplug, Rendering |
 | `wsd-net` | tokio, tokio-tungstenite, reqwest (rustls), serde_json | Realtime-Channel, REST, Pairing, Reconnect |
 | `wsd-actions` | enigo (Eingaben), open, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
-| `wsd-app` | eframe/egui, fastframe-*, clap, reqwest | GUI, Headless-Modus, Update/Autostart, Verknüpfung aller Crates |
+| `wsd-app` | eframe/egui, ratatui/crossterm, fastframe-*, clap, reqwest | GUI, Headless-/TUI-Client, Update/Autostart, Verknüpfung aller Crates |
 
 ## Laufzeitmodell
 - **Tokio-Runtime** im Hintergrund für Netzwerk, Deck-I/O und Aktionen. Die egui-UI läuft im Haupt-Thread.
@@ -66,6 +67,11 @@ docs/                        # diese Dokumentation
   und M4-Berechtigungsscopes. Ergebnisse laufen über `std::sync::mpsc` zurück
   in egui bzw. das Headless-Event-Modell.
 - **Headless** (`--headless` oder automatisch ohne Display): kein eframe, nur Backend + Deck-UI (Status/Pairing auf den Tasten).
+- **TUI** (`tui`): Client-only ratatui-Event-Loop. Netzwerkzustand und
+  Protokolltypen werden mit GUI/Headless geteilt; `gui` und `hardware` sind
+  getrennte Cargo-Features. Der Release-Build enthält damit keine GTK-/Tray-
+  Abhängigkeiten. Ein optionaler physischer `DeckRegistry`-Pfad läuft parallel
+  zur virtuellen Terminaldarstellung.
 - Vorhandene UI-Schicht: `settings.json`, lokale `config.json`, ein
   Rollen-Assistent, ein Profil/Seiten-Editor, ein virtuelles Deck und ein
   fastframe-Tray. Speichern wird über `fastframe-file::Writer` vom UI-Thread

@@ -6,6 +6,8 @@
   - `Cargo.toml` → `[workspace.package] version` (alle Crates nutzen `version.workspace = true`)
   - `Cargo.lock` (über `cargo update -w`)
   - `web/package.json` → `version`
+  - `npm/wireless-stream-deck/package.json` → Hauptversion und alle
+    `optionalDependencies`
   - `packaging/linux/*.metainfo.xml` (Flatpak/AppStream `<release>`)
   - `packaging/macos/Info.plist`, `packaging/windows/main.wxs`
 - `cargo xtask sync-version --check` schlägt in der CI fehl, wenn eine Datei nicht passt.
@@ -24,9 +26,13 @@
   Prüfungen und Paket-Builds aus. Release-Aufrufe führen alle Rust-Prüfungen
   und Paket-Builds aus, aber keine Web-Prüfungen.
 - **Jobs:**
-  1. `check` (ubuntu): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask sync-version --check`
-  2. `build` (Matrix, siehe unten): Release-Build + Pakete → `actions/upload-artifact`
-  3. `web` (ubuntu): `npm ci`, Typecheck, Tests und Build in `web/`, unabhängig von `check`
+  1. `check` (ubuntu): Rust-Format/Clippy/Tests, zusätzlicher
+     `tui,hardware`-Build ohne GUI-Abhängigkeiten, npm-Launcher-Tests und
+     Versionsabgleich
+  2. `tui` (bei `build_tui: true`): musl-/Windows-/macOS-Binaries und npm
+     Plattformpakete
+  3. `build` (Matrix, siehe unten): Desktop-Pakete
+  4. `web` (ubuntu): `npm ci`, Typecheck, Tests und Build in `web/`, unabhängig von `check`
 - Cache: `Swatinem/rust-cache`
 - Secrets und Variablen für den Build: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `WSD_API_BASE`, `WSD_ADMIN_PUBKEY` (Repository-Variable oder -Secret; `build.yml` reicht sie als `WSD_SUPABASE_URL`, `WSD_SUPABASE_ANON_KEY`, … weiter, die App bettet sie zur Compile-Zeit per `option_env!` ein)
 - Debug-Modus (F8): Repository-Variable `WSD_ADMIN_PUBKEY` (Standard-Base64,
@@ -46,7 +52,10 @@
   1. `prepare`: Version lesen, SemVer prüfen, sicherstellen, dass der Tag `v<version>` noch **nicht** existiert (sonst Abbruch), ggf. sync-version + Commit
   2. `build`: `uses: ./.github/workflows/build.yml` → alle Paket-Artefakte, ohne Web-Job
   3. `release`: Artefakte laden, `SHA256SUMS.txt` erzeugen, Tag `v<version>` setzen, GitHub-Release (`softprops/action-gh-release`) mit allen Dateien, Release-Notes automatisch aus den Commits seit dem letzten Tag
-- Berechtigungen: `contents: write`
+  4. `publish-npm`: Plattformpakete zuerst, danach `wireless-stream-deck`
+     veröffentlichen; echte Releases mit npm-Provenance
+- Berechtigungen: `contents: write` für Releases, zusätzlich `id-token: write`
+  im npm-Job. Das GitHub-Actions-Secret `NPM_TOKEN` wird nur dort eingelesen.
 
 ## Build-Matrix
 | Target | Runner | Pakete |
@@ -60,6 +69,17 @@
 
 Ubuntu 22.04 wird wegen der älteren glibc genutzt (bessere Kompatibilität mit Raspberry Pi OS / Debian 12).
 
+### TUI-/npm-Matrix
+| Target | Runner | Verteilung |
+|---|---|---|
+| `x86_64-unknown-linux-musl` | `ubuntu-22.04` + `cross` | `.tar.gz`, `wireless-stream-deck-linux-x64` (ohne HID) |
+| `aarch64-unknown-linux-musl` | `ubuntu-22.04` + `cross` | `.tar.gz`, `wireless-stream-deck-linux-arm64` (ohne HID) |
+| `armv7-unknown-linux-musleabihf` | `ubuntu-22.04` + `cross` | `.tar.gz`, `wireless-stream-deck-linux-arm` (ohne HID) |
+| `x86_64-pc-windows-msvc` | `windows-latest` | `.zip`, `wireless-stream-deck-win32-x64` |
+| `aarch64-pc-windows-msvc` | `windows-11-arm` | `.zip`, `wireless-stream-deck-win32-arm64` |
+| `x86_64-apple-darwin` | `macos-latest` | `.tar.gz`, `wireless-stream-deck-darwin-x64` |
+| `aarch64-apple-darwin` | `macos-latest` | `.tar.gz`, `wireless-stream-deck-darwin-arm64` |
+
 ## Dateinamen der Release-Anhänge
 Die für `fastframe-update` selbst aktualisierbaren Kopien folgen direkt dem
 Target-Namen aus Rust:
@@ -72,6 +92,7 @@ Target-Namen aus Rust:
   `…-armv7-unknown-linux-gnueabihf.tar.gz`
 - `wireless-stream-deck-v1.0.1-macos-arm64.dmg`
 - `wireless-stream-deck-1.0.1-x86_64.AppImage`
+- `wsd-v1.0.1-<rust-target>.tar.gz` bzw. `.zip` für die sieben TUI-Targets
 
 Die übrigen Paketmanager-Artefakte behalten ihre etablierte Benennung:
 - `wireless-stream-deck_1.0.1_amd64.deb`, `…_arm64.deb`, `…_armhf.deb`
@@ -135,6 +156,7 @@ cargo build --release -p wsd-app
 cargo run -p wsd-app                 # GUI
 cargo run -p wsd-app -- --headless   # headless
 cargo run -p wsd-app -- --headless --pair-code 123456
+cargo run -p wsd-app --no-default-features --features tui,hardware -- tui
 cargo xtask package deb              # einzelnes Paket lokal
 ```
 
@@ -147,6 +169,10 @@ Das manuelle Auslösen von `release.yml` bietet **Build and verify only / `dry_r
 So kann die vollständige Artefaktmenge geprüft werden, ohne `version.txt` zu ändern
 oder einen Release-Tag anzulegen. Der reguläre Release bleibt an die Änderung von
 `version.txt` auf `main` gebunden.
+
+Der npm-Job verwendet denselben Dry-Run-Schalter: Plattformpakete und Launcher
+werden mit `npm publish --dry-run` erzeugt, ohne einen Registry-Schreibzugriff.
+Ein echter Release benötigt das npm-Automation-Token `NPM_TOKEN`.
 
 Der App-Build kompiliert die PO-Kataloge aus `/i18n` über
 `fastframe-i18n` direkt in `$OUT_DIR`; weder ein installiertes GNU Gettext

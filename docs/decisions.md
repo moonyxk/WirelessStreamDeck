@@ -1,6 +1,6 @@
 # Entscheidungslog
 
-Antworten aus der Planungsphase (Stand: 2026-11-28). Wer eine Entscheidung ändert, ergänzt hier einen neuen Eintrag, statt alte zu löschen.
+Antworten aus der Planungsphase (Stand: 2026-11-30). Wer eine Entscheidung ändert, ergänzt hier einen neuen Eintrag, statt alte zu löschen.
 
 ## Grundlagen
 | Thema | Entscheidung |
@@ -13,6 +13,7 @@ Antworten aus der Planungsphase (Stand: 2026-11-28). Wer eine Entscheidung ände
 | Admin | Stufe innerhalb der User-Rolle (*User* / *Admin*), wird vom Host vergeben |
 | Mengen | 1 Host : mehrere Clients/Decks : mehrere User |
 | Headless-Client | Ja. Erkennt selbst, ob ein Deck angeschlossen ist, zeigt Verbindungsdetails (Pairing-Code/Status) auf den Tasten und wird über das Deck bedient. |
+| TUI-Client | Ja. Client-Rolle als ratatui/crossterm-Binary ohne GUI/GTK; Veröffentlichung auch über npm. |
 | Virtuelles Deck | Ja, in der GUI (zum Testen und als Ersatz-Deck) |
 
 ## Verbindung und Daten
@@ -85,6 +86,9 @@ Antworten aus der Planungsphase (Stand: 2026-11-28). Wer eine Entscheidung ände
 | Display-Laufzeit | Stoppuhr, Timer und Zähler sind hostlokale Laufzeitstände pro `ActionOrigin`. Sie werden nicht in die persistent synchronisierte Konfiguration geschrieben; das GUI/Headless-Gerät des Hosts aktualisiert sie sekündlich. Konfiguration und Aktionen bleiben synchronisierbar. |
 | Historische Commit-Namen | Die Audit-Historie enthält die bereits gepushten Agent-/Aufzeichnungs-Commits `2baa0d1` (`IN WORK`) und `edf5936` (`Ai Agent chat-logs`), die nicht den aktuellen Conventional-Commit-Regeln entsprechen. Sie werden wegen der Vorgabe, Historie nicht umzuschreiben, nicht nachträglich geändert; alle auditrelevanten Abschluss-Commits verwenden den regulären Stil. |
 | Release-Dry-Run | Der reguläre Code-/Paketpfad ist vollständig grün, aber `moonyxk/WirelessStreamDeck` hat noch kein GitHub-Release. Ein Test-Bump bzw. echter N→N+1-Release wird bewusst nicht erzeugt, solange der Projektinhaber `version.txt` nicht freigibt; der signierbare `dry_run`-Pfad bleibt dafür vorbereitet. |
+| TUI-Feature-Grenze | `wsd-app` trennt `gui` und `tui`; `hardware` bleibt optional. Der npm-Build verwendet `--no-default-features --features tui,hardware` und enthält weder `eframe` noch `fastframe-tray`. |
+| TUI-HID auf Linux | Die portablen musl-Binaries aktivieren absichtlich kein `hardware`, weil `elgato-streamdeck`/`hidapi` selbst für statisches hidraw target-libudev benötigt. Lokale Linux-Builds mit libudev und die Windows-/macOS-Binaries verwenden `tui,hardware`. |
+| TUI-Distribution | `wireless-stream-deck` ist der JS-Launcher; binäre optionale Pakete heißen `wireless-stream-deck-<os>-<arch>`. `version.txt` synchronisiert alle npm-Versionen, Release-CI publiziert mit `NPM_TOKEN` und Provenance. |
 
 ## Redesign „Modern Control Center“ (docs/DESIGN-PLAN.md)
 | Thema | Entscheidung |

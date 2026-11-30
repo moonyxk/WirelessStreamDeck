@@ -2,9 +2,21 @@
 
 Steuere ein Elgato Stream Deck über das Internet: Das Deck hängt an einem Gerät (z. B. einem Raspberry Pi), die Aktionen laufen auf einem anderen (z. B. deinem PC), und das Layout kann remote bearbeitet werden.
 
-Geschrieben in Rust mit [egui](https://www.egui.rs/) und [fastframe](https://fastframe.dev/), läuft auf Windows, Linux, macOS und dem Raspberry Pi.
+Geschrieben in Rust mit [egui](https://www.egui.rs/), [ratatui](https://ratatui.rs/) und [fastframe](https://fastframe.dev/), läuft auf Windows, Linux, macOS und dem Raspberry Pi.
 
 📚 Die Dokumentation liegt in [`docs/`](./docs/README.md). Plan: [docs/plan.md](./docs/plan.md), Meilensteine: [docs/milestones.md](./docs/milestones.md).
+
+## Terminal-Client
+
+```bash
+npx wireless-stream-deck tui
+```
+
+Der TUI-Client läuft ausschließlich in der Rolle **Client** und benötigt kein
+GTK, Wayland oder X11. Den 6-stelligen Code erzeugt der Desktop-Host; alternativ
+startet `npx wireless-stream-deck tui --pair-code 123456` den Kopplungsversuch
+direkt. Pfeiltasten wählen eine Taste, Enter/Leertaste drücken sie, `1`–`9`/`0`
+drücken direkt, Maus-Klicks werden ebenfalls angenommen und `l` zeigt das lokale Log.
 
 ## Entwicklung
 
@@ -13,6 +25,7 @@ cargo build
 cargo test
 cargo run -p wsd-app
 cargo run -p wsd-app -- --headless
+cargo run -p wsd-app --no-default-features --features tui,hardware -- tui
 cargo xtask sync-version --check
 ```
 

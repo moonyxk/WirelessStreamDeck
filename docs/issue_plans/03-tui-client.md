@@ -1,7 +1,7 @@
 # Plan: Headless/Command-Line-Client für jede Distro (#3)
 
 - Issue: [#3](https://github.com/moonyxk/WirelessStreamDeck/issues/3)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: umgesetzt (2026-11-30), manuelle Zwei-Geräte-Abnahme ausstehend
 
 ## Ziel
 Terminal-Oberfläche (TUI) für die Rolle **Client**, die auf jeder Linux-Distro ohne GUI-Bibliotheken läuft
@@ -24,35 +24,37 @@ Verteilung zusätzlich über npm.
 ```
 wsd-app
   ├─ Feature "gui" (default): eframe, tray, autostart, update-UI
+  ├─ Feature "hardware": physisches Deck
   ├─ Feature "tui": ratatui + crossterm
   └─ src/tui/
        ├─ mod.rs        Event-Loop (crossterm-Events + NetworkWorker::poll + Deck-Thread)
        ├─ theme.rs      Charm-Palette, Rahmen, Stile
        ├─ pairing.rs    Code-Eingabe (6 Ziffern), Fortschritt, Fehler
        ├─ deck.rs       Deck-Raster: Titel + Farbe pro Taste (Truecolor), Auswahl, Drücken
-       ├─ hosts.rs      Host-Liste/Switch (ab #9)
+       ├─ client.rs     Client-Zustand, Pairing, Config/Assets, Netzwerkereignisse
+       ├─ hardware.rs   physische Deck-Eingabe und Ausgabe
        └─ log.rs        Log-Bereich (fastframe-log)
 ```
 Aufruf: `wireless-stream-deck tui` (Unterbefehl). Schlanker Build: `wsd` = `wsd-app --no-default-features --features tui,hardware`.
 
 ## Schritte
-1. **feature-split** – `wsd-app` in Features `gui` (default) und `tui` aufteilen; `main.rs` wählt Modus nach Feature/Unterbefehl. Desktop-Build bleibt unverändert (`cargo test`, `clippy`).
-2. **hid-backend** – Linux-Build mit `hidapi`-Feature `linux-native` (hidraw ohne libudev), damit musl-Builds laufen (Vermutung: prüfen, ob `elgato-streamdeck` das durchreicht).
-3. **tui-core** – Event-Loop, Theme, Statusleiste (Verbindung, Raum, Host-Name, Version).
-4. **tui-pairing** – Formular für Pairing-Code, `--pair-code` weiter unterstützt, Warten auf Host-Freigabe.
-5. **tui-deck** – Deck-Raster nach `DeviceLayout` des gewählten Modells; Tasten per Pfeiltasten+Enter, Ziffern und Maus; `KeyEvent` down/up; `ActionResult` ✓/✗; Seiten-/Profilwechsel über `RenderHint`. Physisches Deck läuft parallel wie im Headless-Modus.
-6. **tui-hosts** – nach #9: Host-Liste, Wechsel, Online-Status.
-7. **musl-builds** – CI-Targets `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `armv7-unknown-linux-musleabihf` (Cross), dazu Windows/macOS ohne GUI. Artefakte `wsd-<target>.tar.gz|zip`.
-8. **npm** – Ordner `npm/wireless-stream-deck/` (Launcher-Skript, `bin: wsd`) + Plattformpakete `wireless-stream-deck-<os>-<arch>` als `optionalDependencies` (esbuild-Muster). Job in `release.yml` veröffentlicht mit `NPM_TOKEN` und `--provenance`. Version aus `version.txt` (`cargo xtask sync-version` erweitern).
-9. **docs** – `docs/hardware.md` (TUI auf Pi), README, Wiki-Seite (#15).
-10. **verify** – `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, Build `--no-default-features --features tui,hardware`, manuell: TUI-Client ↔ Desktop-Host, `npx wireless-stream-deck` auf Linux/Windows.
+1. **feature-split** – umgesetzt mit optionalen `gui`, `tui`- und `hardware`-Abhängigkeiten; der TUI-Build enthält weder eframe noch Tray/GTK.
+2. **hid-backend** – Hardware bleibt über das optionale Feature verfügbar. Die portablen musl-Binaries werden ohne HID gebaut, weil `elgato-streamdeck`/`hidapi` selbst für hidraw target-libudev benötigt; lokale Linux-Builds mit libudev sowie Windows/macOS nutzen `tui,hardware`.
+3. **tui-core** – umgesetzt: Event-Loop, Pink/Violett-Theme, Spinner, Statusleiste, Log-Umschaltung.
+4. **tui-pairing** – umgesetzt, inklusive `--pair-code`, Fehlerstatus und Warten auf den Host.
+5. **tui-deck** – umgesetzt für Terminal und physisches Deck, inklusive Tastatur/Maus, KeyDown/KeyUp, ActionResult und RenderHint.
+6. **tui-hosts** – offen und bewusst nach #9 verschoben; derzeit genau ein Raum wie im bestehenden Client.
+7. **musl-builds** – umgesetzt als reine Terminal-Binaries für die drei musl-Ziele; Windows/macOS erhalten zusätzlich das Hardware-Feature.
+8. **npm** – umgesetzt als `wireless-stream-deck` plus sieben optionale Plattformpakete; Version und Provenance-Release synchronisiert.
+9. **docs** – README, `docs/hardware.md`, `docs/build-and-release.md` und Entscheidungslog aktualisiert. Die Wiki-Seite bleibt Teil von #15.
+10. **verify** – Rust-Tests/Clippy, TUI-Feature-Build, npm-Tests und lokales Windows-Release-Paket. Die externe TUI↔Desktop-Host- und veröffentlichte-`npx`-Abnahme steht noch aus.
 
 ## Abnahme
 - `npx wireless-stream-deck tui` startet auf einer frischen Distro ohne GTK.
 - Pairing, Tastendruck und Seitenwechsel funktionieren gegen einen Desktop-Host.
 
 ## Risiken / Hinweise
-- npm-Paketname `wireless-stream-deck` muss frei sein; sonst Scope `@moonyxk/…`.
+- npm-Haupt- und Plattformnamen waren am 2026-11-30 frei.
 - Host prüft `app_version` exakt → npm-Version und Desktop-Release müssen gleich sein.
 - npm-Pipeline wird mit #6 (`wsd-plugin`) geteilt → einmal bauen, zweimal nutzen.
 
