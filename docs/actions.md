@@ -78,6 +78,35 @@ Discord nutzt die lokale RPC-IPC mit Handshake/AUTHORIZE/AUTHENTICATE sowie
 Refresh- und OBS/Discord-Secrets verbleiben beim Host. Sie werden weder in
 `config.json` noch in Realtime-Broadcasts serialisiert.
 
+### Gespeicherte Integrationen und Auto-Connect (#17)
+
+- Der Vault ist die einzige Quelle für Integrationsdaten: OBS speichert
+  **Host, Port und Passwort** zusammen (`ObsCredentials`), Spotify/Twitch/Discord
+  ihre Tokens. `settings.json` enthält keine OBS-Daten mehr.
+- Migration: Ältere Versionen schrieben `obs_host`/`obs_port` in
+  `settings.json`. Beim Start eines Hosts werden sie einmal in den Vault
+  übernommen (nur wenn dort noch kein OBS-Eintrag liegt und die Werte nicht
+  den alten Defaults `127.0.0.1:4455` entsprechen) und `settings.json` wird ohne
+  sie neu geschrieben.
+- `IntegrationWorker::saved()` liefert pro Provider „gespeichert ja/nein“ und
+  den OBS-Endpunkt samt `has_password`, nie Passwörter oder Tokens.
+- Integrationsseite: gespeichertes OBS-Passwort erscheint als „Gespeichert ••••“
+  mit „Ändern“/„Entfernen“. Ein leeres Passwortfeld beim Verbinden verwendet
+  das gespeicherte Passwort. „Trennen und vergessen“ löscht den Vault-Eintrag
+  (Twitch beendet zusätzlich EventSub).
+- Auto-Connect: Beim Start von Host (GUI und Headless) verbindet der Worker
+  jeden gespeicherten Provider, dessen Schalter „Beim Start automatisch
+  verbinden“ an ist (`settings.integrations.auto_connect`, Schlüssel
+  `obs`/`spotify`/`twitch`/`discord`, fehlend = an).
+  - OBS: Verbindungstest mit den gespeicherten Daten. Ist OBS nicht erreichbar,
+    zeigt die Karte „Wartet auf OBS“ und der Worker versucht es leise erneut
+    (10 s, 20 s, 40 s, dann alle 60 s). Andere Fehler (z. B. falsches Passwort)
+    beenden die Versuche.
+  - Spotify/Twitch/Discord: abgelaufene Tokens werden erneuert, kein Browser.
+    Schlägt das fehl, zeigt die Karte „Neu anmelden“ statt endlos zu versuchen.
+- Die künftige Rolle „Lokal“ (#7) nutzt denselben Startpfad
+  (`headless::start_integration_worker`).
+
 Der automatisierte Test nutzt lokale Mock-HTTP-/Frame-Antworten. Die finale
 Live-Abnahme pro Integration (OBS-Instanz, Spotify-/Twitch-Konto und Discord-
 RPC-Client) erfordert die Entwickler-App-IDs und Konten des Projektinhabers.

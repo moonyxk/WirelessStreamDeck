@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use wsd_net::crypto::{EncryptedPayload, RoomCrypto, random_bytes};
 
 use super::IntegrationError;
+use crate::IntegrationProvider;
 
 const VAULT_AAD: &[u8] = b"wsd-integration-vault-v1";
 
@@ -48,6 +49,59 @@ pub struct IntegrationTokens {
     pub spotify: Option<OAuthTokens>,
     pub twitch: Option<OAuthTokens>,
     pub discord: Option<DiscordTokens>,
+}
+
+/// Non-secret view of the vault: which providers are saved and the OBS endpoint.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedIntegrations {
+    pub obs: Option<SavedObs>,
+    pub spotify: bool,
+    pub twitch: bool,
+    pub discord: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedObs {
+    pub host: String,
+    pub port: u16,
+    pub has_password: bool,
+}
+
+impl SavedIntegrations {
+    #[must_use]
+    pub fn contains(&self, provider: IntegrationProvider) -> bool {
+        match provider {
+            IntegrationProvider::Obs => self.obs.is_some(),
+            IntegrationProvider::Spotify => self.spotify,
+            IntegrationProvider::Twitch => self.twitch,
+            IntegrationProvider::Discord => self.discord,
+        }
+    }
+}
+
+impl IntegrationTokens {
+    #[must_use]
+    pub fn saved(&self) -> SavedIntegrations {
+        SavedIntegrations {
+            obs: self.obs.as_ref().map(|obs| SavedObs {
+                host: obs.host.clone(),
+                port: obs.port,
+                has_password: !obs.password.is_empty(),
+            }),
+            spotify: self.spotify.is_some(),
+            twitch: self.twitch.is_some(),
+            discord: self.discord.is_some(),
+        }
+    }
+
+    pub fn forget(&mut self, provider: IntegrationProvider) {
+        match provider {
+            IntegrationProvider::Obs => self.obs = None,
+            IntegrationProvider::Spotify => self.spotify = None,
+            IntegrationProvider::Twitch => self.twitch = None,
+            IntegrationProvider::Discord => self.discord = None,
+        }
+    }
 }
 
 pub struct IntegrationVault {
@@ -113,6 +167,21 @@ impl IntegrationVault {
             .map_err(|error| IntegrationError::Crypto(error.to_string()))?;
         fastframe_file::write_private(&self.vault_path, encrypted.pack_base64())
             .map_err(|error| IntegrationError::Io(error.to_string()))
+    }
+
+    /// One-time migration of the OBS endpoint that older versions kept in
+    /// `settings.json`. Returns whether the vault changed; an existing entry wins.
+    pub fn adopt_obs_endpoint(&mut self, host: &str, port: u16) -> Result<bool, IntegrationError> {
+        if self.tokens.obs.is_some() || host.trim().is_empty() || port == 0 {
+            return Ok(false);
+        }
+        self.tokens.obs = Some(ObsCredentials {
+            host: host.trim().to_owned(),
+            port,
+            password: String::new(),
+        });
+        self.save()?;
+        Ok(true)
     }
 
     #[must_use]
@@ -199,5 +268,49 @@ mod tests {
         let vault_path = directory.path().join("integrations.vault");
         std::fs::write(&vault_path, b"ciphertext").unwrap();
         assert!(IntegrationVault::open(key_path, vault_path).is_err());
+    }
+
+    #[test]
+    fn legacy_obs_endpoint_is_adopted_once_and_never_overrides_saved_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("integrations.key");
+        let vault_path = directory.path().join("integrations.vault");
+        let mut vault = IntegrationVault::open(&key_path, &vault_path).unwrap();
+        assert!(vault.adopt_obs_endpoint(" 192.168.1.5 ", 4460).unwrap());
+        let reopened = IntegrationVault::open(&key_path, &vault_path).unwrap();
+        let saved = reopened.tokens().saved().obs.unwrap();
+        assert_eq!((saved.host.as_str(), saved.port), ("192.168.1.5", 4460));
+        assert!(!saved.has_password);
+
+        vault.tokens_mut().obs.as_mut().unwrap().password = "secret".into();
+        assert!(!vault.adopt_obs_endpoint("10.0.0.1", 4455).unwrap());
+        assert_eq!(vault.tokens().obs.as_ref().unwrap().host, "192.168.1.5");
+    }
+
+    #[test]
+    fn saved_view_exposes_no_secrets_and_forget_removes_the_entry() {
+        let mut tokens = IntegrationTokens {
+            obs: Some(ObsCredentials {
+                host: "127.0.0.1".into(),
+                port: 4455,
+                password: "obs-password".into(),
+            }),
+            spotify: Some(OAuthTokens {
+                access_token: "spotify-access".into(),
+                refresh_token: "spotify-refresh".into(),
+                ..OAuthTokens::default()
+            }),
+            ..IntegrationTokens::default()
+        };
+        let saved = tokens.saved();
+        let rendered = format!("{saved:?}");
+        for secret in ["obs-password", "spotify-access", "spotify-refresh"] {
+            assert!(!rendered.contains(secret));
+        }
+        assert!(saved.obs.unwrap().has_password);
+        assert!(tokens.saved().contains(IntegrationProvider::Spotify));
+        assert!(!tokens.saved().contains(IntegrationProvider::Twitch));
+        tokens.forget(IntegrationProvider::Spotify);
+        assert!(!tokens.saved().contains(IntegrationProvider::Spotify));
     }
 }

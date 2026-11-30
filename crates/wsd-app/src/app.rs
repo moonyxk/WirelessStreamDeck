@@ -14,10 +14,10 @@ use fastframe_tray::Tray;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use wsd_actions::{
-    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
-    IntegrationEvent, IntegrationFinished, IntegrationJob, IntegrationProvider, IntegrationWorker,
-    ObsCredentials, PermissionStatus, PluginDescriptor, PluginFinished, PluginJob, PluginManager,
-    PluginWorker, change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
+    ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationEvent,
+    IntegrationFinished, IntegrationJob, IntegrationProvider, IntegrationWorker, ObsCredentials,
+    PermissionStatus, PluginDescriptor, PluginFinished, PluginJob, PluginManager, PluginWorker,
+    change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
@@ -71,15 +71,6 @@ fn initial_network_revision() -> u64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
         .try_into()
         .unwrap_or(1)
-}
-
-fn integration_config(settings: &AppSettings) -> IntegrationConfig {
-    IntegrationConfig {
-        spotify_client_id: settings.integrations.spotify_client_id.clone(),
-        twitch_client_id: settings.integrations.twitch_client_id.clone(),
-        discord_client_id: settings.integrations.discord_client_id.clone(),
-        ..IntegrationConfig::default()
-    }
 }
 
 pub struct WirelessStreamDeckApp {
@@ -144,6 +135,10 @@ pub struct WirelessStreamDeckApp {
     pending_integrations: BTreeMap<String, PendingIntegration>,
     integration_status: BTreeMap<IntegrationProvider, String>,
     obs_password: String,
+    /// The user replaces the saved OBS password instead of keeping it.
+    obs_password_editing: bool,
+    obs_host: String,
+    obs_port: u16,
     discord_client_secret: String,
     next_integration_refresh: Instant,
     live_integration_status: Option<String>,
@@ -230,18 +225,17 @@ impl WirelessStreamDeckApp {
         });
         let action_worker = ActionWorker::new().map_err(|error| error.to_string())?;
         let integration_worker = match startup.settings.role {
-            Some(AppRole::Host) => IntegrationWorker::new(
-                startup.paths.integration_key_file(),
-                startup.paths.integration_vault_file(),
-                integration_config(&startup.settings),
-            )
-            .map(Some)
-            .unwrap_or_else(|error| {
-                append_warning(&mut startup_warning, error);
-                None
-            }),
+            Some(AppRole::Host) => {
+                crate::headless::start_integration_worker(&startup.paths, &mut startup.settings)
+                    .map(Some)
+                    .unwrap_or_else(|error| {
+                        append_warning(&mut startup_warning, error);
+                        None
+                    })
+            }
             _ => None,
         };
+        let (obs_host, obs_port) = saved_obs_endpoint(integration_worker.as_ref());
         let (plugin_worker, plugin_error) = match startup.settings.role {
             Some(AppRole::Host) => match PluginWorker::new(startup.paths.plugins_dir()) {
                 Ok(worker) => (Some(worker), None),
@@ -372,6 +366,9 @@ impl WirelessStreamDeckApp {
             pending_integrations: BTreeMap::new(),
             integration_status: BTreeMap::new(),
             obs_password: String::new(),
+            obs_password_editing: false,
+            obs_host,
+            obs_port,
             discord_client_secret: String::new(),
             next_integration_refresh: Instant::now(),
             live_integration_status: None,
@@ -454,14 +451,42 @@ impl WirelessStreamDeckApp {
         if self.settings.role != Some(AppRole::Host) {
             return;
         }
-        match IntegrationWorker::new(
-            self.paths.integration_key_file(),
-            self.paths.integration_vault_file(),
-            integration_config(&self.settings),
-        ) {
+        match crate::headless::start_integration_worker(&self.paths, &mut self.settings) {
             Ok(worker) => self.integration_worker = Some(worker),
             Err(error) => self.startup_warning = Some(error),
         }
+        self.reset_obs_form();
+    }
+
+    /// Fills the OBS form with the saved endpoint and drops any typed password.
+    fn reset_obs_form(&mut self) {
+        (self.obs_host, self.obs_port) = saved_obs_endpoint(self.integration_worker.as_ref());
+        self.obs_password.clear();
+        self.obs_password_editing = false;
+    }
+
+    fn forget_integration(&mut self, provider: IntegrationProvider) {
+        let result = self
+            .integration_worker
+            .as_ref()
+            .map(|worker| worker.forget(provider));
+        match result {
+            Some(Ok(())) => {}
+            Some(Err(error)) => self.notify(Tone::Danger, error),
+            None => self.notify(Tone::Danger, self.t("Integrations unavailable")),
+        }
+    }
+
+    fn clear_obs_password(&mut self) {
+        if let Some(Err(error)) = self
+            .integration_worker
+            .as_ref()
+            .map(IntegrationWorker::clear_obs_password)
+        {
+            self.notify(Tone::Danger, error);
+        }
+        self.obs_password.clear();
+        self.obs_password_editing = false;
     }
 
     fn restart_plugin_worker(&mut self) {
@@ -536,8 +561,9 @@ impl WirelessStreamDeckApp {
         };
         let result = match provider {
             IntegrationProvider::Obs => worker.connect_obs(ObsCredentials {
-                host: self.settings.integrations.obs_host.clone(),
-                port: self.settings.integrations.obs_port,
+                host: self.obs_host.trim().to_owned(),
+                port: self.obs_port,
+                // Empty keeps the saved password.
                 password: self.obs_password.clone(),
             }),
             IntegrationProvider::Discord => worker.connect_discord(
@@ -1401,6 +1427,7 @@ impl WirelessStreamDeckApp {
             | IntegrationEvent::Status(provider, message) => {
                 if provider == IntegrationProvider::Obs {
                     self.obs_password.clear();
+                    self.obs_password_editing = false;
                 } else if provider == IntegrationProvider::Discord {
                     self.discord_client_secret.clear();
                 }
@@ -1427,6 +1454,24 @@ impl WirelessStreamDeckApp {
                         format!("{}: {error}", provider_name(provider)),
                     );
                 }
+            }
+            IntegrationEvent::Waiting(provider, _) => {
+                self.integration_status
+                    .insert(provider, INTEGRATION_WAITING.to_owned());
+            }
+            IntegrationEvent::Forgotten(provider) => {
+                self.integration_status.remove(&provider);
+                if provider == IntegrationProvider::Obs {
+                    self.reset_obs_form();
+                }
+                self.notify(
+                    Tone::Neutral,
+                    format!(
+                        "{}: {}",
+                        provider_name(provider),
+                        self.t("Saved sign-in removed")
+                    ),
+                );
             }
             IntegrationEvent::Finished(finished) => {
                 self.handle_integration_finished(finished);
@@ -3411,6 +3456,17 @@ fn provider_name(provider: IntegrationProvider) -> &'static str {
 /// A failed integration, as opposed to one that simply has not been connected yet.
 fn integration_needs_attention(status: &str) -> bool {
     status.starts_with("error") && !status.contains("integration is not connected")
+}
+
+/// Status of a saved integration that is not reachable yet and retried quietly.
+const INTEGRATION_WAITING: &str = "waiting";
+
+/// The saved OBS endpoint, or OBS's default when nothing is saved.
+fn saved_obs_endpoint(worker: Option<&IntegrationWorker>) -> (String, u16) {
+    worker.and_then(|worker| worker.saved().obs).map_or_else(
+        || ("127.0.0.1".to_owned(), 4455),
+        |obs| (obs.host, obs.port),
+    )
 }
 
 fn result_tone(status: ActionResultStatus) -> Tone {

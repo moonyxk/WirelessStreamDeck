@@ -79,6 +79,13 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   XChaCha20-Poly1305 verschlüsselte Vault ist getrennt von `config.json` und
   wird nie synchronisiert. OAuth-Callbacks vergleichen State, PKCE bindet Code
   und Verifier, und Provider-Antworten werden nicht in Logs geloggt.
+- Was liegt wo (Integrationen, #17): `integrations.vault` enthält OBS-Host,
+  -Port und -Passwort, Spotify-/Twitch-Tokens sowie Discord-Client-ID,
+  -Secret und -Tokens. `settings.json` enthält nur Client-IDs von Spotify/
+  Twitch/Discord und die Auto-Connect-Schalter, keine OBS-Daten und keine
+  Geheimnisse. Die UI sieht über `IntegrationWorker::saved()` nur, ob etwas
+  gespeichert ist, plus den OBS-Endpunkt – nie Passwörter oder Tokens.
+  „Trennen und vergessen“ löscht den Eintrag aus dem Vault.
 - Update-Downloads verwenden nur HTTPS/GitHub-Hosts bzw. den streng begrenzten
   lokalen Test-Feed, folgen Redirects nur auf freigegebenen Release-Hosts und
   prüfen SHA-256 gegen `checksums.txt`. Ist

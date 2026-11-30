@@ -7,14 +7,14 @@ use eframe::egui::{
 };
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use wsd_actions::{IntegrationProvider, PluginDescriptor};
+use wsd_actions::{IntegrationProvider, PluginDescriptor, SIGN_IN_AGAIN};
 use wsd_core::{AclGrant, DeckModel};
 use wsd_net::{PermissionDecision, Role};
 
 use super::{
-    AppRole, AutostartStart, AutostartState, Link, Locale, NetworkWorker, PERMISSION_REQUEST_TTL,
-    Screen, ThemePreference, WirelessStreamDeckApp, editor, integration_needs_attention,
-    provider_name, short_device_id,
+    AppRole, AutostartStart, AutostartState, INTEGRATION_WAITING, Link, Locale, NetworkWorker,
+    PERMISSION_REQUEST_TTL, Screen, ThemePreference, WirelessStreamDeckApp, editor,
+    integration_needs_attention, provider_name, short_device_id,
 };
 use crate::debug::grants::Unlock;
 use crate::icons::{self, Icon};
@@ -135,20 +135,30 @@ fn integration_view(locale: Locale, status: Option<&str>) -> IntegrationView {
     let Some(status) = status else {
         return idle;
     };
+    if status == INTEGRATION_WAITING {
+        return IntegrationView {
+            status: Status::Waiting,
+            label: "Waiting for OBS",
+            error: None,
+            detail: None,
+        };
+    }
     if status.starts_with("error") {
         if !integration_needs_attention(status) {
             return idle;
         }
+        let error = status
+            .trim_start_matches("error")
+            .trim_start_matches(':')
+            .trim();
         return IntegrationView {
             status: Status::Error,
-            label: "Error",
-            error: Some(
-                status
-                    .trim_start_matches("error")
-                    .trim_start_matches(':')
-                    .trim()
-                    .to_owned(),
-            ),
+            label: if error.starts_with(SIGN_IN_AGAIN) {
+                "Sign in again"
+            } else {
+                "Error"
+            },
+            error: Some(error.to_owned()),
             detail: None,
         };
     }
@@ -1533,10 +1543,27 @@ impl WirelessStreamDeckApp {
         let password = self.t("Password");
         let client_id = self.t("Client ID");
         let client_secret = self.t("Client secret");
-        let secret_hint = self.t("Used once to connect and never saved.");
+        let secret_hint = self.t("Saved encrypted on this computer.");
+        let keep_hint = self.t("Leave empty to keep the saved password.");
+        let saved_password = self.t("Saved ••••");
+        let change = self.t("Change");
+        let remove = self.t("Remove");
+        let forget = self.t("Disconnect and forget");
+        let auto_connect_label = self.t("Connect automatically at start");
         let browser_hint = self.t("Opens your browser to sign in.");
         let last_status = self.t("Last status");
+        let saved = self
+            .integration_worker
+            .as_ref()
+            .map(|worker| worker.saved())
+            .unwrap_or_default();
+        let is_saved = saved.contains(provider);
+        let has_obs_password = saved.obs.as_ref().is_some_and(|obs| obs.has_password);
+        let key = crate::headless::provider_key(provider);
+        let mut auto_connect = self.settings.integrations.auto_connects(key);
         let mut connect_clicked = false;
+        let mut forget_clicked = false;
+        let mut remove_password = false;
         let mut changed = false;
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = space::M;
@@ -1555,33 +1582,41 @@ impl WirelessStreamDeckApp {
                     ui.horizontal_top(|ui| {
                         let width = ui.available_width();
                         ui.allocate_ui(egui::vec2(width - 120.0 - space::M, 64.0), |ui| {
-                            changed |= widgets::text_field(
-                                ui,
-                                &host,
-                                &mut integrations.obs_host,
-                                "127.0.0.1",
-                            )
-                            .changed();
+                            widgets::text_field(ui, &host, &mut self.obs_host, "127.0.0.1");
                         });
                         ui.add_space(space::M - ui.spacing().item_spacing.x);
                         ui.allocate_ui(egui::vec2(120.0, 64.0), |ui| {
-                            changed |= Field::new(&port)
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut integrations.obs_port)
-                                            .range(1..=65535),
-                                    )
-                                })
-                                .changed();
+                            Field::new(&port).show(ui, |ui| {
+                                ui.add(egui::DragValue::new(&mut self.obs_port).range(1..=65535))
+                            });
                         });
                     });
-                    Field::new(&password).hint(&secret_hint).show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.obs_password)
-                                .password(true)
-                                .desired_width(f32::INFINITY),
-                        )
-                    });
+                    if has_obs_password && !self.obs_password_editing {
+                        Field::new(&password).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(&saved_password);
+                                if ui.add(Btn::quiet(&change).icon(Icon::Pencil)).clicked() {
+                                    self.obs_password_editing = true;
+                                }
+                                remove_password |=
+                                    ui.add(Btn::quiet(&remove).icon(Icon::Trash)).clicked();
+                            })
+                            .response
+                        });
+                    } else {
+                        let hint = if has_obs_password {
+                            &keep_hint
+                        } else {
+                            &secret_hint
+                        };
+                        Field::new(&password).hint(hint).show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.obs_password)
+                                    .password(true)
+                                    .desired_width(f32::INFINITY),
+                            )
+                        });
+                    }
                 }
                 IntegrationProvider::Spotify => {
                     changed |= Field::new(&client_id)
@@ -1640,9 +1675,31 @@ impl WirelessStreamDeckApp {
                 };
                 connect_clicked |= ui.add(button.icon(Icon::Link)).clicked();
             }
+            if is_saved {
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .checkbox(&mut auto_connect, &auto_connect_label)
+                        .changed();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        forget_clicked |= ui.add(Btn::danger(&forget).icon(Icon::Trash)).clicked();
+                    });
+                });
+            }
         });
+        if auto_connect != self.settings.integrations.auto_connects(key) {
+            self.settings
+                .integrations
+                .auto_connect
+                .insert(key.to_owned(), auto_connect);
+        }
         if changed {
             self.mark_settings_dirty();
+        }
+        if remove_password {
+            self.clear_obs_password();
+        }
+        if forget_clicked {
+            self.forget_integration(provider);
         }
         if connect_clicked {
             self.connect_integration(provider);

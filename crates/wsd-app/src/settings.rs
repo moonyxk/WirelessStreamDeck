@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -57,18 +58,32 @@ pub struct NetworkSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IntegrationSettings {
-    pub obs_host: String,
-    pub obs_port: u16,
+    /// Read only to migrate older settings; the OBS endpoint lives in the vault.
+    #[serde(skip_serializing)]
+    pub obs_host: Option<String>,
+    #[serde(skip_serializing)]
+    pub obs_port: Option<u16>,
     pub spotify_client_id: String,
     pub twitch_client_id: String,
     pub discord_client_id: String,
+    /// Connect saved integrations at start, keyed `obs`, `spotify`, `twitch`, `discord`.
+    /// A missing entry means on.
+    pub auto_connect: BTreeMap<String, bool>,
+}
+
+impl IntegrationSettings {
+    #[cfg(feature = "gui")]
+    #[must_use]
+    pub fn auto_connects(&self, provider: &str) -> bool {
+        self.auto_connect.get(provider).copied().unwrap_or(true)
+    }
 }
 
 impl Default for IntegrationSettings {
     fn default() -> Self {
         Self {
-            obs_host: "127.0.0.1".into(),
-            obs_port: 4455,
+            obs_host: None,
+            obs_port: None,
             spotify_client_id: option_env!("WSD_SPOTIFY_CLIENT_ID")
                 .unwrap_or_default()
                 .into(),
@@ -78,6 +93,7 @@ impl Default for IntegrationSettings {
             discord_client_id: option_env!("WSD_DISCORD_CLIENT_ID")
                 .unwrap_or_default()
                 .into(),
+            auto_connect: BTreeMap::new(),
         }
     }
 }

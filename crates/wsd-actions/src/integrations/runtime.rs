@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
+use tokio::runtime::Runtime;
 use wsd_core::IntegrationOperation;
 
 use crate::IntegrationProvider;
@@ -12,7 +13,10 @@ use crate::IntegrationProvider;
 use super::discord::DiscordRpc;
 use super::oauth::{OAuthConfig, authorize_with_browser, refresh_token};
 use super::twitch::{TwitchEvent, run_eventsub};
-use super::{IntegrationError, IntegrationResult, IntegrationVault, OAuthTokens, ObsCredentials};
+use super::{
+    IntegrationError, IntegrationResult, IntegrationVault, OAuthTokens, ObsCredentials,
+    SavedIntegrations,
+};
 use super::{obs, spotify::SpotifyClient, twitch::TwitchClient};
 
 #[derive(Clone)]
@@ -76,11 +80,25 @@ pub enum IntegrationEvent {
     Connected(IntegrationProvider, String),
     Status(IntegrationProvider, String),
     Error(IntegrationProvider, String),
+    /// Saved but not reachable yet (OBS often starts later); the worker retries on its own.
+    Waiting(IntegrationProvider, String),
+    /// The saved credentials were removed from the vault.
+    Forgotten(IntegrationProvider),
+}
+
+/// Error prefix for providers whose saved sign-in no longer works.
+pub const SIGN_IN_AGAIN: &str = "sign in again";
+
+/// Delay before the next attempt to reach a saved OBS: 10 s, doubling up to 60 s.
+#[must_use]
+pub fn obs_retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs((10_u64 << attempt.min(3)).min(60))
 }
 
 pub struct IntegrationWorker {
     commands: Option<mpsc::Sender<IntegrationCommand>>,
     events: mpsc::Receiver<IntegrationEvent>,
+    saved: Arc<Mutex<SavedIntegrations>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -93,6 +111,8 @@ impl IntegrationWorker {
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, events) = mpsc::channel();
         let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
+        let saved = Arc::new(Mutex::new(SavedIntegrations::default()));
+        let shared_saved = Arc::clone(&saved);
         let thread = thread::Builder::new()
             .name("wsd-integration-worker".into())
             .spawn(move || {
@@ -111,81 +131,31 @@ impl IntegrationWorker {
                     let _ = startup_sender.send(Err("could not create integration runtime".into()));
                     return;
                 };
-                let mut host = IntegrationHost::new(vault, config);
+                let mut host = IntegrationHost::new(vault, config, event_sender);
+                host.publish_saved(&shared_saved);
                 let _ = startup_sender.send(Ok(()));
-                host.start_twitch_eventsub(&runtime, event_sender.clone());
-                for command in command_receiver {
+                loop {
+                    let command = match host.obs_retry {
+                        Some(retry) => match command_receiver
+                            .recv_timeout(retry.due.saturating_duration_since(Instant::now()))
+                        {
+                            Ok(command) => Some(command),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match command_receiver.recv() {
+                            Ok(command) => Some(command),
+                            Err(_) => break,
+                        },
+                    };
                     match command {
-                        IntegrationCommand::Execute(job) => {
-                            let result = runtime
-                                .block_on(host.execute(job.provider, &job.operation))
-                                .map_err(|error| error.to_string());
-                            let _ = event_sender.send(IntegrationEvent::Finished(
-                                IntegrationFinished {
-                                    request_id: job.request_id,
-                                    requester: job.requester,
-                                    provider: job.provider,
-                                    result,
-                                },
-                            ));
-                        }
-                        IntegrationCommand::Connect(provider) => {
-                            let event = match runtime.block_on(host.connect(provider)) {
-                                Ok(message) => {
-                                    if provider == IntegrationProvider::Twitch {
-                                        host.start_twitch_eventsub(&runtime, event_sender.clone());
-                                    }
-                                    IntegrationEvent::Connected(provider, message)
-                                }
-                                Err(error) => IntegrationEvent::Error(provider, error.to_string()),
-                            };
-                            let _ = event_sender.send(event);
-                        }
-                        IntegrationCommand::ConnectObs(credentials) => {
-                            let event = match runtime.block_on(host.connect_obs(credentials)) {
-                                Ok(message) => {
-                                    IntegrationEvent::Connected(IntegrationProvider::Obs, message)
-                                }
-                                Err(error) => IntegrationEvent::Error(
-                                    IntegrationProvider::Obs,
-                                    error.to_string(),
-                                ),
-                            };
-                            let _ = event_sender.send(event);
-                        }
-                        IntegrationCommand::ConnectDiscord {
-                            client_id,
-                            client_secret,
-                            redirect_uri,
-                        } => {
-                            host.config.discord_client_id = client_id;
-                            host.config.discord_client_secret = client_secret;
-                            host.config.redirect_uri = redirect_uri;
-                            let event = match runtime
-                                .block_on(host.connect(IntegrationProvider::Discord))
-                            {
-                                Ok(message) => IntegrationEvent::Connected(
-                                    IntegrationProvider::Discord,
-                                    message,
-                                ),
-                                Err(error) => IntegrationEvent::Error(
-                                    IntegrationProvider::Discord,
-                                    error.to_string(),
-                                ),
-                            };
-                            let _ = event_sender.send(event);
-                        }
-                        IntegrationCommand::Status(provider) => {
-                            let event = match runtime.block_on(host.status(provider)) {
-                                Ok(result) => IntegrationEvent::Status(
-                                    provider,
-                                    result.status.first().cloned().unwrap_or(result.message),
-                                ),
-                                Err(error) => IntegrationEvent::Error(provider, error.to_string()),
-                            };
-                            let _ = event_sender.send(event);
+                        Some(command) => host.handle(&runtime, command),
+                        None => {
+                            let attempt = host.obs_retry.map_or(0, |retry| retry.attempt);
+                            host.try_saved_obs(&runtime, attempt);
                         }
                     }
+                    host.publish_saved(&shared_saved);
                 }
             })
             .map_err(|error| error.to_string())?;
@@ -195,6 +165,7 @@ impl IntegrationWorker {
         Ok(Self {
             commands: Some(command_sender),
             events,
+            saved,
             thread: Some(thread),
         })
     }
@@ -207,6 +178,7 @@ impl IntegrationWorker {
         self.command(IntegrationCommand::Connect(provider))
     }
 
+    /// Tests the connection and saves the credentials. An empty password keeps the saved one.
     pub fn connect_obs(&self, credentials: ObsCredentials) -> Result<(), String> {
         self.command(IntegrationCommand::ConnectObs(credentials))
     }
@@ -224,8 +196,31 @@ impl IntegrationWorker {
         })
     }
 
+    /// Connects every listed provider that has saved credentials, without user input.
+    pub fn auto_connect(&self, providers: Vec<IntegrationProvider>) -> Result<(), String> {
+        self.command(IntegrationCommand::AutoConnect(providers))
+    }
+
+    pub fn clear_obs_password(&self) -> Result<(), String> {
+        self.command(IntegrationCommand::ClearObsPassword)
+    }
+
+    /// Disconnects the provider and deletes its saved credentials.
+    pub fn forget(&self, provider: IntegrationProvider) -> Result<(), String> {
+        self.command(IntegrationCommand::Forget(provider))
+    }
+
     pub fn status(&self, provider: IntegrationProvider) -> Result<(), String> {
         self.command(IntegrationCommand::Status(provider))
+    }
+
+    /// Which providers are saved, plus the OBS endpoint; never passwords or tokens.
+    #[must_use]
+    pub fn saved(&self) -> SavedIntegrations {
+        self.saved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[must_use]
@@ -258,32 +253,198 @@ enum IntegrationCommand {
         client_secret: String,
         redirect_uri: String,
     },
+    AutoConnect(Vec<IntegrationProvider>),
+    ClearObsPassword,
+    Forget(IntegrationProvider),
     Status(IntegrationProvider),
+}
+
+#[derive(Clone, Copy)]
+struct ObsRetry {
+    attempt: u32,
+    due: Instant,
 }
 
 struct IntegrationHost {
     vault: IntegrationVault,
     config: IntegrationConfig,
-    eventsub_started: bool,
+    events: mpsc::Sender<IntegrationEvent>,
+    eventsub_tasks: Vec<tokio::task::JoinHandle<()>>,
+    obs_retry: Option<ObsRetry>,
 }
 
 impl IntegrationHost {
-    fn new(vault: IntegrationVault, config: IntegrationConfig) -> Self {
+    fn new(
+        vault: IntegrationVault,
+        config: IntegrationConfig,
+        events: mpsc::Sender<IntegrationEvent>,
+    ) -> Self {
         Self {
             vault,
             config,
-            eventsub_started: false,
+            events,
+            eventsub_tasks: Vec::new(),
+            obs_retry: None,
         }
     }
 
-    fn start_twitch_eventsub(
-        &mut self,
-        runtime: &tokio::runtime::Runtime,
-        event_sender: mpsc::Sender<IntegrationEvent>,
-    ) {
-        if self.eventsub_started {
+    fn publish_saved(&self, saved: &Mutex<SavedIntegrations>) {
+        *saved.lock().unwrap_or_else(PoisonError::into_inner) = self.vault.tokens().saved();
+    }
+
+    fn send(&self, event: IntegrationEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn handle(&mut self, runtime: &Runtime, command: IntegrationCommand) {
+        match command {
+            IntegrationCommand::Execute(job) => {
+                let result = runtime
+                    .block_on(self.execute(job.provider, &job.operation))
+                    .map_err(|error| error.to_string());
+                self.send(IntegrationEvent::Finished(IntegrationFinished {
+                    request_id: job.request_id,
+                    requester: job.requester,
+                    provider: job.provider,
+                    result,
+                }));
+            }
+            IntegrationCommand::Connect(provider) => {
+                let event = match runtime.block_on(self.connect(provider)) {
+                    Ok(message) => {
+                        if provider == IntegrationProvider::Twitch {
+                            self.start_twitch_eventsub(runtime);
+                        }
+                        IntegrationEvent::Connected(provider, message)
+                    }
+                    Err(error) => IntegrationEvent::Error(provider, error.to_string()),
+                };
+                self.send(event);
+            }
+            IntegrationCommand::ConnectObs(credentials) => {
+                self.obs_retry = None;
+                let event = match runtime.block_on(self.connect_obs(credentials)) {
+                    Ok(message) => IntegrationEvent::Connected(IntegrationProvider::Obs, message),
+                    Err(error) => {
+                        IntegrationEvent::Error(IntegrationProvider::Obs, error.to_string())
+                    }
+                };
+                self.send(event);
+            }
+            IntegrationCommand::ConnectDiscord {
+                client_id,
+                client_secret,
+                redirect_uri,
+            } => {
+                self.config.discord_client_id = client_id;
+                self.config.discord_client_secret = client_secret;
+                self.config.redirect_uri = redirect_uri;
+                let event = match runtime.block_on(self.connect(IntegrationProvider::Discord)) {
+                    Ok(message) => {
+                        IntegrationEvent::Connected(IntegrationProvider::Discord, message)
+                    }
+                    Err(error) => {
+                        IntegrationEvent::Error(IntegrationProvider::Discord, error.to_string())
+                    }
+                };
+                self.send(event);
+            }
+            IntegrationCommand::AutoConnect(providers) => {
+                for provider in providers {
+                    self.auto_connect(runtime, provider);
+                }
+            }
+            IntegrationCommand::ClearObsPassword => {
+                if let Some(obs) = self.vault.tokens_mut().obs.as_mut() {
+                    obs.password.clear();
+                    if let Err(error) = self.vault.save() {
+                        self.send(IntegrationEvent::Error(
+                            IntegrationProvider::Obs,
+                            error.to_string(),
+                        ));
+                    }
+                }
+            }
+            IntegrationCommand::Forget(provider) => {
+                if provider == IntegrationProvider::Obs {
+                    self.obs_retry = None;
+                }
+                if provider == IntegrationProvider::Twitch {
+                    for task in self.eventsub_tasks.drain(..) {
+                        task.abort();
+                    }
+                }
+                self.vault.tokens_mut().forget(provider);
+                let event = match self.vault.save() {
+                    Ok(()) => IntegrationEvent::Forgotten(provider),
+                    Err(error) => IntegrationEvent::Error(provider, error.to_string()),
+                };
+                self.send(event);
+            }
+            IntegrationCommand::Status(provider) => {
+                let event = match runtime.block_on(self.status(provider)) {
+                    Ok(result) => IntegrationEvent::Status(
+                        provider,
+                        result.status.first().cloned().unwrap_or(result.message),
+                    ),
+                    Err(error) => IntegrationEvent::Error(provider, error.to_string()),
+                };
+                self.send(event);
+            }
+        }
+    }
+
+    fn auto_connect(&mut self, runtime: &Runtime, provider: IntegrationProvider) {
+        if !self.vault.tokens().saved().contains(provider) {
             return;
         }
+        let refreshed = match provider {
+            IntegrationProvider::Obs => {
+                self.try_saved_obs(runtime, 0);
+                return;
+            }
+            IntegrationProvider::Spotify => runtime.block_on(self.refresh_spotify_if_needed()),
+            IntegrationProvider::Twitch => runtime.block_on(self.refresh_twitch_if_needed()),
+            IntegrationProvider::Discord => runtime.block_on(self.refresh_discord_if_needed()),
+        };
+        let event = match refreshed {
+            Ok(()) => {
+                if provider == IntegrationProvider::Twitch {
+                    self.start_twitch_eventsub(runtime);
+                }
+                IntegrationEvent::Connected(provider, format!("{provider:?} connected"))
+            }
+            Err(error) => IntegrationEvent::Error(provider, format!("{SIGN_IN_AGAIN}: {error}")),
+        };
+        self.send(event);
+    }
+
+    /// Connects the saved OBS and schedules a quiet retry while OBS is not running.
+    fn try_saved_obs(&mut self, runtime: &Runtime, attempt: u32) {
+        self.obs_retry = None;
+        let Some(credentials) = self.vault.tokens().obs.clone() else {
+            return;
+        };
+        let event = match runtime.block_on(obs::test_connection(&credentials)) {
+            Ok(message) => IntegrationEvent::Connected(IntegrationProvider::Obs, message),
+            Err(IntegrationError::Unreachable(_)) => {
+                self.obs_retry = Some(ObsRetry {
+                    attempt: attempt.saturating_add(1),
+                    due: Instant::now() + obs_retry_delay(attempt),
+                });
+                IntegrationEvent::Waiting(IntegrationProvider::Obs, "Waiting for OBS".into())
+            }
+            Err(error) => IntegrationEvent::Error(IntegrationProvider::Obs, error.to_string()),
+        };
+        self.send(event);
+    }
+
+    fn start_twitch_eventsub(&mut self, runtime: &Runtime) {
+        self.eventsub_tasks.retain(|task| !task.is_finished());
+        if !self.eventsub_tasks.is_empty() {
+            return;
+        }
+        let event_sender = self.events.clone();
         let Some(tokens) = self.vault.tokens().twitch.clone() else {
             return;
         };
@@ -294,10 +455,9 @@ impl IntegrationHost {
         let Ok(api) = TwitchClient::new(self.config.twitch_api_url.clone()) else {
             return;
         };
-        self.eventsub_started = true;
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let error_sender = event_sender.clone();
-        runtime.spawn(async move {
+        self.eventsub_tasks.push(runtime.spawn(async move {
             if let Err(error) = run_eventsub(api, tokens, broadcaster_id, sender).await {
                 // The outer loop only exits on an unrecoverable configuration error.
                 let _ = error_sender.send(IntegrationEvent::Error(
@@ -305,8 +465,8 @@ impl IntegrationHost {
                     error.to_string(),
                 ));
             }
-        });
-        runtime.spawn(async move {
+        }));
+        self.eventsub_tasks.push(runtime.spawn(async move {
             while let Some(event) = receiver.recv().await {
                 let integration_event = match event {
                     TwitchEvent::Connected => IntegrationEvent::Connected(
@@ -326,7 +486,7 @@ impl IntegrationHost {
                 };
                 let _ = event_sender.send(integration_event);
             }
-        });
+        }));
     }
 
     async fn execute(
@@ -465,8 +625,13 @@ impl IntegrationHost {
 
     async fn connect_obs(
         &mut self,
-        credentials: ObsCredentials,
+        mut credentials: ObsCredentials,
     ) -> Result<String, IntegrationError> {
+        if credentials.password.is_empty()
+            && let Some(saved) = self.vault.tokens().obs.as_ref()
+        {
+            credentials.password = saved.password.clone();
+        }
         let message = obs::test_connection(&credentials).await?;
         self.vault.tokens_mut().obs = Some(credentials);
         self.vault.save()?;
@@ -619,5 +784,69 @@ mod tests {
             );
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn obs_retry_backs_off_from_ten_to_sixty_seconds() {
+        let delays = (0..6).map(obs_retry_delay).collect::<Vec<_>>();
+        assert_eq!(
+            delays,
+            [10, 20, 40, 60, 60, 60].map(Duration::from_secs).to_vec()
+        );
+    }
+
+    fn next_event(worker: &IntegrationWorker) -> IntegrationEvent {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(event) = worker.poll().into_iter().next() {
+                return event;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "integration worker sent no event"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn auto_connect_waits_for_unreachable_obs_and_forget_removes_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("integrations.key");
+        let vault_path = directory.path().join("integrations.vault");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut vault = IntegrationVault::open(&key_path, &vault_path).unwrap();
+        vault.tokens_mut().obs = Some(ObsCredentials {
+            host: "127.0.0.1".into(),
+            port,
+            password: "obs-secret".into(),
+        });
+        vault.save().unwrap();
+        let worker =
+            IntegrationWorker::new(key_path, vault_path, IntegrationConfig::default()).unwrap();
+        let saved = worker.saved();
+        assert_eq!(saved.obs.as_ref().map(|obs| obs.port), Some(port));
+        assert!(!saved.spotify);
+
+        worker
+            .auto_connect(vec![IntegrationProvider::Obs, IntegrationProvider::Spotify])
+            .unwrap();
+        match next_event(&worker) {
+            IntegrationEvent::Waiting(IntegrationProvider::Obs, message) => {
+                assert!(!message.contains("obs-secret"));
+            }
+            other => panic!("expected OBS to wait, got {other:?}"),
+        }
+
+        worker.forget(IntegrationProvider::Obs).unwrap();
+        assert!(matches!(
+            next_event(&worker),
+            IntegrationEvent::Forgotten(IntegrationProvider::Obs)
+        ));
+        assert!(worker.saved().obs.is_none());
     }
 }

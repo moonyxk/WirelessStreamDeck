@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
-    IntegrationEvent, IntegrationJob, IntegrationProvider, IntegrationWorker, PermissionStatus,
-    PluginFinished, PluginJob, PluginWorker, change_scopes, consume_once, permission_status,
-    remove_expired, sensitive_scopes,
+    IntegrationEvent, IntegrationJob, IntegrationProvider, IntegrationVault, IntegrationWorker,
+    PermissionStatus, PluginFinished, PluginJob, PluginWorker, change_scopes, consume_once,
+    permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId,
@@ -43,6 +43,64 @@ fn integration_config(settings: &AppSettings) -> IntegrationConfig {
         discord_client_id: settings.integrations.discord_client_id.clone(),
         ..IntegrationConfig::default()
     }
+}
+
+/// Settings key of a provider, as used by `IntegrationSettings::auto_connect`.
+pub(crate) fn provider_key(provider: IntegrationProvider) -> &'static str {
+    match provider {
+        IntegrationProvider::Obs => "obs",
+        IntegrationProvider::Spotify => "spotify",
+        IntegrationProvider::Twitch => "twitch",
+        IntegrationProvider::Discord => "discord",
+    }
+}
+
+/// Starts the integration worker of a host (GUI and headless) and connects every
+/// saved integration whose auto-connect is on.
+pub(crate) fn start_integration_worker(
+    paths: &AppPaths,
+    settings: &mut AppSettings,
+) -> Result<IntegrationWorker, String> {
+    if let Err(error) = migrate_legacy_obs(paths, settings) {
+        log::warn!("OBS settings could not be moved into the vault: {error}");
+    }
+    let worker = IntegrationWorker::new(
+        paths.integration_key_file(),
+        paths.integration_vault_file(),
+        integration_config(settings),
+    )?;
+    let providers = [
+        IntegrationProvider::Obs,
+        IntegrationProvider::Spotify,
+        IntegrationProvider::Twitch,
+        IntegrationProvider::Discord,
+    ]
+    .into_iter()
+    .filter(|provider| settings.integrations.auto_connects(provider_key(*provider)))
+    .collect();
+    worker.auto_connect(providers)?;
+    Ok(worker)
+}
+
+/// Moves the OBS endpoint that older versions kept in `settings.json` into the
+/// vault once and rewrites `settings.json` without it. Runs before the UI thread
+/// owns the settings file.
+fn migrate_legacy_obs(paths: &AppPaths, settings: &mut AppSettings) -> Result<(), String> {
+    let host = settings.integrations.obs_host.take();
+    let port = settings.integrations.obs_port.take();
+    if host.is_none() && port.is_none() {
+        return Ok(());
+    }
+    let host = host.unwrap_or_else(|| "127.0.0.1".into());
+    let port = port.unwrap_or(4455);
+    // Older versions always wrote these defaults; they say nothing about a real OBS.
+    if (host.trim(), port) != ("127.0.0.1", 4455) {
+        IntegrationVault::open(paths.integration_key_file(), paths.integration_vault_file())
+            .and_then(|mut vault| vault.adopt_obs_endpoint(&host, port))
+            .map_err(|error| error.to_string())?;
+    }
+    let bytes = AppPaths::encode_settings(settings).map_err(|error| error.to_string())?;
+    fastframe_file::write(&paths.settings_file(), bytes).map_err(|error| error.to_string())
 }
 
 #[derive(Default)]
@@ -238,14 +296,9 @@ pub fn run_headless(
     let local_device_id = identity.device_id();
     let action_worker = ActionWorker::new().map_err(std::io::Error::other)?;
     let integration_worker = match settings.role {
-        Some(AppRole::Host) => Some(
-            IntegrationWorker::new(
-                paths.integration_key_file(),
-                paths.integration_vault_file(),
-                integration_config(&settings),
-            )
-            .map_err(std::io::Error::other)?,
-        ),
+        Some(AppRole::Host) => {
+            Some(start_integration_worker(paths, &mut settings).map_err(std::io::Error::other)?)
+        }
         _ => None,
     };
     let plugin_worker = match settings.role {
@@ -1558,6 +1611,12 @@ fn handle_integration_event(
             state.status = error;
             state.render_dirty = true;
         }
+        IntegrationEvent::Waiting(provider, message) => {
+            log::info!("{provider:?}: {message}");
+        }
+        IntegrationEvent::Forgotten(provider) => {
+            log::info!("{provider:?}: saved credentials removed");
+        }
         IntegrationEvent::Finished(finished) => {
             let Some(mut pending) = state.pending_integrations.remove(&finished.request_id) else {
                 log::warn!(
@@ -2715,6 +2774,41 @@ mod tests {
     use fastframe_dirs::Dirs;
 
     use super::*;
+
+    #[test]
+    fn legacy_obs_settings_move_into_the_vault_and_leave_settings_json() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        fs::create_dir_all(&paths.dirs.config).unwrap();
+        fs::write(
+            paths.settings_file(),
+            r#"{"role":"host","integrations":{"obs_host":"192.168.1.5","obs_port":4460}}"#,
+        )
+        .unwrap();
+        let mut settings = paths.load_settings().unwrap().unwrap();
+        settings
+            .integrations
+            .auto_connect
+            .insert("obs".into(), false);
+        let worker = start_integration_worker(&paths, &mut settings).unwrap();
+
+        let saved = worker.saved().obs.unwrap();
+        assert_eq!((saved.host.as_str(), saved.port), ("192.168.1.5", 4460));
+        let written = fs::read_to_string(paths.settings_file()).unwrap();
+        assert!(!written.contains("obs_host") && !written.contains("192.168.1.5"));
+    }
+
+    #[test]
+    fn legacy_default_obs_endpoint_is_not_adopted() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        let mut settings = AppSettings::default();
+        settings.integrations.obs_host = Some("127.0.0.1".into());
+        settings.integrations.obs_port = Some(4455);
+        let worker = start_integration_worker(&paths, &mut settings).unwrap();
+        assert!(worker.saved().obs.is_none());
+        assert!(settings.integrations.obs_host.is_none());
+    }
 
     #[test]
     fn six_key_pairing_keypad_reaches_every_digit_and_submits() {

@@ -12,9 +12,11 @@ use wsd_core::IntegrationOperation;
 
 pub use runtime::{
     IntegrationConfig, IntegrationEvent, IntegrationFinished, IntegrationJob, IntegrationWorker,
+    SIGN_IN_AGAIN,
 };
 pub use vault::{
-    DiscordTokens, IntegrationTokens, IntegrationVault, OAuthTokens, ObsCredentials, redact_token,
+    DiscordTokens, IntegrationTokens, IntegrationVault, OAuthTokens, ObsCredentials,
+    SavedIntegrations, SavedObs, redact_token,
 };
 
 #[derive(Debug, Error)]
@@ -31,6 +33,8 @@ pub enum IntegrationError {
     Provider(String),
     #[error("integration is not connected: {0}")]
     NotConnected(String),
+    #[error("integration is not reachable: {0}")]
+    Unreachable(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

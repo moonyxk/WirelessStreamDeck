@@ -1265,6 +1265,33 @@ msgstr "Installierte Plugins"
 msgid "Last status"
 msgstr "Letzter Status"
 
+msgid "Leave empty to keep the saved password."
+msgstr "Leer lassen, um das gespeicherte Passwort zu behalten."
+
+msgid "Saved ••••"
+msgstr "Gespeichert ••••"
+
+msgid "Change"
+msgstr "Ändern"
+
+msgid "Remove"
+msgstr "Entfernen"
+
+msgid "Disconnect and forget"
+msgstr "Trennen und vergessen"
+
+msgid "Connect automatically at start"
+msgstr "Beim Start automatisch verbinden"
+
+msgid "Waiting for OBS"
+msgstr "Wartet auf OBS"
+
+msgid "Sign in again"
+msgstr "Neu anmelden"
+
+msgid "Saved sign-in removed"
+msgstr "Gespeicherte Anmeldung entfernt"
+
 msgid "Make admin"
 msgstr "Zum Admin machen"
 
@@ -1421,8 +1448,8 @@ msgstr "Bis"
 msgid "Update failed"
 msgstr "Update fehlgeschlagen"
 
-msgid "Used once to connect and never saved."
-msgstr "Wird einmal zum Verbinden verwendet und nie gespeichert."
+msgid "Saved encrypted on this computer."
+msgstr "Verschlüsselt auf diesem Computer gespeichert."
 
 msgid "Version"
 msgstr "Version"

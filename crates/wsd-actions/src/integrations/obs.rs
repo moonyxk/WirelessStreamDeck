@@ -86,7 +86,12 @@ pub async fn connect(credentials: &ObsCredentials) -> Result<Client, Integration
         Some(&credentials.password),
     )
     .await
-    .map_err(|error| IntegrationError::Provider(format!("OBS connect failed: {error}")))
+    .map_err(|error| match error {
+        obws::error::Error::Connect(_) | obws::error::Error::Timeout => {
+            IntegrationError::Unreachable(format!("OBS connect failed: {error}"))
+        }
+        error => IntegrationError::Provider(format!("OBS connect failed: {error}")),
+    })
 }
 
 pub async fn test_connection(credentials: &ObsCredentials) -> Result<String, IntegrationError> {
