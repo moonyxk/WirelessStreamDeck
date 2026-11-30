@@ -5976,3 +5976,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "ui_capture.rs"]
+mod ui_capture;

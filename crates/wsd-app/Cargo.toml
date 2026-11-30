@@ -46,6 +46,7 @@ fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0", 
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
+egui_kittest.workspace = true
 tempfile.workspace = true
 
 [package.metadata.deb]
