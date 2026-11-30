@@ -14,8 +14,23 @@
 
     <!-- Start with Windows (on by default; `msiexec /i … AUTOSTART=0` turns it off).
          Same Run value as fastframe-autostart: name "Wireless Stream Deck",
-         quoted executable plus `start-hidden` flag. -->
+         quoted executable plus `start-hidden` flag. An upgrade keeps the
+         user's choice: without an existing Run value it stays off. -->
     <Property Id="AUTOSTART" Value="1" Secure="yes" />
+    <Property Id="EXISTINGAUTOSTART" Secure="yes">
+      <RegistrySearch
+          Id="ExistingAutostartSearch"
+          Root="HKCU"
+          Key="Software\Microsoft\Windows\CurrentVersion\Run"
+          Name="Wireless Stream Deck"
+          Type="raw" />
+    </Property>
+    <SetProperty
+        Id="AUTOSTART"
+        Value="0"
+        After="AppSearch"
+        Sequence="both"
+        Condition="WIX_UPGRADE_DETECTED AND NOT EXISTINGAUTOSTART" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Wireless Stream Deck" />
