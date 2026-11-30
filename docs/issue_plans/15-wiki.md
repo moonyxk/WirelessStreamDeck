@@ -1,7 +1,8 @@
 # Plan: Wiki für das gesamte Programm (#15)
 
 - Issue: [#15](https://github.com/moonyxk/WirelessStreamDeck/issues/15)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: Grundgerüst umgesetzt (2026-11-30); Inhalte werden pro Phase nachgezogen
+- Offen: „?“-Knöpfe in den Seiten-Kopfzeilen (es gibt keine gemeinsame Kopfzeilen-Funktion; `HelpTopic` ist vorbereitet), Screenshots, Inhalte zu #3, #4, #6–#9, #13, #14/#19
 
 ## Ziel
 Hilfeseiten für Nutzer (nicht Entwickler-Doku) mit Verweisen direkt aus dem Programm.

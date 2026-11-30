@@ -21,7 +21,7 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 | 10 | #12 | PowerPoint (Sub-Issue von #11) | [12-powerpoint-plugin.md](12-powerpoint-plugin.md) | Plugin | Nicht gemacht |
 | 11 | #13 | web/plugins (Galerie) | [13-plugin-gallery.md](13-plugin-gallery.md) | Web + App | Nicht gemacht |
 | 12 | #14 + #19 | Web-Client + WebHID | [14-19-web-client.md](14-19-web-client.md) | Feature (bestehender Plan) | Nicht gemacht |
-| 13 | #15 | Wiki (Hilfeseiten) | [15-wiki.md](15-wiki.md) | Doku | Nicht gemacht |
+| 13 | #15 | Wiki (Hilfeseiten) | [15-wiki.md](15-wiki.md) | Doku | Teilweise (Grundgerüst) |
 | 14 | #16 | Fix/Change (Sammel-Issue) | [16-fix-change.md](16-fix-change.md) | Sammel-Issue | Nicht gemacht |
 | 15 | #17 | Host speichert Integrationsdaten (Sub-Issue von #16) | [17-integration-credentials.md](17-integration-credentials.md) | Fix | Nicht gemacht |
 | 16 | #18 | Auswahlfelder statt JSON (Sub-Issue von #16) | [18-integration-pickers.md](18-integration-pickers.md) | Fix/Feature | Nicht gemacht |

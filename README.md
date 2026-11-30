@@ -5,6 +5,7 @@ Steuere ein Elgato Stream Deck über das Internet: Das Deck hängt an einem Ger�
 Geschrieben in Rust mit [egui](https://www.egui.rs/), [ratatui](https://ratatui.rs/) und [fastframe](https://fastframe.dev/), läuft auf Windows, Linux, macOS und dem Raspberry Pi.
 
 📚 Die Dokumentation liegt in [`docs/`](./docs/README.md). Plan: [docs/plan.md](./docs/plan.md), Meilensteine: [docs/milestones.md](./docs/milestones.md).
+Hilfe für Nutzer: das [Wiki](https://github.com/moonyxk/WirelessStreamDeck/wiki) (Quelle: [`docs/wiki/`](./docs/wiki/)).
 
 ## Terminal-Client
 
