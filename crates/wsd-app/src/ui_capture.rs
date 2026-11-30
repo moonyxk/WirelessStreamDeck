@@ -313,6 +313,17 @@ fn scenarios() -> Vec<Scenario> {
             },
         },
         Scenario {
+            name: "editor-dirty",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.selected_key = Some(2);
+                app.mark_config_dirty();
+                // Keep the autosave debounce from settling while frames render.
+                app.config_dirty_at = Some(Instant::now() + std::time::Duration::from_secs(3600));
+            },
+        },
+        Scenario {
             name: "editor-delete",
             role: Some(AppRole::Host),
             setup: |app| {
@@ -354,6 +365,17 @@ fn scenarios() -> Vec<Scenario> {
                 app.screen = Screen::Settings;
                 app.admin.settings_category = admin::SettingsCategory::Updates;
                 app.fail_update("Download failed: connection reset".into());
+            },
+        },
+        Scenario {
+            name: "settings-updates-downloading",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Settings;
+                app.admin.settings_category = admin::SettingsCategory::Updates;
+                app.update_downloading = true;
+                app.update_status = format!("{}: 4.2/11.8 MB", app.t("Downloading update"));
             },
         },
         Scenario {
