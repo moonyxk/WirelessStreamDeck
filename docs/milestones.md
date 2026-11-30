@@ -16,6 +16,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M5 | Basis-Aktionen | ✅ fertig |
 | M6 | Integrationen | ✅ fertig |
 | M7 | Plugins, Auto-Update, Autostart | ✅ fertig |
+| M8 | UI-Redesign „Modern Control Center“ | ✅ fertig |
 
 ## Abhängigkeiten
 ```
@@ -179,3 +180,24 @@ x64/ARM64, Linux x64/ARM64/ARMv7 und macOS ARM64 erfolgreich.
 Der Abschluss-Audit bestätigte außerdem den aktuellen Fastframe-/egui-Vertrag,
 alle Action-Editor-Varianten und die vollständige sechs-Target-Matrix auf dem
 gepushten Audit-Commit.
+
+## M8 – UI-Redesign „Modern Control Center“
+**Aufgaben** (Plan: [DESIGN-PLAN.md](./DESIGN-PLAN.md))
+- Capture-Harness und Baseline, freigegebenes Zielbild für den Editor
+- Design-Tokens (Farben, Abstände, Radien, Typo), Icons und gemeinsame Widgets
+- Shell aus App-Rail, Kontextleiste und Aktivitätsleiste
+- Editor mit Seitenspalte, Deck-Plate und einklappbarem Inspector
+- Verwaltungsseiten: Einstellungen in Kategorien, Verbindungen, Integrationen, Plugins, Berechtigungen
+- Politur: Kontrast, Tastaturbedienung, Zustände, Headless-Deck-Status
+
+**Umsetzung:** Rollen, Berechtigungen, Netzwerk-Sicherheit, Datenverträge und
+Aktionen bleiben unverändert. Entscheidungen und Abweichungen vom Plan stehen in
+[decisions.md](./decisions.md); Baseline, Zielbild und Endstand liegen unter
+`docs/design/` ([baseline.md](./design/baseline.md), [target.md](./design/target.md),
+[final.md](./design/final.md)).
+
+**Abnahme:** Echte Captures aller Bereiche in Dark/Light bei 1440 × 900 und
+1180 × 760; Loading/Empty/Error/Connected/Dirty/Disabled/Selected/Permission-Required
+sind je mindestens einmal abgebildet. Verbleibende Abweichungen vom Zielbild sind
+in `final.md` konkret benannt. `cargo fmt`, Clippy mit `-D warnings`,
+`cargo test --workspace` und `cargo xtask sync-version --check` sind grün.
