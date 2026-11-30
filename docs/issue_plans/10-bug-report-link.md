@@ -1,7 +1,7 @@
 # Plan: Link zum Bugs-Melden (#10)
 
 - Issue: [#10](https://github.com/moonyxk/WirelessStreamDeck/issues/10)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: umgesetzt (2026-11-30)
 
 ## Ziel
 Nutzer melden Fehler mit einem Klick als GitHub-Issue. Neue Bug-Issues werden automatisch an den Copilot Coding Agent übergeben.
@@ -40,3 +40,9 @@ Nutzer melden Fehler mit einem Klick als GitHub-Issue. Neue Bug-Issues werden au
 
 ## Abhängigkeiten
 - Hilfe-Menü wird von #15 (Wiki-Links) mitgenutzt → #10 zuerst.
+
+## Umsetzung (2026-11-30)
+- „Hilfe“ öffnet vorerst `docs/` auf GitHub (`help::HELP_URL`); #15 stellt auf das Wiki um.
+- Copilot-Zuweisung per REST (`agent_assignment`), Modellwahl über `COPILOT_MODEL` wird von der API unterstützt (leer = Auto).
+- `GITHUB_TOKEN` reicht nicht, PAT-Secret `COPILOT_ASSIGN_TOKEN` ist nötig (siehe `docs/build-and-release.md`).
+- Das Feld `logs` hat kein `render`, damit die Diagnose-ZIP angehängt werden kann.

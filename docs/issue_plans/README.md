@@ -16,7 +16,7 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 | 5 | #7 | Nur am PC nutzen (Rolle „Lokal“) | [07-local-role.md](07-local-role.md) | Feature | Nicht gemacht |
 | 6 | #8 | Tray (mit Windows-Start) | [08-tray-autostart.md](08-tray-autostart.md) | Feature | Nicht gemacht |
 | 7 | #9 | Ein Client, mehrere Hosts | [09-multi-host.md](09-multi-host.md) | Feature (Netzwerk) | Nicht gemacht |
-| 8 | #10 | Link zum Bugs-Melden | [10-bug-report-link.md](10-bug-report-link.md) | Feature + Workflow | Nicht gemacht |
+| 8 | #10 | Link zum Bugs-Melden | [10-bug-report-link.md](10-bug-report-link.md) | Feature + Workflow | Umgesetzt |
 | 9 | #11 | Pre-Made Plugins (Sammel-Issue) | [11-premade-plugins.md](11-premade-plugins.md) | Feature (Plugins) | Nicht gemacht |
 | 10 | #12 | PowerPoint (Sub-Issue von #11) | [12-powerpoint-plugin.md](12-powerpoint-plugin.md) | Plugin | Nicht gemacht |
 | 11 | #13 | web/plugins (Galerie) | [13-plugin-gallery.md](13-plugin-gallery.md) | Web + App | Nicht gemacht |
