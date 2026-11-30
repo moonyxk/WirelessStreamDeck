@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_tui:
+        description: Build and package the TUI binaries
+        required: true
+        default: false
+        type: boolean
   workflow_call:
     inputs:
       checkout_ref:
@@ -17,6 +23,11 @@ on:
         default: true
       skip_web:
         description: Skip web checks
+        required: false
+        type: boolean
+        default: false
+      build_tui:
+        description: Build and package the TUI binaries
         required: false
         type: boolean
         default: false
@@ -101,6 +112,11 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2
         with:
@@ -115,8 +131,146 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      - name: Check no-GUI TUI binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$(mktemp)"
+          cargo tree \
+            --package wsd-app \
+            --no-default-features \
+            --features tui,hardware \
+            --edges normal \
+            --prefix none \
+            --format '{p}' > "$tree"
+          if grep -Eq '^(eframe|fastframe-tray) ' "$tree"; then
+            echo "TUI build unexpectedly contains GUI dependencies" >&2
+            exit 1
+          fi
+          cargo clippy --package wsd-app --no-default-features --features tui,hardware --all-targets -- -D warnings
+          cargo test --package wsd-app --no-default-features --features tui,hardware tui::
+
+      - name: Test npm launcher
+        run: npm test --prefix npm/wireless-stream-deck
+
       - name: Verify version synchronization
         run: cargo xtask sync-version --check
+
+  tui:
+    name: TUI ${{ matrix.name }}
+    needs: check
+    if: inputs.build_tui == true
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            features: tui
+            use_cross: true
+          - name: Linux ARM64
+            os: ubuntu-22.04
+            target: aarch64-unknown-linux-musl
+            features: tui
+            use_cross: true
+          - name: Linux ARMv7
+            os: ubuntu-22.04
+            target: armv7-unknown-linux-musleabihf
+            features: tui
+            use_cross: true
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            features: tui,hardware
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            features: tui,hardware
+          - name: macOS x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            features: tui,hardware
+          - name: macOS ARM64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            features: tui,hardware
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install cross
+        if: matrix.use_cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build TUI binary with cross
+        if: matrix.use_cross
+        run: cross build --release --locked --target ${{ matrix.target }} --package wsd-app --no-default-features --features ${{ matrix.features }}
+
+      - name: Build TUI binary
+        if: ${{ !matrix.use_cross }}
+        run: cargo build --release --locked --target ${{ matrix.target }} --package wsd-app --no-default-features --features ${{ matrix.features }}
+
+      - name: Stage npm platform package
+        run: node npm/stage-platform.mjs --target ${{ matrix.target }} --output npm-stage
+
+      - name: Archive Unix TUI binary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < version.txt)"
+          mkdir -p dist
+          tar \
+            -czf "dist/wsd-v${version}-${{ matrix.target }}.tar.gz" \
+            -C "target/${{ matrix.target }}/release" wireless-stream-deck \
+            -C "$GITHUB_WORKSPACE" LICENSE-MIT LICENSE-APACHE licenses
+
+      - name: Archive Windows TUI binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Get-Content version.txt -Raw).Trim()
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive `
+            -Path `
+              "target/${{ matrix.target }}/release/wireless-stream-deck.exe", `
+              "LICENSE-MIT", `
+              "LICENSE-APACHE", `
+              "licenses" `
+            -DestinationPath "dist/wsd-v$version-${{ matrix.target }}.zip" `
+            -Force
+
+      - name: Upload TUI release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wireless-stream-deck-tui-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload npm platform package
+        uses: actions/upload-artifact@v7
+        with:
+          name: tui-npm-${{ matrix.target }}
+          path: npm-stage/*
+          if-no-files-found: error
+          retention-days: 14
 
   build:
     name: Package ${{ matrix.name }}

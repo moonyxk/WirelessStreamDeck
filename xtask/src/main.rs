@@ -63,6 +63,12 @@ fn sync_version(args: &[String]) -> Result<(), String> {
         check,
         replace_json_version,
     )?;
+    sync_required_text(
+        &root.join("npm/wireless-stream-deck/package.json"),
+        &version,
+        check,
+        replace_npm_versions,
+    )?;
     sync_optional_text(
         &root.join("packaging/windows/main.wxs"),
         &version,
@@ -288,6 +294,22 @@ fn replace_json_version(contents: &str, version: &str) -> Result<String, String>
     replace_quoted_value_after(contents, "\"version\"", ':', version)
 }
 
+fn replace_npm_versions(contents: &str, version: &str) -> Result<String, String> {
+    let mut contents = replace_json_version(contents, version)?;
+    for package in [
+        "wireless-stream-deck-darwin-arm64",
+        "wireless-stream-deck-darwin-x64",
+        "wireless-stream-deck-linux-arm",
+        "wireless-stream-deck-linux-arm64",
+        "wireless-stream-deck-linux-x64",
+        "wireless-stream-deck-win32-arm64",
+        "wireless-stream-deck-win32-x64",
+    ] {
+        contents = replace_quoted_value_after(&contents, &format!("\"{package}\""), ':', version)?;
+    }
+    Ok(contents)
+}
+
 fn replace_wix_version(contents: &str, version: &str) -> Result<String, String> {
     replace_between(contents, "<?define ProductVersion = \"", "\"", version)
 }
@@ -483,5 +505,24 @@ mod tests {
             replace_wix_version("<?define ProductVersion = \"9.9.9\" ?>\n", "0.1.0").unwrap(),
             "<?define ProductVersion = \"0.1.0\" ?>\n"
         );
+    }
+
+    #[test]
+    fn replaces_npm_launcher_and_platform_versions() {
+        let manifest = r#"{
+  "version": "9.9.9",
+  "optionalDependencies": {
+    "wireless-stream-deck-darwin-arm64": "9.9.9",
+    "wireless-stream-deck-darwin-x64": "9.9.9",
+    "wireless-stream-deck-linux-arm": "9.9.9",
+    "wireless-stream-deck-linux-arm64": "9.9.9",
+    "wireless-stream-deck-linux-x64": "9.9.9",
+    "wireless-stream-deck-win32-arm64": "9.9.9",
+    "wireless-stream-deck-win32-x64": "9.9.9"
+  }
+}"#;
+        let updated = replace_npm_versions(manifest, "0.1.0").unwrap();
+        assert!(!updated.contains("9.9.9"));
+        assert_eq!(updated.matches("\"0.1.0\"").count(), 8);
     }
 }

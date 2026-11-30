@@ -91,6 +91,7 @@ jobs:
       checkout_ref: ${{ needs.prepare.outputs.checkout_ref }}
       run_all: true
       skip_web: true
+      build_tui: true
     secrets: inherit
 
   release:
@@ -128,6 +129,13 @@ jobs:
             "wireless-stream-deck-v${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
             "wireless-stream-deck-v${VERSION}-armv7-unknown-linux-gnueabihf.tar.gz"
             "wireless-stream-deck-v${VERSION}-macos-arm64.dmg"
+            "wsd-v${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+            "wsd-v${VERSION}-aarch64-unknown-linux-musl.tar.gz"
+            "wsd-v${VERSION}-armv7-unknown-linux-musleabihf.tar.gz"
+            "wsd-v${VERSION}-x86_64-pc-windows-msvc.zip"
+            "wsd-v${VERSION}-aarch64-pc-windows-msvc.zip"
+            "wsd-v${VERSION}-x86_64-apple-darwin.tar.gz"
+            "wsd-v${VERSION}-aarch64-apple-darwin.tar.gz"
           )
           for path in "${required[@]}"; do
             if [[ ! -f "release-assets/$path" ]]; then
@@ -206,3 +214,79 @@ jobs:
           generate_release_notes: true
           make_latest: true
           files: release-assets/*
+
+  publish-npm:
+    name: Publish npm TUI packages
+    needs:
+      - prepare
+      - build
+      - release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Download npm platform packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: tui-npm-*
+          path: npm-stage
+          merge-multiple: true
+
+      - name: Verify npm package set
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          required=(
+            wireless-stream-deck-darwin-arm64
+            wireless-stream-deck-darwin-x64
+            wireless-stream-deck-linux-arm
+            wireless-stream-deck-linux-arm64
+            wireless-stream-deck-linux-x64
+            wireless-stream-deck-win32-arm64
+            wireless-stream-deck-win32-x64
+          )
+          for package in "${required[@]}"; do
+            manifest="npm-stage/$package/package.json"
+            test -f "$manifest"
+            [[ "$(node -p "require('./$manifest').version")" == "$VERSION" ]]
+          done
+          node npm/stage-main.mjs
+          test -f npm-main/wireless-stream-deck/LICENSE-MIT
+          test -f npm-main/wireless-stream-deck/LICENSE-APACHE
+          npm test --prefix npm/wireless-stream-deck
+
+      - name: Publish npm packages
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || '' }}
+        run: |
+          set -euo pipefail
+          args=(--access public --ignore-scripts)
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          else
+            if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+              echo "NPM_TOKEN is required for a real release" >&2
+              exit 1
+            fi
+            args+=(--provenance)
+          fi
+          for package in npm-stage/wireless-stream-deck-*; do
+            npm publish "$package" "${args[@]}"
+          done
+          npm publish npm-main/wireless-stream-deck "${args[@]}"
