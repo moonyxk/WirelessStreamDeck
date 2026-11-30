@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Hilfe und Dokumentation
+    url: https://github.com/moonyxk/WirelessStreamDeck/tree/main/docs
+    about: Anleitungen und Antworten auf häufige Fragen

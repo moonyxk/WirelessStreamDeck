@@ -1,0 +1,56 @@
+name: Fehler melden
+description: Einen Fehler in Wireless Stream Deck melden
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Danke für die Meldung! Bitte keine Geheimnisse (Tokens, Pairing-Codes, Keys) eintragen.
+        Tipp: Im Debug-Fenster (F8) erzeugt „Fehler melden“ eine Diagnose-ZIP ohne Pairing-Schlüssel, die du unten anhängen kannst.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: App-Version, z. B. 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Betriebssystem
+      description: z. B. windows x86_64, linux aarch64 (Raspberry Pi), macos aarch64
+    validations:
+      required: true
+  - type: input
+    id: role
+    attributes:
+      label: Rolle
+      description: Host, Client oder User
+  - type: textarea
+    id: steps
+    attributes:
+      label: Schritte zum Nachstellen
+      placeholder: |
+        1. …
+        2. …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Erwartetes Verhalten
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Tatsächliches Verhalten
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Diagnose-ZIP
+      description: Log-Auszug einfügen oder die Diagnose-ZIP per Drag & Drop anhängen.
