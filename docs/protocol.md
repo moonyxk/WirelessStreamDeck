@@ -39,6 +39,10 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
 | `AssetRequest` / `AssetChunk` | ↔ | Bilder/GIFs nach SHA-256, 24-KiB-Chunks |
 | `RenderHint` | Host → Client | Aktive Seite/Profil pro Deck, Live-Status (Toggle, Uhrzeit, OBS-Status …) |
 
+Tasten und Drehregler in Seiten verwenden JSON-Objektschlüssel mit
+Dezimalindizes von `0` bis `255`; dies gilt auch innerhalb von Snapshots und
+Patches.
+
 ### Eingaben
 | Nachricht | Richtung | Inhalt |
 |---|---|---|

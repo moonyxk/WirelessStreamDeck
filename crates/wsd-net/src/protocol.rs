@@ -232,4 +232,37 @@ mod tests {
         );
         assert_eq!(PROTOCOL_VERSION, 1);
     }
+
+    #[test]
+    fn snapshots_and_patches_round_trip_populated_pages() {
+        let mut config = Config::new("Studio", DeviceId::from("host"));
+        let profile = config.active_profile_mut().unwrap();
+        let page = &mut profile.pages[0];
+        page.keys.insert(0, Key::default());
+        page.dials.insert(255, Dial::default());
+        let profile = profile.clone();
+        let messages = [
+            Message::ConfigSnapshot {
+                config,
+                revision: 1,
+            },
+            Message::ConfigPatch {
+                changes: vec![
+                    ConfigChange::Profile(profile.clone()),
+                    ConfigChange::Page {
+                        profile_id: profile.id,
+                        page: profile.pages[0].clone(),
+                    },
+                ],
+                revision: 2,
+            },
+        ];
+        for message in messages {
+            let encoded = serde_json::to_vec(&message).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Message>(&encoded).unwrap(),
+                message
+            );
+        }
+    }
 }

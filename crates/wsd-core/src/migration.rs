@@ -223,4 +223,15 @@ mod tests {
             Err(ConfigFormatError::UnsupportedSchema(2))
         ));
     }
+
+    #[test]
+    fn rejects_invalid_page_indices() {
+        for field in ["keys", "dials"] {
+            for index in ["256", "-1", "invalid"] {
+                let mut page = json!({});
+                page[field] = json!({ index: {} });
+                assert!(serde_json::from_value::<crate::Page>(page).is_err());
+            }
+        }
+    }
 }

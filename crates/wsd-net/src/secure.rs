@@ -158,6 +158,24 @@ mod tests {
     }
 
     #[test]
+    fn signed_encrypted_snapshot_accepts_populated_page() {
+        let host = identity(5);
+        let host_id = host.device_id();
+        let mut sender = SecureChannel::new(host, room_key());
+        let mut receiver = SecureChannel::new(identity(6), room_key());
+        let mut config = wsd_core::Config::new("Studio", wsd_core::DeviceId::from("host"));
+        let page = &mut config.active_profile_mut().unwrap().pages[0];
+        page.keys.insert(0, wsd_core::Key::default());
+        page.dials.insert(1, wsd_core::Dial::default());
+        let message = Message::ConfigSnapshot {
+            config,
+            revision: 1,
+        };
+        let envelope = sender.seal(&receiver.device_id(), &message).unwrap();
+        assert_eq!(receiver.open(&envelope, &host_id).unwrap(), message);
+    }
+
+    #[test]
     fn tampered_ciphertext_or_signature_is_rejected() {
         let sender_identity = identity(3);
         let sender_id = sender_identity.device_id();

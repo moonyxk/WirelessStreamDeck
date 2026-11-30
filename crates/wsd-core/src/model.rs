@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -182,10 +182,36 @@ impl Default for Profile {
 pub struct Page {
     pub id: PageId,
     pub name: String,
+    #[serde(deserialize_with = "deserialize_indexed_map")]
     pub keys: BTreeMap<u8, Key>,
+    #[serde(deserialize_with = "deserialize_indexed_map")]
     pub dials: BTreeMap<u8, Dial>,
     pub touchstrip: Option<Touchstrip>,
     pub rev: Rev,
+}
+
+fn deserialize_indexed_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<u8, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+    #[serde(untagged)]
+    enum Index {
+        String(String),
+        Number(u8),
+    }
+
+    BTreeMap::<Index, T>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(index, value)| {
+            let index = match index {
+                Index::String(index) => index.parse::<u8>().map_err(de::Error::custom)?,
+                Index::Number(index) => index,
+            };
+            Ok((index, value))
+        })
+        .collect()
 }
 
 impl Page {
