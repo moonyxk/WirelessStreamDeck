@@ -1678,3 +1678,6 @@ msgstr "Fehler melden"
 
 msgid "About"
 msgstr "Über"
+
+msgid "Attach this diagnostics ZIP to the bug report:"
+msgstr "Hänge diese Diagnose-ZIP an die Fehlermeldung an:"

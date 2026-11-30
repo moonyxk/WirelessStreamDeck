@@ -714,6 +714,12 @@ impl WirelessStreamDeckApp {
                 {
                     ui.ctx().copy_text(self.debug_summary());
                 }
+                if ui
+                    .add(Btn::secondary(&self.t("Report a bug")).icon(Icon::Alert))
+                    .clicked()
+                {
+                    self.report_bug();
+                }
             });
         });
         ui.add_space(space::XS);
@@ -787,6 +793,28 @@ impl WirelessStreamDeckApp {
                 }
             }
         });
+    }
+
+    /// Writes the diagnostics ZIP first, then opens the prefilled bug report
+    /// so the user can attach the ZIP to it.
+    fn report_bug(&mut self) {
+        self.debug.status = Some(match self.write_diagnostics() {
+            Ok(path) => {
+                if let Some(folder) = path.parent() {
+                    open_folder(folder);
+                }
+                (
+                    Tone::Connected,
+                    format!(
+                        "{} {}",
+                        self.t("Attach this diagnostics ZIP to the bug report:"),
+                        path.display()
+                    ),
+                )
+            }
+            Err(error) => (Tone::Danger, error.to_string()),
+        });
+        crate::help::open_url(&self.bug_report_url());
     }
 
     fn start_health_check(&mut self) {
