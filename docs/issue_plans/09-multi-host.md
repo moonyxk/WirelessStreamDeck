@@ -49,5 +49,5 @@ HostSwitch            pro Deck (Seriennummer bzw. "virtual"): Option<KeyIndex>
 - Mehr gleichzeitige Realtime-Verbindungen pro Client (Supabase-Limits beachten).
 
 ## Abhängigkeiten
-- Nach #4 (Transport pro Host-Eintrag).
+- Nach #4 (Transport pro Host-Eintrag) und #25 (Deck-IDs für physische und virtuelle Geräte).
 - #3 (TUI) und #14/#19 (Web-Client) übernehmen später die Host-Liste.

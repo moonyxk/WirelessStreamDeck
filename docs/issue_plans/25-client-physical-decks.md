@@ -76,6 +76,7 @@ PhysicalDeck
 
 ## Abhängigkeiten
 - Baut auf `DeckRegistry`, `PhysicalDeck`, `DeckDeviceDescriptor` und `wsd-net`-Ereignissen mit `deck_id` auf.
+- Nach #4, damit physische und virtuelle Eingaben gegen den stabilisierten Transport-Trait laufen.
+- Vor #9, damit Multi-Host pro physischem oder virtuellem Deck eine eindeutige Deck-ID für seine Switch-Taste verwenden kann.
 - Berührt #23, sofern Live-Präsenz zur Geräteanzeige erweitert wird.
-- Berührt #9/Multi-Host nur bei Geräten mit mehreren Raumverbindungen; eine Geräte-ID bleibt lokal stabil pro Instanz.
 - NPM-, Plugin- und Web-Protokollpfade benötigen keine neue Paket-/Versionsänderung.

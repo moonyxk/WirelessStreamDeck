@@ -57,5 +57,5 @@ Aufruf: `wireless-stream-deck tui` (Unterbefehl). Schlanker Build: `wsd` = `wsd-
 - npm-Pipeline wird mit #6 (`wsd-plugin`) geteilt → einmal bauen, zweimal nutzen.
 
 ## Abhängigkeiten
-- Profitiert von #9 (Multi-Host) und #4 (LAN-Modus); beide vorher umsetzen oder TUI später erweitern.
+- Profitiert von #9 (Multi-Host), #25 (Deck-Erkennung) und #4 (LAN-Modus); alle vorher umsetzen oder TUI später erweitern.
 - npm-Pipeline gemeinsam mit #6.
