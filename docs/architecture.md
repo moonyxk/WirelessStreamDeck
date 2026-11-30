@@ -137,6 +137,17 @@ Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Sch
 - `fastframe-autostart` liest und setzt die plattformeigene Login-Registrierung
   ausschließlich in einem Hintergrundthread. `--start-hidden` wird für Tray-
   Starts verwendet; das macOS-Bundle enthält dafür einen LaunchAgent.
+  Unter Windows ist das der Run-Wert `Wireless Stream Deck` unter
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; das MSI schreibt
+  denselben Wert (Property `AUTOSTART`, Standard `1`), sodass es keine
+  doppelten Einträge gibt. Nach der Rollenwahl fragt die App einmal, ob sie mit
+  dem System starten soll (`autostart_asked` in `settings.json`).
+- Tray (`app/tray.rs`): Schließen (X) versteckt das Fenster, wenn ein Tray
+  existiert und `close_to_tray` an ist (Standard); beim ersten Mal erklärt ein
+  Dialog das (`tray_hint_shown`). Ohne Tray oder über „Beenden“ im Tray-Menü
+  beendet sich die App. Das Menü zeigt eine deaktivierte Statuszeile (Rolle ·
+  Geräte online) und bis zu acht Profile als flache Liste (aktives mit ✓), weil
+  `fastframe-tray` nur feste `'static`-IDs ohne Untermenüs/Häkchen kennt.
 - Datei-Drops werden als PNG/JPEG/GIF geprüft, als SHA-256-Dateiname unter
   `assets/` gespeichert und als `AssetReference` an die gewählte Taste
   gebunden. Gleichartiges Bearbeiten ist für Host und User möglich; die
