@@ -1,8 +1,9 @@
 # Status: TUI-Client / Issue #3
 
 Stand: 2026-11-30. Die Umsetzung liegt in den Commits
-`a61b6b0` (TUI-Implementierung) und `721f454` (Release/npm-Pipeline). Der
-Push und die Bestätigung durch die GitHub-Cross-Matrix stehen noch aus.
+`a61b6b0` (TUI-Implementierung), `721f454` (Release/npm-Pipeline) und
+`ca29349` (Doku). Alle drei sind gepusht; die GitHub-Cross-Matrix ist grün
+(siehe „CI-Nachweis“).
 
 ## Umgesetzt
 - Cargo-Features `gui`, `tui` und optional `hardware`.
@@ -45,13 +46,22 @@ Die letzte kombinierte Vollprüfung ist abgeschlossen:
 Format/Clippy, Workspace-Tests, beide TUI-Feature-Varianten, npm-Tests,
 Versionsabgleich und `git diff --check` liefen erfolgreich.
 
+## CI-Nachweis
+- `build.yml` per `workflow_dispatch` mit `build_tui=true` auf `ca29349`:
+  Run [46522250143](https://github.com/moonyxk/WirelessStreamDeck/actions/runs/46522250143),
+  alle 16 Jobs erfolgreich.
+- Alle sieben TUI-Ziele gebaut, inklusive der drei musl-`cross`-Builds
+  (x64, ARM64, ARMv7); je ein `wireless-stream-deck-tui-*`- und
+  `tui-npm-*`-Artefakt.
+- Windows-x64-Artefakt geprüft: ZIP enthält Binary und Lizenzdateien,
+  `wireless-stream-deck.exe --help` zeigt den `tui`-Befehl.
+
 ## Noch offen
-1. Push und `build.yml` manuell mit `build_tui=true` ausführen; insbesondere
-   die drei musl-`cross`-Builds prüfen.
-2. Manuelle Zwei-Geräte-Abnahme: veröffentlichter Desktop-Host ↔ TUI, Pairing,
+1. Manuelle Zwei-Geräte-Abnahme: veröffentlichter Desktop-Host ↔ TUI, Pairing,
    Tastendruck und Seitenwechsel.
-3. Erst danach Issue #3 mit Commit-/CI-Verweisen schließen.
-4. Für einen echten npm-Release muss `NPM_TOKEN` als GitHub-Secret gesetzt sein.
+2. Erst danach Issue #3 mit Commit-/CI-Verweisen schließen.
+3. `NPM_TOKEN` ist noch nicht als GitHub-Secret gesetzt (Stand 2026-11-30);
+   ohne ihn schlägt der npm-Publish im Release fehl.
 
 ## Betroffene Hauptbereiche
 - `crates/wsd-app/src/tui/`

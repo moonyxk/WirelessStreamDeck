@@ -47,7 +47,7 @@ Aufruf: `wireless-stream-deck tui` (Unterbefehl). Schlanker Build: `wsd` = `wsd-
 7. **musl-builds** – umgesetzt als reine Terminal-Binaries für die drei musl-Ziele; Windows/macOS erhalten zusätzlich das Hardware-Feature.
 8. **npm** – umgesetzt als `wireless-stream-deck` plus sieben optionale Plattformpakete; Version und Provenance-Release synchronisiert.
 9. **docs** – README, `docs/hardware.md`, `docs/build-and-release.md` und Entscheidungslog aktualisiert. Die Wiki-Seite bleibt Teil von #15.
-10. **verify** – Rust-Tests/Clippy, TUI-Feature-Build, npm-Tests und lokales Windows-Release-Paket. Die externe TUI↔Desktop-Host- und veröffentlichte-`npx`-Abnahme steht noch aus.
+10. **verify** – Rust-Tests/Clippy, TUI-Feature-Build, npm-Tests und lokales Windows-Release-Paket. CI-Cross-Matrix inklusive musl grün (Run `46522250143`). Die externe TUI↔Desktop-Host- und veröffentlichte-`npx`-Abnahme steht noch aus.
 
 ## Abnahme
 - `npx wireless-stream-deck tui` startet auf einer frischen Distro ohne GTK.
