@@ -1,0 +1,31 @@
+**Deutsch**
+
+- [[Startseite|Home]]
+- [[Erste Schritte|Erste-Schritte]]
+- [[Rollen|Rollen]]
+- [[Verbinden|Verbinden]]
+- [[Editor|Editor]]
+- [[Aktionen|Aktionen]]
+- [[Integrationen|Integrationen]]
+- [[Plugins|Plugins]]
+- [[Berechtigungen|Berechtigungen]]
+- [[Einstellungen|Einstellungen]]
+- [[Headless und Pi|Headless-und-Pi]]
+- [[Web-Client|Web-Client]]
+- [[Fehlerbehebung|Fehlerbehebung]]
+
+**English**
+
+- [[Home|Home-en]]
+- [[Getting started|Getting-Started-en]]
+- [[Roles|Roles-en]]
+- [[Connecting|Connecting-en]]
+- [[Editor|Editor-en]]
+- [[Actions|Actions-en]]
+- [[Integrations|Integrations-en]]
+- [[Plugins|Plugins-en]]
+- [[Permissions|Permissions-en]]
+- [[Settings|Settings-en]]
+- [[Headless and Pi|Headless-and-Pi-en]]
+- [[Web client|Web-Client-en]]
+- [[Troubleshooting|Troubleshooting-en]]
