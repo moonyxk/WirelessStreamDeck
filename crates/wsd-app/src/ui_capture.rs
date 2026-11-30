@@ -355,7 +355,10 @@ fn ui_capture() {
                         .allow_missing_glyphs()
                         .with_accessibility_check(strict_accessibility())
                         .wgpu()
-                        .build_eframe(|_| app);
+                        .build_eframe(|creation| {
+                            crate::theme::install_fonts(&creation.egui_ctx);
+                            app
+                        });
                     harness.run_steps(6);
                     let image = harness.render().unwrap();
                     image.save(&path).unwrap();

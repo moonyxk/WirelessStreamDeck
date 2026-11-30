@@ -2,10 +2,15 @@ mod app;
 mod display;
 mod headless;
 mod i18n;
+#[allow(dead_code, reason = "adopted by the shell redesign in phase 3")]
+mod icons;
 mod network;
 mod settings;
+#[allow(dead_code, reason = "adopted by the shell redesign in phase 3")]
 mod theme;
 mod update;
+#[allow(dead_code, reason = "adopted by the shell redesign in phase 3")]
+mod widgets;
 
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex, mpsc};
@@ -208,6 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *startup_repaint
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(creation.egui_ctx.clone());
+            theme::install_fonts(&creation.egui_ctx);
             let app = WirelessStreamDeckApp::new(AppStartup {
                 paths,
                 settings,
