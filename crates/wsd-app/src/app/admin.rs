@@ -902,15 +902,20 @@ impl WirelessStreamDeckApp {
                 // Download and check stay right below, so the notice needs no action.
                 widgets::notice(ui, Tone::Danger, &failed_title, &self.update_status, None);
             } else if !self.update_status.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&self.update_status).color(widgets::palette(ui).secondary),
-                    )
-                    .wrap(),
-                );
-            }
-            if self.update_downloading {
-                ui.add(egui::Spinner::new());
+                ui.horizontal(|ui| {
+                    if self.update_downloading {
+                        ui.add(egui::Spinner::new().size(size::ICON));
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&self.update_status)
+                                .color(widgets::palette(ui).secondary),
+                        )
+                        .wrap(),
+                    );
+                });
+            } else if self.update_downloading {
+                ui.add(egui::Spinner::new().size(size::ICON));
             }
             if let Some(update) = self.available_update.as_ref() {
                 ui.horizontal(|ui| {
