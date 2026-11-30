@@ -248,7 +248,11 @@ pub fn run_headless(
     };
     let plugin_worker = match settings.role {
         Some(AppRole::Host) => {
-            Some(PluginWorker::new(paths.plugins_dir()).map_err(std::io::Error::other)?)
+            let worker = PluginWorker::new(paths.plugins_dir()).map_err(std::io::Error::other)?;
+            for rejected in worker.rejected() {
+                log::warn!("plugin not loaded: {rejected}");
+            }
+            Some(worker)
         }
         _ => None,
     };

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -74,6 +74,7 @@ pub struct PluginDescriptor {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub capabilities: Vec<String>,
     pub actions: Vec<PluginActionDescriptor>,
 }
 
@@ -125,16 +126,25 @@ impl WasiView for PluginState {
 pub struct PluginManager {
     engine: Engine,
     plugins: BTreeMap<String, InstalledPlugin>,
+    rejected: Vec<String>,
 }
 
 impl PluginManager {
+    /// Loads every valid plugin in `directory`. Invalid or duplicate plugins are
+    /// skipped and reported by [`Self::rejected`] instead of failing the whole set.
     pub fn discover(directory: &Path) -> Result<Self, String> {
         let engine = plugin_engine()?;
         let mut plugins = BTreeMap::new();
+        let mut rejected = Vec::new();
+        let mut duplicates = BTreeSet::new();
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self { engine, plugins });
+                return Ok(Self {
+                    engine,
+                    plugins,
+                    rejected,
+                });
             }
             Err(error) => return Err(error.to_string()),
         };
@@ -151,13 +161,32 @@ impl PluginManager {
                 continue;
             }
             let directory = entry.path();
-            let plugin = load_plugin(&engine, &directory)?;
+            let plugin = match load_plugin(&engine, &directory) {
+                Ok(plugin) => plugin,
+                Err(error) => {
+                    rejected.push(error);
+                    continue;
+                }
+            };
             let id = plugin.manifest.id.clone();
-            if plugins.insert(id, plugin).is_some() {
-                return Err("duplicate plugin ID in plugin directory".into());
+            if duplicates.contains(&id) || plugins.insert(id.clone(), plugin).is_some() {
+                plugins.remove(&id);
+                if duplicates.insert(id.clone()) {
+                    rejected.push(format!("duplicate plugin ID {id} in plugin directory"));
+                }
             }
         }
-        Ok(Self { engine, plugins })
+        Ok(Self {
+            engine,
+            plugins,
+            rejected,
+        })
+    }
+
+    /// Reasons for plugins that were found but not loaded.
+    #[must_use]
+    pub fn rejected(&self) -> &[String] {
+        &self.rejected
     }
 
     pub fn install(source: &Path, directory: &Path) -> Result<PluginDescriptor, String> {
@@ -292,6 +321,7 @@ pub struct PluginWorker {
     finished: mpsc::Receiver<PluginFinished>,
     thread: Option<JoinHandle<()>>,
     descriptors: Vec<PluginDescriptor>,
+    rejected: Vec<String>,
 }
 
 impl PluginWorker {
@@ -305,7 +335,7 @@ impl PluginWorker {
                 let manager = match PluginManager::discover(&directory) {
                     Ok(manager) => {
                         let descriptors = manager.descriptors();
-                        let _ = startup_sender.send(Ok(descriptors));
+                        let _ = startup_sender.send(Ok((descriptors, manager.rejected().to_vec())));
                         manager
                     }
                     Err(error) => {
@@ -326,7 +356,7 @@ impl PluginWorker {
                 }
             })
             .map_err(|error| error.to_string())?;
-        let descriptors = startup_receiver
+        let (descriptors, rejected) = startup_receiver
             .recv()
             .map_err(|error| error.to_string())??;
         Ok(Self {
@@ -334,6 +364,7 @@ impl PluginWorker {
             finished,
             thread: Some(thread),
             descriptors,
+            rejected,
         })
     }
 
@@ -353,6 +384,12 @@ impl PluginWorker {
     #[must_use]
     pub fn descriptors(&self) -> &[PluginDescriptor] {
         &self.descriptors
+    }
+
+    /// Reasons for plugins that were found but not loaded.
+    #[must_use]
+    pub fn rejected(&self) -> &[String] {
+        &self.rejected
     }
 }
 
@@ -478,6 +515,7 @@ fn descriptor(manifest: &PluginManifest) -> PluginDescriptor {
         id: manifest.id.clone(),
         name: manifest.name.clone(),
         version: manifest.version.clone(),
+        capabilities: manifest.capabilities.clone(),
         actions: manifest
             .actions
             .iter()
@@ -635,5 +673,29 @@ mod tests {
                 .unwrap(),
             "sample plugin ready"
         );
+    }
+
+    #[test]
+    fn a_rejected_plugin_does_not_hide_the_valid_ones() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        let temporary = tempfile::tempdir().unwrap();
+        PluginManager::install(&source, temporary.path()).unwrap();
+        let broken = temporary.path().join("broken");
+        fs::create_dir(&broken).unwrap();
+        fs::write(
+            broken.join("plugin.toml"),
+            "id = \"broken\"\nname = \"Broken\"\ncapabilities = [\"net\"]\n",
+        )
+        .unwrap();
+
+        let manager = PluginManager::discover(temporary.path()).unwrap();
+        let descriptors = manager.descriptors();
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(descriptors[0].id, "sample");
+        assert_eq!(manager.rejected().len(), 1);
+        assert!(manager.rejected()[0].contains("unsupported capabilities"));
     }
 }
