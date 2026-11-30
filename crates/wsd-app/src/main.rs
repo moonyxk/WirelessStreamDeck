@@ -7,6 +7,8 @@ mod debug;
 mod display;
 #[cfg(feature = "gui")]
 mod headless;
+#[cfg(feature = "gui")]
+mod help;
 mod i18n;
 #[cfg(feature = "gui")]
 mod icons;

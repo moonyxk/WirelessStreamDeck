@@ -1669,3 +1669,12 @@ msgstr "Verwerfen"
 
 msgid "settings.json without secrets"
 msgstr "settings.json ohne Geheimnisse"
+
+msgid "Help"
+msgstr "Hilfe"
+
+msgid "Report a bug"
+msgstr "Fehler melden"
+
+msgid "About"
+msgstr "Über"

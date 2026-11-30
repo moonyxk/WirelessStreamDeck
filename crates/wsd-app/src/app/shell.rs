@@ -152,6 +152,9 @@ impl WirelessStreamDeckApp {
                     .inner_margin(egui::Margin::same(margin)),
             )
             .show(ui, |ui| self.show_workspace(ui));
+        if self.show_about {
+            self.show_about_dialog(&ui.ctx().clone());
+        }
     }
 
     fn nav_badge(&self, screen: Screen) -> Option<NavBadge> {
@@ -230,6 +233,10 @@ impl WirelessStreamDeckApp {
     }
 
     fn show_rail_footer(&mut self, ui: &mut egui::Ui, role: AppRole, compact: bool) {
+        let help_label = self.t("Help");
+        let help = nav_item(ui, Icon::Help, &help_label, false, None, compact);
+        egui::Popup::menu(&help).show(|ui| self.help_menu(ui));
+        ui.add_space(space::XS);
         let palette = widgets::palette(ui);
         let link_color = palette.tone(self.link.status().tone());
         let role_name = self.t(role_label(role));
@@ -293,6 +300,74 @@ impl WirelessStreamDeckApp {
         });
         ui.add_space(space::XS);
         widgets::divider(ui);
+    }
+
+    /// Prefilled bug report form for this installation.
+    pub(super) fn bug_report_url(&self) -> String {
+        let role = self.settings.role.map_or("none", role_label);
+        crate::help::bug_report_url(env!("CARGO_PKG_VERSION"), &crate::help::platform(), role)
+    }
+
+    fn help_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(180.0);
+        if ui
+            .add(Btn::quiet(&self.t("Help")).icon(Icon::Globe).full_width())
+            .clicked()
+        {
+            crate::help::open_url(crate::help::HELP_URL);
+        }
+        if ui
+            .add(
+                Btn::quiet(&self.t("Report a bug"))
+                    .icon(Icon::Alert)
+                    .full_width(),
+            )
+            .clicked()
+        {
+            crate::help::open_url(&self.bug_report_url());
+        }
+        if ui
+            .add(Btn::quiet(&self.t("About")).icon(Icon::Info).full_width())
+            .clicked()
+        {
+            self.show_about = true;
+        }
+    }
+
+    fn show_about_dialog(&mut self, ctx: &egui::Context) {
+        let palette = theme::palette(ctx);
+        let frame = egui::Frame::new()
+            .fill(palette.shell)
+            .stroke(Stroke::new(theme::stroke::HAIRLINE, palette.border))
+            .corner_radius(CornerRadius::same(radius::SURFACE))
+            .shadow(palette.soft_shadow())
+            .inner_margin(egui::Margin::same(space::XL as i8));
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::NULL.with("wsd-about"))
+            .frame(frame)
+            .backdrop_color(palette.overlay)
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.horizontal(|ui| {
+                    brand_mark(ui, 28.0);
+                    ui.label(widgets::section_title(self.t("Wireless Stream Deck")));
+                });
+                ui.add_space(space::S);
+                ui.label(format!(
+                    "{} {}",
+                    self.t("Version"),
+                    env!("CARGO_PKG_VERSION")
+                ));
+                ui.label(meta(ui, "MIT OR Apache-2.0"));
+                ui.hyperlink(crate::help::REPOSITORY_URL);
+                ui.add_space(space::XL);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui.add(Btn::secondary(&self.t("Close"))).clicked();
+                });
+            });
+        if close || modal.should_close() {
+            self.show_about = false;
+        }
     }
 
     fn breadcrumb(&self) -> Vec<String> {
