@@ -26,6 +26,9 @@
   „Debug-Modus ist in diesem Build nicht konfiguriert“. Das passende Paar
   erzeugt `cargo xtask admin-keygen`; der private Teil gehört als
   `ADMIN_SIGNING_KEY` nur in Vercel (siehe [security.md](./security.md)).
+  Lokal (`cargo run -p wsd-app`) liest `crates/wsd-app/build.rs` beide Werte
+  auch aus der `.env` im Repo-Root (Anführungszeichen erlaubt); eine gesetzte
+  Umgebungsvariable hat Vorrang.
 
 ### `.github/workflows/release.yml`
 - **Trigger:** `push` auf `main` mit `paths: [version.txt]`, dazu `workflow_dispatch`
