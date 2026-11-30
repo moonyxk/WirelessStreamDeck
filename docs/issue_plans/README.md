@@ -25,6 +25,7 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 | #16 | Fix/Change (Sammel-Issue) | [16-fix-change.md](16-fix-change.md) | Sammel-Issue |
 | #17 | Host speichert Integrationsdaten (Sub-Issue von #16) | [17-integration-credentials.md](17-integration-credentials.md) | Fix |
 | #18 | Auswahlfelder statt JSON (Sub-Issue von #16) | [18-integration-pickers.md](18-integration-pickers.md) | Fix/Feature |
+| #23 + #24 | Live-Gerateliste + besseres Logging | [23-24-realtime-devices-logging.md](23-24-realtime-devices-logging.md) | Live-Status + Debug |
 
 Ohne Plan (bewusst ignoriert):
 - **#1 Zukunfts Ideen** – nur Sammel-Issue für Ideen.
@@ -52,6 +53,10 @@ graph LR
     I4 --> I19["#14/#19 Web-Client"]
     I9 --> I19
   end
+  subgraph Status + Diagnostik
+    I23["#23 Live-Gerateliste"] --> I24["#24 Besseres Logging"]
+    I24 --> I10
+  end
   I5["#5 TurboRepo"] --> I3
   I5 --> I6
   I6 -. npm-Pipeline .- I3
@@ -67,6 +72,7 @@ graph LR
 - **Signaturschlüssel**: #6 führt den offiziellen Plugin-Key ein (`WSD_PLUGIN_PUBKEY` / `WSD_PLUGIN_SIGNING_KEY`), genutzt von #11 und #13.
 - **Rollen**: #7 (Lokal) muss in #8, #17, #6 und #11 überall wie Host behandelt werden.
 - **Wiki (#15)**: jedes Feature-Issue bekommt den Schritt „Wiki-Seite aktualisieren“.
+- **Live-Geräte + Logging** (#23/#24): Peer-Präsenz und Diagnostikdaten dürfen keine Secrets enthalten; Remote-Logs bleiben System-Admin-geschützt.
 
 ## Neue Secrets/Variablen (Projektinhaber)
 | Name | Wo | Für |
@@ -85,6 +91,7 @@ graph LR
 | 3 – Plugin-Pipeline | **#6** → **#11** → **#13** → **#12** | `.wsd` + Signatur sind Basis für alles. #11 bringt Capabilities und das Repo `wsd-plugins`. Galerie (#13) vor PowerPoint, damit #12 direkt veröffentlicht wird – #12 kann auch parallel zu #13 laufen. |
 | 4 – Rollen + Netzwerk | **#7** → **#4** → **#9** → **#3** | #7 vereinfacht die Startlogik, bevor #4 den Transport umbaut. #9 baut auf dem Transport pro Host auf. Die TUI (#3) kommt zuletzt und bekommt LAN + Multi-Host direkt mit. |
 | 5 – Web-Client | **#14/#19** | Nach #4 (ein `wsd-net`-Umbau statt zwei) und nach #18/#9 (stabiles Protokoll). |
+| 6 – Status + Diagnostik | **#23** → **#24** | #23 nutzt vorhandene Presence-/Hello-Daten. #24 baut auf dieser Oberfläche und der Diagnostikfläche auf. |
 | Laufend | **#15** | Grundgerüst nach #10, Inhalte nach jeder Phase. |
 
 Alternative: Ist der Web-Client wichtiger, kann Phase 5 direkt nach #4 kommen; #9 und #3 folgen dann danach.
