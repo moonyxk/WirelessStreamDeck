@@ -18,6 +18,7 @@ Diese Regeln gelten für jede Person und jede KI, die an diesem Projekt arbeitet
 - **Alle Docs** liegen in `/docs`, außer `README.md` im Root.
 - Wer etwas am Verhalten, an der Architektur, am Protokoll oder am Build ändert, passt die passende Datei in `/docs` **im selben Commit** an.
 - Neue Entscheidungen werden in [decisions.md](./decisions.md) eingetragen, der Meilensteinstatus in der Tabelle in [milestones.md](./milestones.md).
+- Pläne für GitHub-Issues liegen in [issue_plans/](./issue_plans/README.md); neue Pläne nach [issue_plans/HOWTO.md](./issue_plans/HOWTO.md) schreiben.
 
 ## Version und Release
 - Die Version wird **nur** in `version.txt` geändert, danach `cargo xtask sync-version` ausführen.

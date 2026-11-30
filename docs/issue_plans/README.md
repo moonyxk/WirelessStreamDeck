@@ -2,6 +2,10 @@
 
 Pläne für die offenen GitHub-Issues. Stand: 2026-11-30. Jeder Plan enthält die mit dem Projektinhaber geklärten Entscheidungen.
 
+## Neuen Plan anlegen
+Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → Projektinhaber fragen →
+`<NN>-<slug>.md` nach dem Aufbau in HOWTO schreiben → diese README (Übersicht, Graph, Reihenfolge) aktualisieren.
+
 ## Übersicht
 | Issue | Titel | Plan | Art |
 |---|---|---|---|
