@@ -12,14 +12,32 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Wireless Stream Deck is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Start with Windows (on by default; `msiexec /i … AUTOSTART=0` turns it off).
+         Same Run value as fastframe-autostart: name "Wireless Stream Deck",
+         quoted executable plus `start-hidden` flag. -->
+    <Property Id="AUTOSTART" Value="1" Secure="yes" />
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Wireless Stream Deck" />
     </StandardDirectory>
 
     <Feature Id="MainFeature" Title="Wireless Stream Deck" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentRef Id="AutostartEntry" />
     </Feature>
   </Package>
+
+  <Fragment>
+    <Component Id="AutostartEntry" Directory="INSTALLFOLDER" Guid="5E2B7C41-3F8A-4D6E-9B1C-7A4F2E8D6C90" Condition="AUTOSTART = &quot;1&quot;">
+      <RegistryValue
+          Root="HKCU"
+          Key="Software\Microsoft\Windows\CurrentVersion\Run"
+          Name="Wireless Stream Deck"
+          Type="string"
+          Value="&quot;[#ApplicationExecutable]&quot; --start-hidden"
+          KeyPath="yes" />
+    </Component>
+  </Fragment>
 
   <Fragment>
     <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
