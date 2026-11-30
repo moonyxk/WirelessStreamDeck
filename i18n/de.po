@@ -1705,3 +1705,6 @@ msgstr "Mit dem System starten"
 
 msgid "Closing the window keeps the app running in the tray"
 msgstr "Fenster schließen lässt die App im Infobereich weiterlaufen"
+
+msgid "Notify about permission requests while the window is in the background"
+msgstr "Bei Freigabe-Anfragen benachrichtigen, wenn das Fenster im Hintergrund ist"

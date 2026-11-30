@@ -132,6 +132,7 @@ pub struct WirelessStreamDeckApp {
     local_device_id: String,
     is_admin: bool,
     pending_permissions: BTreeMap<String, PendingPermission>,
+    notified_permissions: BTreeSet<String>,
     permission_minutes: u64,
     audit_log: VecDeque<String>,
     action_worker: ActionWorker,
@@ -359,6 +360,7 @@ impl WirelessStreamDeckApp {
             local_device_id,
             is_admin,
             pending_permissions: BTreeMap::new(),
+            notified_permissions: BTreeSet::new(),
             permission_minutes: 30,
             audit_log,
             action_worker,
@@ -2653,6 +2655,7 @@ impl WirelessStreamDeckApp {
             }
         }
         self.refresh_tray_menu();
+        self.notify_new_permissions(ctx);
 
         let now = Instant::now();
         if self

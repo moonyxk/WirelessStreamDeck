@@ -30,6 +30,7 @@ gui = [
     "dep:getrandom",
     "dep:image",
     "dep:open",
+    "dep:notify-rust",
     "dep:reqwest",
     "dep:resvg",
     "dep:sha2",
@@ -62,6 +63,7 @@ getrandom = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 log.workspace = true
 open = { workspace = true, optional = true }
+notify-rust = { workspace = true, optional = true }
 ratatui = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }

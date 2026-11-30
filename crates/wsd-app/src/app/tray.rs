@@ -44,6 +44,25 @@ pub(super) fn close_action(
     }
 }
 
+fn show_notification(title: String, body: String) {
+    let spawned = std::thread::Builder::new()
+        .name("wsd-notification".into())
+        .spawn(move || {
+            if let Err(error) = notify_rust::Notification::new()
+                .appname("Wireless Stream Deck")
+                .summary(&title)
+                .body(&body)
+                .show()
+                .map(drop)
+            {
+                log::warn!("could not show notification: {error}");
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start notification thread: {error}");
+    }
+}
+
 impl WirelessStreamDeckApp {
     pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) {
         if !ctx.input(|input| input.viewport().close_requested()) {
@@ -132,6 +151,40 @@ impl WirelessStreamDeckApp {
             }
         }
         self.tray_menu_labels = labels;
+    }
+
+    /// Shows a system notification for each new permission request while the
+    /// window is hidden or in the background.
+    pub(super) fn notify_new_permissions(&mut self, ctx: &egui::Context) {
+        let pending = &self.pending_permissions;
+        self.notified_permissions
+            .retain(|request_id| pending.contains_key(request_id));
+        let fresh = pending
+            .iter()
+            .filter(|(request_id, _)| !self.notified_permissions.contains(*request_id))
+            .map(|(request_id, request)| {
+                (
+                    request_id.clone(),
+                    format!(
+                        "{}: {}",
+                        self.device_label(&request.requester),
+                        request.description
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        if fresh.is_empty() {
+            return;
+        }
+        let in_view = ctx.input(|input| input.viewport().focused.unwrap_or(false));
+        let wanted = self.tray.is_some() && self.settings.permission_notifications && !in_view;
+        let title = self.t("Permission approval required");
+        for (request_id, body) in fresh {
+            self.notified_permissions.insert(request_id);
+            if wanted {
+                show_notification(title.clone(), body);
+            }
+        }
     }
 
     pub(super) fn show_tray_dialogs(&mut self, ctx: &egui::Context) {

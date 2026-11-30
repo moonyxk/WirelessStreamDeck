@@ -659,7 +659,7 @@ impl WirelessStreamDeckApp {
         }
     }
 
-    fn device_label(&self, device: &str) -> String {
+    pub(super) fn device_label(&self, device: &str) -> String {
         match self.network_peers.get(device) {
             Some(role) => format!(
                 "{} {}",
@@ -1010,6 +1010,8 @@ impl WirelessStreamDeckApp {
         let approval_body = self.t("Allow Wireless Stream Deck to start at login in the system settings, then return here.");
         let applying = self.t("Applying");
         let close_to_tray = self.t("Closing the window keeps the app running in the tray");
+        let permission_notifications =
+            self.t("Notify about permission requests while the window is in the background");
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = space::M;
             tone_badge(ui, tone, Some(icon), &badge);
@@ -1044,6 +1046,15 @@ impl WirelessStreamDeckApp {
             }
             if ui
                 .checkbox(&mut self.settings.close_to_tray, &close_to_tray)
+                .changed()
+            {
+                self.mark_settings_dirty();
+            }
+            if ui
+                .checkbox(
+                    &mut self.settings.permission_notifications,
+                    &permission_notifications,
+                )
                 .changed()
             {
                 self.mark_settings_dirty();
