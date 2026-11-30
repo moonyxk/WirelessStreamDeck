@@ -16,5 +16,6 @@ Alle Projekt-Dokumente (außer dem Haupt-`README.md`) liegen in diesem Ordner.
 | [hardware.md](./hardware.md) | Unterstützte Stream Decks, virtuelles Deck, Headless-Modus |
 | [actions.md](./actions.md) | Aktionen, Integrationen, Tasten-Darstellung, Plugin-System |
 | [plugin-api.md](./plugin-api.md) | WIT, Manifest, Capabilities, Sandbox und Beispiel-Plugin |
+| [DESIGN-PLAN.md](./DESIGN-PLAN.md) | KI-ausführbarer Plan für den vollständigen GUI-/UX-Neuentwurf |
 | [build-and-release.md](./build-and-release.md) | `version.txt`, CI-Workflows, Plattformen, Pakete |
 | [ai-workflow.md](./ai-workflow.md) | Regeln für die (KI-)Entwicklung: Commits, Docs, Vorgehen |
