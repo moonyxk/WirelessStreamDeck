@@ -370,8 +370,14 @@ impl Renderer {
             }
             let glyph = id.with_scale_and_position(scale, point(x, baseline));
             if let Some(outlined) = self.font.outline_glyph(glyph) {
+                // `draw` reports coordinates relative to the glyph's pixel bounds.
+                let bounds = outlined.px_bounds();
                 outlined.draw(|pixel_x, pixel_y, coverage| {
-                    blend_pixel(canvas, pixel_x, pixel_y, color, coverage);
+                    let x = bounds.min.x + pixel_x as f32;
+                    let y = bounds.min.y + pixel_y as f32;
+                    if x >= 0.0 && y >= 0.0 {
+                        blend_pixel(canvas, x as u32, y as u32, color, coverage);
+                    }
                 });
             }
             x += scaled.h_advance(id);
@@ -551,6 +557,36 @@ mod tests {
 
         assert_eq!(image.dimensions(), (72, 72));
         assert_ne!(image.get_pixel(36, 36).0, [20, 30, 40, 255]);
+    }
+
+    #[test]
+    fn paints_bottom_titles_at_their_baseline() {
+        let renderer = Renderer::new().unwrap();
+        let appearance = KeyAppearance {
+            title: "Mic".into(),
+            title_position: TextPosition::Bottom,
+            background: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            text_color: Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            },
+            ..KeyAppearance::default()
+        };
+        let animation = renderer.render(72, 72, &appearance, None, None).unwrap();
+        let image = &animation.first().image;
+        let lit_rows = (0..72)
+            .filter(|&y| (0..72).any(|x| image.get_pixel(x, y).0[0] > 128))
+            .collect::<Vec<_>>();
+
+        assert!(!lit_rows.is_empty());
+        assert!(lit_rows.iter().all(|&y| y >= 36), "{lit_rows:?}");
     }
 
     #[test]
