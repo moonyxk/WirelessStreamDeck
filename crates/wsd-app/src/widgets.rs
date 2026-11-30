@@ -869,19 +869,26 @@ pub fn notice(ui: &mut Ui, tone: Tone, title: &str, body: &str, action: Option<&
         .inner_margin(egui::Margin::same(space::M as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let text = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(strong(title));
+                if !body.is_empty() {
+                    ui.add(egui::Label::new(meta(ui, body)).wrap());
+                }
+            };
             ui.horizontal_top(|ui| {
                 ui.add(icons::image(ui.ctx(), icon, size::ICON, color));
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(strong(title));
-                    if !body.is_empty() {
-                        ui.add(egui::Label::new(meta(ui, body)).wrap());
+                match action {
+                    // The action is laid out first so long text wraps beside it.
+                    Some(action) => {
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            clicked = ui.add(Btn::secondary(action)).clicked();
+                            ui.with_layout(Layout::top_down(Align::Min), text);
+                        });
                     }
-                });
-                if let Some(action) = action {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        clicked = ui.add(Btn::secondary(action)).clicked();
-                    });
+                    None => {
+                        ui.vertical(text);
+                    }
                 }
             });
         });

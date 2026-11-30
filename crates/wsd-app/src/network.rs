@@ -12,6 +12,9 @@ use wsd_net::{
 
 use crate::settings::{AppPaths, AppRole, AppSettings};
 
+/// Lifetime of a host pairing code.
+pub const PAIRING_TTL_SECONDS: u16 = 600;
+
 #[derive(Clone, Debug)]
 pub enum NetworkUpdate {
     Session(SessionEvent),
@@ -152,7 +155,7 @@ impl NetworkWorker {
             let result = async {
                 let identity = DeviceIdentity::load(&identity_file)?;
                 let secrets = room.secrets()?;
-                let pairing = PairingCode::create(&identity, &secrets, 600)?;
+                let pairing = PairingCode::create(&identity, &secrets, PAIRING_TTL_SECONDS)?;
                 let response = api.create_pair(&pairing.request).await?;
                 Ok::<_, wsd_net::NetError>(NetworkNotice::PairingReady {
                     code: pairing.code,

@@ -47,7 +47,7 @@ pub(super) fn age(locale: Locale, activity: &Activity) -> String {
     }
 }
 
-fn role_label(role: AppRole) -> &'static str {
+pub(super) fn role_label(role: AppRole) -> &'static str {
     match role {
         AppRole::Host => "Host",
         AppRole::Client => "Client",
@@ -55,7 +55,7 @@ fn role_label(role: AppRole) -> &'static str {
     }
 }
 
-fn role_icon(role: AppRole) -> Icon {
+pub(super) fn role_icon(role: AppRole) -> Icon {
     match role {
         AppRole::Host => Icon::Server,
         AppRole::Client => Icon::VirtualDeck,
@@ -163,11 +163,18 @@ impl WirelessStreamDeckApp {
                 .values()
                 .filter(|status| super::integration_needs_attention(status))
                 .count(),
+            Screen::Plugins => {
+                usize::from(self.plugin_error.is_some())
+                    + self
+                        .plugin_worker
+                        .as_ref()
+                        .map_or(0, |worker| worker.rejected().len())
+            }
             _ => 0,
         };
         (count > 0).then(|| NavBadge {
             label: count.min(99).to_string(),
-            tone: if screen == Screen::Integrations {
+            tone: if matches!(screen, Screen::Integrations | Screen::Plugins) {
                 Tone::Danger
             } else {
                 Tone::Warning
@@ -603,16 +610,14 @@ impl WirelessStreamDeckApp {
                     .id_salt(("wsd-page", screen.label()))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_max_width(size::CONTENT_MAX);
-                        widgets::page_header(ui, &self.t(screen.label()), None, |_| {});
-                        match screen {
-                            Screen::Connections => self.show_connections(ui),
-                            Screen::Integrations => self.show_integrations(ui),
-                            Screen::Plugins => self.show_plugins(ui),
-                            Screen::Permissions => self.show_permissions(ui),
-                            _ => self.show_settings(ui),
-                        }
+                        ui.set_max_width(if screen == Screen::Settings {
+                            size::SETTINGS_NAV + space::XL + size::CONTENT_MAX
+                        } else {
+                            size::CONTENT_MAX
+                        });
+                        self.show_admin_page(ui, screen);
                     });
+                self.show_admin_dialogs(ui.ctx());
             }
         }
     }

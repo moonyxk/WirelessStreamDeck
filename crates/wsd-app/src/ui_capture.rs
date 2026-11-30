@@ -206,8 +206,37 @@ pub(super) fn populate_sample(app: &mut WirelessStreamDeckApp) {
         IntegrationProvider::Spotify,
         "error: token expired — reconnect".into(),
     );
+    app.integration_status
+        .insert(IntegrationProvider::Discord, "Connecting".into());
     app.network_peers
         .insert("c2a5f0de9b7748e1a0f2".into(), Role::Client);
+    app.network_peers
+        .insert("9d01e4b2a7c34f60b8aa".into(), Role::User);
+    let host = DeviceId::from("local-editor");
+    let now = OffsetDateTime::now_utc();
+    app.config
+        .acl
+        .admins
+        .push(DeviceId::from("9d01e4b2a7c34f60b8aa"));
+    app.config
+        .acl
+        .blocked
+        .push(DeviceId::from("e7f3a90c11d24b55a6c3"));
+    app.config.acl.entries.push(AclEntry {
+        device: DeviceId::from("c2a5f0de9b7748e1a0f2"),
+        scope: "shell".into(),
+        grant: AclGrant::Timed,
+        expires_at: Some(now + time::Duration::minutes(25)),
+        granted_by: host.clone(),
+        ..AclEntry::default()
+    });
+    app.config.acl.entries.push(AclEntry {
+        device: DeviceId::from("9d01e4b2a7c34f60b8aa"),
+        scope: "media".into(),
+        grant: AclGrant::Permanent,
+        granted_by: host,
+        ..AclEntry::default()
+    });
     app.pending_peers.insert(
         "77be19aa0c4d4b9f8e21".into(),
         PendingPeer {
@@ -227,14 +256,23 @@ pub(super) fn populate_sample(app: &mut WirelessStreamDeckApp) {
             deferred: None,
         },
     );
-    app.pairing_code = Some("482 913".into());
-    app.pairing_expires_at = Some("10:14".into());
-    for line in [
-        "2026-11-30T09:58:12Z approved device c2a5f0de (client)",
-        "2026-11-30T10:01:40Z permission shell granted once to c2a5f0de",
-        "2026-11-30T10:02:03Z revoked shell for c2a5f0de",
+    app.pairing_code = Some("482913".into());
+    app.pairing_expires_at = (now + time::Duration::seconds(412))
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok();
+    let unix = now.unix_timestamp();
+    for (ago, event) in [
+        (1_800, "accepted Client device c2a5f0de9b7748e1a0f2"),
+        (1_500, "accepted User device 9d01e4b2a7c34f60b8aa"),
+        (900, "blocked device e7f3a90c11d24b55a6c3"),
+        (
+            600,
+            "rejected invalid config patch from 9d01e4b2a7c34f60b8aa: stale revision",
+        ),
+        (240, "permission granted to c2a5f0de9b7748e1a0f2 for shell"),
+        (60, "permission requested by c2a5f0de9b7748e1a0f2: shell"),
     ] {
-        app.audit_log.push_back(line.into());
+        app.audit_log.push_back(format!("{} | {event}", unix - ago));
     }
     app.notify(Tone::Neutral, "Scene \u{2192} OBS \u{b7} switch to Camera");
     app.notify(Tone::Warning, "Spotify: token expired \u{2014} reconnect");
@@ -297,6 +335,52 @@ fn scenarios() -> Vec<Scenario> {
             setup: |app| {
                 populate_sample(app);
                 app.screen = Screen::Settings;
+            },
+        },
+        Scenario {
+            name: "settings-network",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Settings;
+                app.admin.settings_category = admin::SettingsCategory::Network;
+            },
+        },
+        Scenario {
+            name: "settings-updates",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Settings;
+                app.admin.settings_category = admin::SettingsCategory::Updates;
+                app.fail_update("Download failed: connection reset".into());
+            },
+        },
+        Scenario {
+            name: "settings-autostart",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Settings;
+                app.admin.settings_category = admin::SettingsCategory::Autostart;
+            },
+        },
+        Scenario {
+            name: "settings-diagnostics",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Settings;
+                app.admin.settings_category = admin::SettingsCategory::Diagnostics;
+            },
+        },
+        Scenario {
+            name: "settings-role-confirm",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Settings;
+                app.admin.pending_role = Some(AppRole::Client);
             },
         },
     ]
@@ -394,6 +478,14 @@ fn extra_scenarios() -> Vec<Scenario> {
             },
         },
         Scenario {
+            name: "client-connections",
+            role: Some(AppRole::Client),
+            setup: |app| {
+                app.pairing_code_input = "4829".into();
+                app.screen = Screen::Connections;
+            },
+        },
+        Scenario {
             name: "connections",
             role: Some(AppRole::Host),
             setup: |app| {
@@ -406,6 +498,8 @@ fn extra_scenarios() -> Vec<Scenario> {
             role: Some(AppRole::Host),
             setup: |app| {
                 populate_sample(app);
+                // Keep the sample statuses; a live worker reports "not connected".
+                app.integration_worker = None;
                 app.screen = Screen::Integrations;
             },
         },
@@ -414,7 +508,57 @@ fn extra_scenarios() -> Vec<Scenario> {
             role: Some(AppRole::Host),
             setup: |app| {
                 populate_sample(app);
+                install_sample_plugin(app);
                 app.screen = Screen::Plugins;
+            },
+        },
+        Scenario {
+            name: "plugins-empty",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Plugins;
+            },
+        },
+        Scenario {
+            name: "plugins-broken",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                install_sample_plugin(app);
+                let broken = app.paths.plugins_dir().join("broken");
+                std::fs::create_dir_all(&broken).unwrap();
+                std::fs::write(broken.join("plugin.toml"), "id = \"broken\"\n").unwrap();
+                app.restart_plugin_worker();
+                app.screen = Screen::Plugins;
+            },
+        },
+        Scenario {
+            name: "connections-block",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Connections;
+                app.admin.pending_block = Some("c2a5f0de9b7748e1a0f2".into());
+            },
+        },
+        Scenario {
+            name: "connections-failed",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.link = Link::Failed;
+                app.network_status = "error: room service unreachable".into();
+                app.screen = Screen::Connections;
+            },
+        },
+        Scenario {
+            name: "permissions-permanent",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Permissions;
+                app.admin.pending_permanent = Some("req-1".into());
             },
         },
         Scenario {
@@ -435,6 +579,12 @@ fn extra_scenarios() -> Vec<Scenario> {
             },
         },
     ]
+}
+
+fn install_sample_plugin(app: &mut WirelessStreamDeckApp) {
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sample");
+    PluginManager::install(&sample, &app.paths.plugins_dir()).unwrap();
+    app.restart_plugin_worker();
 }
 
 fn strict_accessibility() -> bool {

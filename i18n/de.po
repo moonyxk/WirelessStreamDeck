@@ -1132,3 +1132,321 @@ msgstr "Touch-Leiste löschen?"
 
 msgid "The touch strip and all of its segments are removed. This cannot be undone."
 msgstr "Die Touch-Leiste wird mit allen Segmenten entfernt. Dies lässt sich nicht rückgängig machen."
+
+msgid "A folder with plugin.toml and its WebAssembly component. It is validated before it is copied."
+msgstr "Ein Ordner mit plugin.toml und der zugehörigen WebAssembly-Komponente. Er wird vor dem Kopieren geprüft."
+
+msgid "All"
+msgstr "Alle"
+
+msgid "Allow Wireless Stream Deck to start at login in the system settings, then return here."
+msgstr "Erlaube Wireless Stream Deck in den Systemeinstellungen den Start bei der Anmeldung und kehre dann hierher zurück."
+
+msgid "Allow custom time"
+msgstr "Eigene Dauer zulassen"
+
+msgid "Allow permanently"
+msgstr "Dauerhaft zulassen"
+
+msgid "Allow permanently?"
+msgstr "Dauerhaft zulassen?"
+
+msgid "Appearance & language"
+msgstr "Darstellung & Sprache"
+
+msgid "Applying"
+msgstr "Wird übernommen"
+
+msgid "Block device?"
+msgstr "Gerät sperren?"
+
+msgid "Changes apply after reconnecting."
+msgstr "Änderungen gelten nach dem erneuten Verbinden."
+
+msgid "Changing the role reconnects this computer and changes which screens are available."
+msgstr "Ein Rollenwechsel verbindet diesen Computer neu und ändert die verfügbaren Bereiche."
+
+msgid "Check, download and install new versions."
+msgstr "Neue Versionen suchen, herunterladen und installieren."
+
+msgid "Checks regularly and downloads updates in the background. Installing still waits for a restart."
+msgstr "Sucht regelmäßig und lädt Updates im Hintergrund herunter. Die Installation wartet weiterhin auf einen Neustart."
+
+msgid "Client ID"
+msgstr "Client-ID"
+
+msgid "Client secret"
+msgstr "Client-Secret"
+
+msgid "Code expired"
+msgstr "Code abgelaufen"
+
+msgid "Configuration file"
+msgstr "Konfigurationsdatei"
+
+msgid "Connection failed"
+msgstr "Verbindung fehlgeschlagen"
+
+msgid "Connection settings"
+msgstr "Verbindungseinstellungen"
+
+msgid "Copy"
+msgstr "Kopieren"
+
+msgid "Copy code"
+msgstr "Code kopieren"
+
+msgid "Copy command"
+msgstr "Befehl kopieren"
+
+msgid "Create an encrypted room first. Devices join it with a one-time pairing code."
+msgstr "Erstelle zuerst einen verschlüsselten Raum. Geräte treten ihm mit einem einmaligen Kopplungscode bei."
+
+msgid "Denied"
+msgstr "Abgelehnt"
+
+msgid "Device ID"
+msgstr "Geräte-ID"
+
+msgid "Diagnostics"
+msgstr "Diagnose"
+
+msgid "Disconnect device"
+msgstr "Gerät trennen"
+
+msgid "Don't start"
+msgstr "Nicht starten"
+
+msgid "Enter the six-digit code shown on the host. It expires after 10 minutes."
+msgstr "Gib den sechsstelligen Code ein, den der Host anzeigt. Er läuft nach 10 Minuten ab."
+
+msgid "Enter this code on the client or user device. Each code works once."
+msgstr "Gib diesen Code auf dem Client- oder User-Gerät ein. Jeder Code funktioniert nur einmal."
+
+msgid "Error"
+msgstr "Fehler"
+
+msgid "Expires in"
+msgstr "Läuft ab in"
+
+msgid "Filter events"
+msgstr "Ereignisse filtern"
+
+msgid "From"
+msgstr "Von"
+
+msgid "General"
+msgstr "Allgemein"
+
+msgid "Generate a one-time code and enter it on the client or user device. Codes expire after 10 minutes."
+msgstr "Erzeuge einen Einmalcode und gib ihn auf dem Client- oder User-Gerät ein. Codes laufen nach 10 Minuten ab."
+
+msgid "Generate a pairing code above and enter it on the other device."
+msgstr "Erzeuge oben einen Kopplungscode und gib ihn auf dem anderen Gerät ein."
+
+msgid "Hidden in tray"
+msgstr "Versteckt im Infobereich"
+
+msgid "How this computer reaches the encrypted relay."
+msgstr "Wie dieser Computer das verschlüsselte Relay erreicht."
+
+msgid "Install a plugin"
+msgstr "Plugin installieren"
+
+msgid "Install a plugin folder to add its actions to keys."
+msgstr "Installiere einen Plugin-Ordner, um seine Aktionen auf Tasten zu legen."
+
+msgid "Install this update with your package manager"
+msgstr "Installiere dieses Update mit deinem Paketmanager"
+
+msgid "Installed plugins"
+msgstr "Installierte Plugins"
+
+msgid "Last status"
+msgstr "Letzter Status"
+
+msgid "Make admin"
+msgstr "Zum Admin machen"
+
+msgid "Markers, clips, chat and stream info."
+msgstr "Marker, Clips, Chat und Stream-Infos."
+
+msgid "Minutes"
+msgstr "Minuten"
+
+msgid "Mode"
+msgstr "Modus"
+
+msgid "Mute, deafen and voice channels."
+msgstr "Stummschalten, Taubschalten und Sprachkanäle."
+
+msgid "Network"
+msgstr "Netzwerk"
+
+msgid "New code"
+msgstr "Neuer Code"
+
+msgid "No active permissions. Granted permissions stay here until they expire or you revoke them."
+msgstr "Keine aktiven Berechtigungen. Erteilte Berechtigungen bleiben hier, bis sie ablaufen oder du sie widerrufst."
+
+msgid "No devices connected"
+msgstr "Keine Geräte verbunden"
+
+msgid "No devices yet"
+msgstr "Noch keine Geräte"
+
+msgid "No matching events."
+msgstr "Keine passenden Ereignisse."
+
+msgid "No open requests"
+msgstr "Keine offenen Anfragen"
+
+msgid "No plugins installed"
+msgstr "Keine Plugins installiert"
+
+msgid "Not connected"
+msgstr "Nicht verbunden"
+
+msgid "Not paired"
+msgstr "Nicht gekoppelt"
+
+msgid "Once"
+msgstr "Einmal"
+
+msgid "Opens your browser to sign in."
+msgstr "Öffnet deinen Browser zur Anmeldung."
+
+msgid "Pair a device"
+msgstr "Gerät koppeln"
+
+msgid "Pair with a host"
+msgstr "Mit einem Host koppeln"
+
+msgid "Pairing code"
+msgstr "Kopplungscode"
+
+msgid "Password"
+msgstr "Passwort"
+
+msgid "Permanent…"
+msgstr "Dauerhaft…"
+
+msgid "Playback, volume, likes and playlists."
+msgstr "Wiedergabe, Lautstärke, Likes und Playlists."
+
+msgid "Plugin folder"
+msgstr "Plugin-Ordner"
+
+msgid "Plugins could not be loaded"
+msgstr "Plugins konnten nicht geladen werden"
+
+msgid "Port"
+msgstr "Port"
+
+msgid "Problems"
+msgstr "Probleme"
+
+msgid "Reconnect"
+msgstr "Neu verbinden"
+
+msgid "Release notes"
+msgstr "Versionshinweise"
+
+msgid "Remove admin"
+msgstr "Admin entfernen"
+
+msgid "Requests"
+msgstr "Anfragen"
+
+msgid "Role of this computer and the virtual deck it shows."
+msgstr "Rolle dieses Computers und das angezeigte virtuelle Deck."
+
+msgid "Runs only after the host allows it."
+msgstr "Läuft erst, nachdem der Host es zulässt."
+
+msgid "Sandboxed extensions that add actions."
+msgstr "Isolierte Erweiterungen, die Aktionen hinzufügen."
+
+msgid "Sandboxed, no host access"
+msgstr "Isoliert, kein Host-Zugriff"
+
+msgid "Scenes, sources, audio, streaming and recording."
+msgstr "Szenen, Quellen, Audio, Streaming und Aufnahme."
+
+msgid "Sensitive"
+msgstr "Sensibel"
+
+msgid "Services that keys can control."
+msgstr "Dienste, die Tasten steuern können."
+
+msgid "Settings file"
+msgstr "Einstellungsdatei"
+
+msgid "Some plugins were not loaded"
+msgstr "Einige Plugins wurden nicht geladen"
+
+msgid "Start Wireless Stream Deck when you sign in."
+msgstr "Wireless Stream Deck bei der Anmeldung starten."
+
+msgid "Storage locations and identifiers for support."
+msgstr "Speicherorte und Kennungen für den Support."
+
+msgid "Stored on this computer only and never shown in clear text."
+msgstr "Nur auf diesem Computer gespeichert und nie im Klartext angezeigt."
+
+msgid "Switch role"
+msgstr "Rolle wechseln"
+
+msgid "Switch role to"
+msgstr "Rolle wechseln zu"
+
+msgid "The deck shown in the editor and on the virtual deck."
+msgstr "Das Deck im Editor und auf dem virtuellen Deck."
+
+msgid "Theme and language of the app."
+msgstr "Darstellung und Sprache der App."
+
+msgid "This computer"
+msgstr "Dieser Computer"
+
+msgid "This computer reconnects and shows the screens of the new role. Profiles and keys stay unchanged."
+msgstr "Dieser Computer verbindet sich neu und zeigt die Bereiche der neuen Rolle. Profile und Tasten bleiben unverändert."
+
+msgid "This plugin declares no actions."
+msgstr "Dieses Plugin stellt keine Aktionen bereit."
+
+msgid "Until"
+msgstr "Bis"
+
+msgid "Update failed"
+msgstr "Update fehlgeschlagen"
+
+msgid "Used once to connect and never saved."
+msgstr "Wird einmal zum Verbinden verwendet und nie gespeichert."
+
+msgid "Version"
+msgstr "Version"
+
+msgid "Virtual deck model"
+msgstr "Modell des virtuellen Decks"
+
+msgid "Waiting for approval"
+msgstr "Wartet auf Freigabe"
+
+msgid "When another device asks to run a protected action, you decide here."
+msgstr "Wenn ein anderes Gerät eine geschützte Aktion ausführen möchte, entscheidest du hier."
+
+msgid "When you sign in"
+msgstr "Bei der Anmeldung"
+
+msgid "With window"
+msgstr "Mit Fenster"
+
+msgid "connected"
+msgstr "verbunden"
+
+msgid "is disconnected and cannot join again until you unblock it."
+msgstr "wird getrennt und kann erst wieder beitreten, wenn du es entsperrst."
+
+msgid "may run this action at any time until you revoke it"
+msgstr "darf diese Aktion jederzeit ausführen, bis du es widerrufst"

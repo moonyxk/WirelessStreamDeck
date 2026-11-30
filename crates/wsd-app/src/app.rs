@@ -37,11 +37,14 @@ use crate::theme::{self, Tone, space};
 use crate::update::{AvailableUpdate, UpdateEvent, UpdateWorker};
 use crate::widgets::{self, Field, IconBtn};
 
+mod admin;
 mod editor;
 mod shell;
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 const MAX_EVENTS: usize = 80;
+/// How long a permission request waits for a decision.
+const PERMISSION_REQUEST_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug)]
 pub enum AppSignal {
@@ -84,6 +87,7 @@ pub struct WirelessStreamDeckApp {
     selected_key: Option<u8>,
     selected_control: Option<editor::PlusControl>,
     pending_delete: Option<editor::DeleteTarget>,
+    admin: admin::AdminUi,
     renaming_page: Option<String>,
     virtual_pressed: Option<u8>,
     screen: Screen,
@@ -140,6 +144,7 @@ pub struct WirelessStreamDeckApp {
     available_update: Option<AvailableUpdate>,
     prepared_update: Option<fastframe_update::Prepared>,
     update_status: String,
+    update_failed: bool,
     update_downloading: bool,
     next_update_check: Instant,
     update_receipt: Option<fastframe_update::Receipt>,
@@ -150,7 +155,8 @@ pub struct WirelessStreamDeckApp {
     autostart_results: Receiver<Result<AutostartState, String>>,
     plugin_install_path: String,
     plugin_install_busy: bool,
-    plugin_status: String,
+    plugin_status: Option<(Tone, String)>,
+    plugin_error: Option<String>,
     plugin_install_sender: Sender<Result<PluginDescriptor, String>>,
     plugin_install_results: Receiver<Result<PluginDescriptor, String>>,
 }
@@ -226,14 +232,12 @@ impl WirelessStreamDeckApp {
             }),
             _ => None,
         };
-        let plugin_worker = match startup.settings.role {
-            Some(AppRole::Host) => PluginWorker::new(startup.paths.plugins_dir())
-                .map(Some)
-                .unwrap_or_else(|error| {
-                    append_warning(&mut startup_warning, error);
-                    None
-                }),
-            _ => None,
+        let (plugin_worker, plugin_error) = match startup.settings.role {
+            Some(AppRole::Host) => match PluginWorker::new(startup.paths.plugins_dir()) {
+                Ok(worker) => (Some(worker), None),
+                Err(error) => (None, Some(error)),
+            },
+            _ => (None, None),
         };
         let update_worker = match UpdateWorker::new() {
             Ok(worker) => {
@@ -301,6 +305,7 @@ impl WirelessStreamDeckApp {
             selected_key: None,
             selected_control: None,
             pending_delete: None,
+            admin: admin::AdminUi::default(),
             renaming_page: None,
             virtual_pressed: None,
             screen,
@@ -365,6 +370,7 @@ impl WirelessStreamDeckApp {
             } else {
                 "Automatic updates disabled".into()
             },
+            update_failed: false,
             update_downloading: false,
             next_update_check: Instant::now() + fastframe_update::CHECK_INTERVAL,
             update_receipt: startup.update_receipt,
@@ -375,7 +381,8 @@ impl WirelessStreamDeckApp {
             autostart_results,
             plugin_install_path: String::new(),
             plugin_install_busy: false,
-            plugin_status: String::new(),
+            plugin_status: None,
+            plugin_error,
             plugin_install_sender,
             plugin_install_results,
         })
@@ -443,12 +450,13 @@ impl WirelessStreamDeckApp {
 
     fn restart_plugin_worker(&mut self) {
         self.plugin_worker = None;
+        self.plugin_error = None;
         if self.settings.role != Some(AppRole::Host) {
             return;
         }
         match PluginWorker::new(self.paths.plugins_dir()) {
             Ok(worker) => self.plugin_worker = Some(worker),
-            Err(error) => self.startup_warning = Some(error),
+            Err(error) => self.plugin_error = Some(error),
         }
     }
 
@@ -552,8 +560,9 @@ impl WirelessStreamDeckApp {
     }
 
     fn request_update_check(&mut self) {
+        self.update_failed = false;
         let Some(worker) = self.update_worker.as_ref() else {
-            self.update_status = self.t("Updater unavailable");
+            self.fail_update(self.t("Updater unavailable"));
             return;
         };
         match worker.check() {
@@ -561,11 +570,12 @@ impl WirelessStreamDeckApp {
                 self.update_status = self.t("Checking for updates");
                 self.next_update_check = Instant::now() + fastframe_update::CHECK_INTERVAL;
             }
-            Err(error) => self.update_status = format!("{error:#}"),
+            Err(error) => self.fail_update(format!("{error:#}")),
         }
     }
 
     fn download_available_update(&mut self) {
+        self.update_failed = false;
         let Some(update) = self.available_update.as_ref().cloned() else {
             return;
         };
@@ -576,7 +586,7 @@ impl WirelessStreamDeckApp {
             return;
         }
         let Some(worker) = self.update_worker.as_ref() else {
-            self.update_status = self.t("Updater unavailable");
+            self.fail_update(self.t("Updater unavailable"));
             return;
         };
         match worker.download(update.release) {
@@ -584,11 +594,12 @@ impl WirelessStreamDeckApp {
                 self.update_downloading = true;
                 self.update_status = self.t("Downloading update");
             }
-            Err(error) => self.update_status = format!("{error:#}"),
+            Err(error) => self.fail_update(format!("{error:#}")),
         }
     }
 
     fn handle_update_event(&mut self, ctx: &egui::Context, event: UpdateEvent) {
+        self.update_failed = false;
         match event {
             UpdateEvent::Checked(Ok(None)) => {
                 self.available_update = None;
@@ -612,7 +623,7 @@ impl WirelessStreamDeckApp {
                 }
             }
             UpdateEvent::Checked(Err(error)) => {
-                self.update_status = format!("{}: {error:#}", self.t("Update check failed"));
+                self.fail_update(format!("{}: {error:#}", self.t("Update check failed")));
             }
             UpdateEvent::Progress { received, total } => {
                 self.update_downloading = true;
@@ -629,30 +640,36 @@ impl WirelessStreamDeckApp {
             }
             UpdateEvent::Downloaded(Err(error)) => {
                 self.update_downloading = false;
-                self.update_status = format!("{}: {error:#}", self.t("Update download failed"));
+                self.fail_update(format!("{}: {error:#}", self.t("Update download failed")));
             }
             UpdateEvent::InstallStarted(Ok(())) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             UpdateEvent::InstallStarted(Err(error)) => {
-                self.update_status = format!("{}: {error:#}", self.t("Update handoff failed"));
+                self.fail_update(format!("{}: {error:#}", self.t("Update handoff failed")));
             }
         }
         ctx.request_repaint();
     }
 
     fn install_prepared_update(&mut self) {
+        self.update_failed = false;
         let Some(prepared) = self.prepared_update.take() else {
             return;
         };
         let Some(worker) = self.update_worker.as_ref() else {
-            self.update_status = self.t("Updater unavailable");
+            self.fail_update(self.t("Updater unavailable"));
             return;
         };
         match worker.install(prepared, Vec::new()) {
             Ok(()) => self.update_status = self.t("Restarting to update"),
-            Err(error) => self.update_status = format!("{error:#}"),
+            Err(error) => self.fail_update(format!("{error:#}")),
         }
+    }
+
+    fn fail_update(&mut self, status: String) {
+        self.update_status = status;
+        self.update_failed = true;
     }
 
     fn request_autostart(&mut self, start: Option<AutostartStart>) {
@@ -679,11 +696,11 @@ impl WirelessStreamDeckApp {
         }
         let source = PathBuf::from(self.plugin_install_path.trim());
         if self.plugin_install_path.trim().is_empty() {
-            self.plugin_status = self.t("Choose a plugin directory");
+            self.plugin_status = Some((Tone::Warning, self.t("Choose a plugin directory")));
             return;
         }
         self.plugin_install_busy = true;
-        self.plugin_status = self.t("Installing plugin");
+        self.plugin_status = Some((Tone::Neutral, self.t("Installing plugin")));
         let destination = self.paths.plugins_dir();
         let sender = self.plugin_install_sender.clone();
         if let Err(error) = std::thread::Builder::new()
@@ -693,7 +710,7 @@ impl WirelessStreamDeckApp {
             })
         {
             self.plugin_install_busy = false;
-            self.plugin_status = error.to_string();
+            self.plugin_status = Some((Tone::Danger, error.to_string()));
         }
     }
 
@@ -1729,7 +1746,7 @@ impl WirelessStreamDeckApp {
             .pending_permissions
             .iter()
             .filter_map(|(request_id, pending)| {
-                (pending.received_at.elapsed() >= Duration::from_secs(120))
+                (pending.received_at.elapsed() >= PERMISSION_REQUEST_TTL)
                     .then_some(request_id.clone())
             })
             .collect::<Vec<_>>();
@@ -2521,15 +2538,18 @@ impl WirelessStreamDeckApp {
             self.plugin_install_busy = false;
             match result {
                 Ok(plugin) => {
-                    self.plugin_status = format!(
-                        "{}: {} v{}",
-                        self.t("Plugin installed"),
-                        plugin.name,
-                        plugin.version
-                    );
+                    self.plugin_status = Some((
+                        Tone::Connected,
+                        format!(
+                            "{}: {} v{}",
+                            self.t("Plugin installed"),
+                            plugin.name,
+                            plugin.version
+                        ),
+                    ));
                     self.restart_plugin_worker();
                 }
-                Err(error) => self.plugin_status = error,
+                Err(error) => self.plugin_status = Some((Tone::Danger, error)),
             }
         }
         let update_events = self
@@ -3202,527 +3222,6 @@ impl WirelessStreamDeckApp {
             },
         };
         self.send_network_message(&host, message);
-    }
-
-    fn show_settings(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(self.t("Role"));
-            for role in [AppRole::Host, AppRole::Client, AppRole::User] {
-                let label = match role {
-                    AppRole::Host => self.t("Host"),
-                    AppRole::Client => self.t("Client"),
-                    AppRole::User => self.t("User"),
-                };
-                if ui
-                    .selectable_label(self.settings.role == Some(role), label)
-                    .clicked()
-                {
-                    self.choose_role(role);
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(self.t("Language"));
-            for locale in [Locale::English, Locale::German] {
-                if ui
-                    .selectable_label(self.settings.locale == locale, locale.native_name())
-                    .clicked()
-                {
-                    self.settings.locale = locale;
-                    self.refresh_tray_labels();
-                    self.mark_settings_dirty();
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(self.t("Theme"));
-            for (choice, label) in [
-                (ThemePreference::System, self.t("System")),
-                (ThemePreference::Light, self.t("Light")),
-                (ThemePreference::Dark, self.t("Dark")),
-            ] {
-                if ui
-                    .selectable_label(self.settings.theme == choice, label)
-                    .clicked()
-                {
-                    self.settings.theme = choice;
-                    self.mark_settings_dirty();
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(self.t("Deck model"));
-            for model in [
-                DeckModel::Original,
-                DeckModel::Mk2,
-                DeckModel::Mini,
-                DeckModel::Xl,
-                DeckModel::Neo,
-                DeckModel::Plus,
-            ] {
-                let selected = self.settings.virtual_model == model;
-                if ui
-                    .selectable_label(selected, format!("{model:?}"))
-                    .clicked()
-                {
-                    self.settings.virtual_model = model;
-                    self.render_dirty = true;
-                    self.mark_settings_dirty();
-                }
-            }
-        });
-        ui.separator();
-        ui.heading(self.t("Updates"));
-        let automatic_updates_label = self.t("Install updates automatically");
-        if ui
-            .checkbox(
-                &mut self.settings.automatic_updates,
-                automatic_updates_label,
-            )
-            .changed()
-        {
-            self.mark_settings_dirty();
-            if self.settings.automatic_updates {
-                self.request_update_check();
-            }
-        }
-        ui.label(&self.update_status);
-        if let Some(update) = self.available_update.as_ref() {
-            ui.label(format!(
-                "{} v{}",
-                update.release.url, update.release.version
-            ));
-            if let Some(command) = update.managed_command.as_deref() {
-                ui.label(command);
-            }
-        }
-        ui.horizontal(|ui| {
-            if ui.button(self.t("Check for updates")).clicked() {
-                self.request_update_check();
-            }
-            if self
-                .available_update
-                .as_ref()
-                .is_some_and(|update| update.installable)
-                && self.prepared_update.is_none()
-                && !self.update_downloading
-                && ui.button(self.t("Download update")).clicked()
-            {
-                self.download_available_update();
-            }
-            if self.prepared_update.is_some() && ui.button(self.t("Restart to update")).clicked() {
-                self.install_prepared_update();
-            }
-        });
-        ui.add_space(8.0);
-        ui.heading(self.t("Start at login"));
-        match self.autostart_state {
-            None => ui.label(self.t("Checking login startup")),
-            Some(AutostartState::Unsupported) => {
-                ui.label(self.t("Login startup is unavailable for this installation"))
-            }
-            Some(AutostartState::Off) => ui.label(self.t("Login startup is off")),
-            Some(AutostartState::On(start)) => ui.label(match start {
-                AutostartStart::Window => self.t("Starts with a window"),
-                AutostartStart::Hidden => self.t("Starts hidden in the tray"),
-            }),
-            Some(AutostartState::NeedsApproval(start)) => ui.label(format!(
-                "{} ({})",
-                self.t("Approval required in system settings"),
-                match start {
-                    AutostartStart::Window => self.t("window"),
-                    AutostartStart::Hidden => self.t("hidden"),
-                }
-            )),
-        };
-        if !self.autostart_busy
-            && !matches!(self.autostart_state, Some(AutostartState::Unsupported))
-        {
-            ui.horizontal(|ui| {
-                if self.autostart_state.and_then(AutostartState::start)
-                    != Some(AutostartStart::Window)
-                    && ui.button(self.t("Start with window")).clicked()
-                {
-                    self.request_autostart(Some(AutostartStart::Window));
-                }
-                if self.autostart_state.and_then(AutostartState::start)
-                    != Some(AutostartStart::Hidden)
-                    && ui.button(self.t("Start hidden in tray")).clicked()
-                {
-                    self.request_autostart(Some(AutostartStart::Hidden));
-                }
-                if self
-                    .autostart_state
-                    .is_some_and(|state| state.start().is_some())
-                    && ui.button(self.t("Disable login startup")).clicked()
-                {
-                    self.request_autostart(None);
-                }
-            });
-        }
-        ui.separator();
-        ui.label(format!("{}: {}", self.t("Page"), self.paths.mode));
-        ui.label(format!("config: {}", self.config_store.path().display()));
-        ui.label(format!(
-            "settings: {}",
-            self.paths.settings_file().display()
-        ));
-    }
-
-    fn show_connections(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("{}: {}", self.t("Status"), self.network_status));
-        if let Some(room) = self.network.as_ref().and_then(NetworkWorker::room) {
-            ui.label(format!("{}: {}", self.t("Room"), room.room_id));
-        }
-        let mut network_changed = false;
-        network_changed |= ui
-            .text_edit_singleline(&mut self.settings.network.device_name)
-            .on_hover_text(self.t("Device name"))
-            .changed();
-        network_changed |= ui
-            .text_edit_singleline(&mut self.settings.network.api_base_url)
-            .on_hover_text(self.t("API base URL"))
-            .changed();
-        network_changed |= ui
-            .text_edit_singleline(&mut self.settings.network.supabase_url)
-            .on_hover_text(self.t("Supabase project URL"))
-            .changed();
-        let anon_key_hint = self.t("Supabase anon key");
-        network_changed |= ui
-            .add(
-                egui::TextEdit::singleline(&mut self.settings.network.anon_key)
-                    .password(true)
-                    .hint_text(anon_key_hint),
-            )
-            .changed();
-        if network_changed {
-            self.mark_settings_dirty();
-        }
-        ui.horizontal(|ui| {
-            if ui.button(self.t("Connect")).clicked() {
-                self.restart_network();
-            }
-            match self.settings.role {
-                Some(AppRole::Host) => {
-                    if ui.button(self.t("Create room")).clicked() {
-                        self.create_room();
-                    }
-                    if ui.button(self.t("Generate pairing code")).clicked() {
-                        self.create_pairing_code();
-                    }
-                }
-                Some(AppRole::Client | AppRole::User) => {
-                    ui.text_edit_singleline(&mut self.pairing_code_input);
-                    if ui.button(self.t("Pair")).clicked() {
-                        self.pair_with_code();
-                    }
-                }
-                None => {}
-            }
-        });
-        if let Some(code) = self.pairing_code.as_deref() {
-            ui.heading(code);
-            if let Some(expires_at) = self.pairing_expires_at.as_deref() {
-                ui.label(format!("{}: {expires_at}", self.t("Expires")));
-            }
-        }
-        if self.settings.role == Some(AppRole::Host) {
-            let pending = self
-                .pending_peers
-                .iter()
-                .map(|(device_id, peer)| {
-                    (
-                        device_id.clone(),
-                        peer.device_name.clone(),
-                        peer.role,
-                        peer.deck_models.clone(),
-                        peer.app_version.clone(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let mut decision = None;
-            for (device_id, device_name, role, deck_models, app_version) in pending {
-                ui.group(|ui| {
-                    ui.heading(format!("{device_name} ({role:?})"));
-                    ui.label(format!("{deck_models:?}, v{app_version}"));
-                    ui.horizontal(|ui| {
-                        if ui.button(self.t("Allow")).clicked() {
-                            decision = Some((device_id.clone(), true));
-                        }
-                        if ui.button(self.t("Reject")).clicked() {
-                            decision = Some((device_id, false));
-                        }
-                    });
-                });
-            }
-            if let Some((device_id, approved)) = decision {
-                if approved {
-                    self.approve_pending_peer(&device_id);
-                } else {
-                    self.reject_pending_peer(&device_id);
-                }
-            }
-        }
-        if self.settings.role == Some(AppRole::Host) {
-            ui.heading(self.t("Devices and administrators"));
-            let peers = self
-                .network_peers
-                .iter()
-                .map(|(device, role)| {
-                    (
-                        device.clone(),
-                        *role,
-                        self.config
-                            .acl
-                            .admins
-                            .iter()
-                            .any(|admin| admin.as_str() == device),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let mut peer_action = None;
-            for (device, role, admin) in peers {
-                ui.group(|ui| {
-                    ui.label(format!("{role:?}: {}", short_device_id(&device)));
-                    if role == Role::User
-                        && ui
-                            .selectable_label(admin, self.t("Administrator"))
-                            .clicked()
-                    {
-                        peer_action = Some((device.clone(), "admin", !admin));
-                    }
-                    if ui.button(self.t("Kick device")).clicked() {
-                        peer_action = Some((device.clone(), "kick", false));
-                    }
-                    if ui.button(self.t("Block device")).clicked() {
-                        peer_action = Some((device, "block", true));
-                    }
-                });
-            }
-            for (device, action, value) in peer_action.into_iter() {
-                match action {
-                    "admin" => self.set_peer_admin(&device, value),
-                    "kick" => self.kick_peer(&device, false),
-                    "block" => self.kick_peer(&device, true),
-                    _ => {}
-                }
-            }
-
-            let blocked = self.config.acl.blocked.clone();
-            if !blocked.is_empty() {
-                ui.heading(self.t("Blocked devices"));
-                let mut unblock = None;
-                for device in blocked {
-                    ui.horizontal(|ui| {
-                        ui.label(short_device_id(device.as_str()));
-                        if ui.button(self.t("Unblock")).clicked() {
-                            unblock = Some(device.clone());
-                        }
-                    });
-                }
-                if let Some(device) = unblock {
-                    self.config.acl.blocked.retain(|blocked| blocked != &device);
-                    self.mark_config_dirty();
-                    self.record_audit(format!("unblocked {}", device.as_str()));
-                }
-            }
-
-            ui.heading(self.t("Active permissions"));
-            let entries = self.config.acl.entries.clone();
-            let mut revoke = None;
-            for entry in entries {
-                ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "{} | {} | {:?}",
-                        short_device_id(entry.device.as_str()),
-                        entry.scope,
-                        entry.grant
-                    ));
-                    if ui.button(self.t("Revoke")).clicked() {
-                        revoke = Some((entry.device.as_str().to_owned(), entry.scope.clone()));
-                    }
-                });
-            }
-            if let Some((device_id, scope)) = revoke {
-                self.revoke_permission(&device_id, &scope);
-            }
-        }
-    }
-
-    fn show_integrations(&mut self, ui: &mut egui::Ui) {
-        let mut integration_settings_changed = false;
-        integration_settings_changed |= ui
-            .text_edit_singleline(&mut self.settings.integrations.obs_host)
-            .on_hover_text("OBS host")
-            .changed();
-        integration_settings_changed |= ui
-            .add(
-                egui::DragValue::new(&mut self.settings.integrations.obs_port)
-                    .range(1..=65535)
-                    .prefix("OBS port "),
-            )
-            .changed();
-        integration_settings_changed |= ui
-            .text_edit_singleline(&mut self.settings.integrations.spotify_client_id)
-            .on_hover_text("Spotify client ID")
-            .changed();
-        integration_settings_changed |= ui
-            .text_edit_singleline(&mut self.settings.integrations.twitch_client_id)
-            .on_hover_text("Twitch client ID")
-            .changed();
-        integration_settings_changed |= ui
-            .text_edit_singleline(&mut self.settings.integrations.discord_client_id)
-            .on_hover_text("Discord client ID")
-            .changed();
-        if integration_settings_changed {
-            self.mark_settings_dirty();
-        }
-        ui.add(
-            egui::TextEdit::singleline(&mut self.obs_password)
-                .password(true)
-                .hint_text("OBS password"),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.discord_client_secret)
-                .password(true)
-                .hint_text("Discord client secret"),
-        );
-        ui.horizontal(|ui| {
-            if ui.button(self.t("Reload integrations")).clicked() {
-                self.restart_integration_worker();
-            }
-            for provider in [
-                IntegrationProvider::Obs,
-                IntegrationProvider::Spotify,
-                IntegrationProvider::Twitch,
-                IntegrationProvider::Discord,
-            ] {
-                if ui
-                    .button(format!("{} {}", self.t("Connect"), provider_name(provider)))
-                    .clicked()
-                {
-                    self.connect_integration(provider);
-                }
-            }
-        });
-        for provider in [
-            IntegrationProvider::Obs,
-            IntegrationProvider::Spotify,
-            IntegrationProvider::Twitch,
-            IntegrationProvider::Discord,
-        ] {
-            if let Some(status) = self.integration_status.get(&provider) {
-                ui.label(format!("{provider:?}: {status}"));
-            }
-        }
-    }
-
-    fn show_plugins(&mut self, ui: &mut egui::Ui) {
-        ui.text_edit_singleline(&mut self.plugin_install_path)
-            .on_hover_text(self.t("Plugin directory"));
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.plugin_install_busy,
-                    egui::Button::new(self.t("Install plugin")),
-                )
-                .clicked()
-            {
-                self.install_plugin();
-            }
-            if ui.button(self.t("Reload plugins")).clicked() {
-                self.restart_plugin_worker();
-            }
-        });
-        if !self.plugin_status.is_empty() {
-            ui.label(&self.plugin_status);
-        }
-        if let Some(worker) = self.plugin_worker.as_ref() {
-            for plugin in worker.descriptors() {
-                ui.group(|ui| {
-                    ui.label(format!(
-                        "{} v{} ({})",
-                        plugin.name, plugin.version, plugin.id
-                    ));
-                    ui.label(
-                        plugin
-                            .actions
-                            .iter()
-                            .map(|action| action.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                });
-            }
-        } else {
-            ui.label(self.t("Plugin loader unavailable"));
-        }
-    }
-
-    fn show_permissions(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(self.t("Custom minutes"));
-            ui.add(egui::DragValue::new(&mut self.permission_minutes).range(1..=1440));
-        });
-        let permissions = self
-            .pending_permissions
-            .iter()
-            .map(|(request_id, request)| {
-                (
-                    request_id.clone(),
-                    request.requester.clone(),
-                    request.scopes.clone(),
-                    request.description.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut permission_decision = None;
-        for (request_id, requester, scopes, description) in permissions {
-            ui.group(|ui| {
-                ui.heading(description);
-                ui.label(format!("{}: {requester}", self.t("Requesting device")));
-                ui.label(scopes.join(", "));
-                ui.horizontal(|ui| {
-                    if ui.button(self.t("Allow once")).clicked() {
-                        permission_decision = Some((request_id.clone(), PermissionDecision::Once));
-                    }
-                    for minutes in [15_u64, 30, 60] {
-                        if ui.button(format!("{minutes} min")).clicked() {
-                            permission_decision = Some((
-                                request_id.clone(),
-                                PermissionDecision::Timed {
-                                    expires_in_seconds: minutes * 60,
-                                },
-                            ));
-                        }
-                    }
-                    if ui.button(self.t("Custom")).clicked() {
-                        permission_decision = Some((
-                            request_id.clone(),
-                            PermissionDecision::Timed {
-                                expires_in_seconds: self.permission_minutes * 60,
-                            },
-                        ));
-                    }
-                    if ui.button(self.t("Permanent")).clicked() {
-                        permission_decision =
-                            Some((request_id.clone(), PermissionDecision::Permanent));
-                    }
-                    if ui.button(self.t("Deny")).clicked() {
-                        permission_decision = Some((request_id, PermissionDecision::Deny));
-                    }
-                });
-            });
-        }
-        if let Some((request_id, decision)) = permission_decision {
-            self.submit_permission_decision(&request_id, decision);
-        }
-        if self.settings.role == Some(AppRole::Host) {
-            ui.heading(self.t("Audit log"));
-            for line in self.audit_log.iter().rev().take(30) {
-                ui.monospace(line);
-            }
-        }
     }
 }
 
