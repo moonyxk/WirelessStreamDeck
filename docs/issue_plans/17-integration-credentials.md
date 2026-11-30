@@ -1,7 +1,9 @@
 # Plan: Host speichert Integrationsdaten inkl. Passwort (#17)
 
 - Issue: [#17](https://github.com/moonyxk/WirelessStreamDeck/issues/17) – Sub-Issue von [#16](16-fix-change.md)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: umgesetzt (2026-11-30)
+- Umsetzung: Startpfad `headless::start_integration_worker` (GUI + Headless; Rolle Lokal #7 hängt sich dort ein).
+  Wiki-Seite „Integrationen“ (#15) noch nachziehen.
 
 ## Ziel
 Einmal eingerichtete Integrationen bleiben gespeichert und verbinden sich beim Start von selbst.
