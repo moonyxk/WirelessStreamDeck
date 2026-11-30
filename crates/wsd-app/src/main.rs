@@ -2,14 +2,19 @@ mod app;
 mod display;
 mod headless;
 mod i18n;
-#[allow(dead_code, reason = "adopted by the shell redesign in phase 3")]
 mod icons;
 mod network;
 mod settings;
-#[allow(dead_code, reason = "adopted by the shell redesign in phase 3")]
+#[allow(
+    dead_code,
+    reason = "remaining primitives are adopted by phases 4 and 5"
+)]
 mod theme;
 mod update;
-#[allow(dead_code, reason = "adopted by the shell redesign in phase 3")]
+#[allow(
+    dead_code,
+    reason = "remaining primitives are adopted by phases 4 and 5"
+)]
 mod widgets;
 
 use std::ffi::OsString;

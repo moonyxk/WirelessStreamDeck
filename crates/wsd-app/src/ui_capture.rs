@@ -197,6 +197,7 @@ pub(super) fn populate_sample(app: &mut WirelessStreamDeckApp) {
         ),
     );
     app.network_status = "Connected".into();
+    app.link = Link::Connected;
     app.integration_status
         .insert(IntegrationProvider::Obs, "connected (OBS 31.0)".into());
     app.integration_status.insert(
@@ -233,9 +234,9 @@ pub(super) fn populate_sample(app: &mut WirelessStreamDeckApp) {
     ] {
         app.audit_log.push_back(line.into());
     }
-    for event in ["KeyDown(0)", "KeyUp(0)", "action finished: Go live → ok"] {
-        app.push_event_log(event.into());
-    }
+    app.notify(Tone::Neutral, "KeyDown(0)");
+    app.notify(Tone::Warning, "Spotify: token expired \u{2014} reconnect");
+    app.notify(Tone::Connected, "Go live \u{2192} OBS \u{b7} start stream");
     app.render_dirty = true;
 }
 
@@ -378,6 +379,39 @@ fn extra_scenarios() -> Vec<Scenario> {
             role: Some(AppRole::Client),
             setup: |app| {
                 app.pairing_code_input = "482913".into();
+            },
+        },
+        Scenario {
+            name: "connections",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Connections;
+            },
+        },
+        Scenario {
+            name: "integrations",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Integrations;
+            },
+        },
+        Scenario {
+            name: "plugins",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Plugins;
+            },
+        },
+        Scenario {
+            name: "permissions",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.screen = Screen::Permissions;
+                app.show_activity = true;
             },
         },
         Scenario {

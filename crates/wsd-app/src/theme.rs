@@ -66,7 +66,7 @@ pub mod stroke {
 /// Duration of hover, selection, and panel transitions in seconds.
 pub const MOTION_SECONDS: f32 = 0.15;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
     /// Global background.

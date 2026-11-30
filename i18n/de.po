@@ -628,3 +628,117 @@ msgstr "Touch-Leiste hinzufügen"
 
 msgid "Program arguments JSON array"
 msgstr "Programmargumente als JSON-Array"
+
+msgid "Action failed"
+msgstr "Aktion fehlgeschlagen"
+
+msgid "Action finished"
+msgstr "Aktion abgeschlossen"
+
+msgid "Activity"
+msgstr "Aktivit?t"
+
+msgid "Activity history"
+msgstr "Aktivit?tsverlauf"
+
+msgid "Admin"
+msgstr "Admin"
+
+msgid "Close"
+msgstr "Schlie?en"
+
+msgid "Connection error"
+msgstr "Verbindungsfehler"
+
+msgid "Connections"
+msgstr "Verbindungen"
+
+msgid "Devices"
+msgstr "Ger?te"
+
+msgid "Dismiss"
+msgstr "Ausblenden"
+
+msgid "Edits layouts"
+msgstr "Bearbeitet Layouts"
+
+msgid "Encrypted relay"
+msgstr "Verschl?sseltes Relay"
+
+msgid "Existing layouts on this computer are kept."
+msgstr "Vorhandene Layouts auf diesem Computer bleiben erhalten."
+
+msgid "Needs attention"
+msgstr "Erfordert Aufmerksamkeit"
+
+msgid "Next: create a room, then pair decks and editors."
+msgstr "Danach: Raum erstellen, dann Decks und Editoren koppeln."
+
+msgid "Next: enter the pairing code shown on the host."
+msgstr "Danach: den am Host angezeigten Kopplungscode eingeben."
+
+msgid "Next: pair with the host, then edit its layouts."
+msgstr "Danach: mit dem Host koppeln, dann seine Layouts bearbeiten."
+
+msgid "No activity yet"
+msgstr "Noch keine Aktivit?t"
+
+msgid "Paired with host"
+msgstr "Mit Host gekoppelt"
+
+msgid "Permission required"
+msgstr "Berechtigung erforderlich"
+
+msgid "Permissions"
+msgstr "Berechtigungen"
+
+msgid "Reconnecting in"
+msgstr "Neue Verbindung in"
+
+msgid "Retry"
+msgstr "Erneut versuchen"
+
+msgid "Review"
+msgstr "Pr?fen"
+
+msgid "Save now"
+msgstr "Jetzt speichern"
+
+msgid "Saving?"
+msgstr "Speichert ?"
+
+msgid "Set up this computer"
+msgstr "Diesen Computer einrichten"
+
+msgid "Stop action"
+msgstr "Aktion stoppen"
+
+msgid "Stream Deck"
+msgstr "Stream Deck"
+
+msgid "Test deck"
+msgstr "Deck testen"
+
+msgid "Try the layout on the virtual deck"
+msgstr "Layout auf dem virtuellen Deck ausprobieren"
+
+msgid "USB"
+msgstr "USB"
+
+msgid "Unsaved changes"
+msgstr "Ungespeicherte ?nderungen"
+
+msgid "Use as Client"
+msgstr "Als Client verwenden"
+
+msgid "Use as Host"
+msgstr "Als Host verwenden"
+
+msgid "Use as User"
+msgstr "Als Benutzer verwenden"
+
+msgid "now"
+msgstr "jetzt"
+
+msgid "Every key press travels to one host, which runs the action. Choose what this computer does in that chain."
+msgstr "Jeder Tastendruck gelangt zu einem Host, der die Aktion ausf?hrt. Hier wird festgelegt, welche Aufgabe dieser Computer in dieser Kette ?bernimmt."

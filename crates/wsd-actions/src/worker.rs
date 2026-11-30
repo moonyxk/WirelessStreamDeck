@@ -137,6 +137,12 @@ impl ActionWorker {
         }
     }
 
+    /// Whether an action is executing right now and can be cancelled.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
     fn command(&self, command: ActionCommand) -> Result<(), String> {
         self.commands
             .as_ref()
