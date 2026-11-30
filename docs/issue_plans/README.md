@@ -1,0 +1,86 @@
+# Issue-Pläne
+
+Pläne für die offenen GitHub-Issues. Stand: 2026-11-30. Jeder Plan enthält die mit dem Projektinhaber geklärten Entscheidungen.
+
+## Übersicht
+| Issue | Titel | Plan | Art |
+|---|---|---|---|
+| #3 | Headless/Command Line for AnyDistro | [03-tui-client.md](03-tui-client.md) | Feature |
+| #4 | Only-LAN-Verbindung | [04-lan-mode.md](04-lan-mode.md) | Feature (Netzwerk) |
+| #5 | TurboRepo? | [05-turborepo.md](05-turborepo.md) | Evaluierung |
+| #6 | Plugins als `.wsd` + Doppelklick-Installation | [06-wsd-plugin-package.md](06-wsd-plugin-package.md) | Feature (Plugins) |
+| #7 | Nur am PC nutzen (Rolle „Lokal“) | [07-local-role.md](07-local-role.md) | Feature |
+| #8 | Tray (mit Windows-Start) | [08-tray-autostart.md](08-tray-autostart.md) | Feature |
+| #9 | Ein Client, mehrere Hosts | [09-multi-host.md](09-multi-host.md) | Feature (Netzwerk) |
+| #10 | Link zum Bugs-Melden | [10-bug-report-link.md](10-bug-report-link.md) | Feature + Workflow |
+| #11 | Pre-Made Plugins (Sammel-Issue) | [11-premade-plugins.md](11-premade-plugins.md) | Feature (Plugins) |
+| #12 | PowerPoint (Sub-Issue von #11) | [12-powerpoint-plugin.md](12-powerpoint-plugin.md) | Plugin |
+| #13 | web/plugins (Galerie) | [13-plugin-gallery.md](13-plugin-gallery.md) | Web + App |
+| #14 + #19 | Web-Client + WebHID | [14-19-web-client.md](14-19-web-client.md) | Feature (bestehender Plan) |
+| #15 | Wiki (Hilfeseiten) | [15-wiki.md](15-wiki.md) | Doku |
+| #16 | Fix/Change (Sammel-Issue) | [16-fix-change.md](16-fix-change.md) | Sammel-Issue |
+| #17 | Host speichert Integrationsdaten (Sub-Issue von #16) | [17-integration-credentials.md](17-integration-credentials.md) | Fix |
+| #18 | Auswahlfelder statt JSON (Sub-Issue von #16) | [18-integration-pickers.md](18-integration-pickers.md) | Fix/Feature |
+
+Ohne Plan (bewusst ignoriert):
+- **#1 Zukunfts Ideen** – nur Sammel-Issue für Ideen.
+- **#2 Checken** – ignoriert. Hinweis: User-Geräte bekommen aktuell keine Plugin-Liste vom Host; #18 berührt das teilweise.
+
+## Zusammenhänge
+```mermaid
+graph LR
+  subgraph Integrationen
+    I17["#17 Credentials + Auto-Connect"] --> I18["#18 Auswahlfelder"]
+    I16["#16 Sammel"] -.- I17
+    I16 -.- I18
+  end
+  subgraph Plugins
+    I6["#6 .wsd + wsd-plugin"] --> I11["#11 Capabilities + wsd-plugins-Repo"]
+    I11 --> I12["#12 PowerPoint"]
+    I6 --> I13["#13 Galerie"]
+    I11 --> I13
+    I11 --> I18
+  end
+  subgraph Netzwerk
+    I7["#7 Rolle Lokal"] --> I4["#4 LAN-Modus"]
+    I4 --> I9["#9 Multi-Host"]
+    I9 --> I3["#3 TUI-Client"]
+    I4 --> I19["#14/#19 Web-Client"]
+    I9 --> I19
+  end
+  I5["#5 TurboRepo"] --> I3
+  I5 --> I6
+  I6 -. npm-Pipeline .- I3
+  I18 -. Protokoll .- I19
+  I10["#10 Bug-Link + Hilfe-Menü"] --> I15["#15 Wiki"]
+```
+
+## Querschnittsthemen
+- **Protokolländerungen** (#4 Relay/LAN, #9 Multi-Host, #18 `OptionsRequest`, #14/#19 Web-Client): Host prüft `app_version` exakt → alle Geräte brauchen dieselbe Version. Möglichst gebündelt in einem Release.
+- **`wsd-net`-Umbau**: #4 (Relay-Trait) und #19 (WASM-Feature-Gates) ändern dasselbe Crate → #4 zuerst.
+- **WIT `wsd:plugin@0.2.0`**: Capabilities/Imports (#11) und `options()` (#18) in **einer** Version.
+- **npm-Pipeline**: #3 (`wireless-stream-deck`) und #6 (`wsd-plugin`) nutzen dieselbe Release-Logik, Secret `NPM_TOKEN`.
+- **Signaturschlüssel**: #6 führt den offiziellen Plugin-Key ein (`WSD_PLUGIN_PUBKEY` / `WSD_PLUGIN_SIGNING_KEY`), genutzt von #11 und #13.
+- **Rollen**: #7 (Lokal) muss in #8, #17, #6 und #11 überall wie Host behandelt werden.
+- **Wiki (#15)**: jedes Feature-Issue bekommt den Schritt „Wiki-Seite aktualisieren“.
+
+## Neue Secrets/Variablen (Projektinhaber)
+| Name | Wo | Für |
+|---|---|---|
+| `NPM_TOKEN` | GitHub-Secret | #3, #6 |
+| `WSD_PLUGIN_PUBKEY` | GitHub-Variable + `.env` | #6 |
+| `WSD_PLUGIN_SIGNING_KEY` | Secret in `moonyxk/wsd-plugins` | #6, #11 |
+| `GITHUB_PLUGINS_TOKEN` | Vercel-Env | #13 (Upload) |
+| `COPILOT_ASSIGN_TOKEN`, `COPILOT_MODEL` | GitHub-Secret/-Variable | #10 |
+
+## Empfohlene Reihenfolge
+| Phase | Issues | Warum |
+|---|---|---|
+| 1 – Schnelle Gewinne | **#5** → **#10** → **#8** | #5 ist nur eine Entscheidung und legt die npm-Struktur fest. #10 schafft das Hilfe-Menü, das #15 braucht. #8 ist unabhängig und klein. |
+| 2 – Integrationen | **#17** → **#18** (schließt **#16**) | Behebt bestehende Schwächen. #18 braucht verbundene Integrationen aus #17. Plugin-Teil von #18 kann bis nach #11 warten. |
+| 3 – Plugin-Pipeline | **#6** → **#11** → **#13** → **#12** | `.wsd` + Signatur sind Basis für alles. #11 bringt Capabilities und das Repo `wsd-plugins`. Galerie (#13) vor PowerPoint, damit #12 direkt veröffentlicht wird – #12 kann auch parallel zu #13 laufen. |
+| 4 – Rollen + Netzwerk | **#7** → **#4** → **#9** → **#3** | #7 vereinfacht die Startlogik, bevor #4 den Transport umbaut. #9 baut auf dem Transport pro Host auf. Die TUI (#3) kommt zuletzt und bekommt LAN + Multi-Host direkt mit. |
+| 5 – Web-Client | **#14/#19** | Nach #4 (ein `wsd-net`-Umbau statt zwei) und nach #18/#9 (stabiles Protokoll). |
+| Laufend | **#15** | Grundgerüst nach #10, Inhalte nach jeder Phase. |
+
+Alternative: Ist der Web-Client wichtiger, kann Phase 5 direkt nach #4 kommen; #9 und #3 folgen dann danach.
