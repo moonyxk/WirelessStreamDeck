@@ -99,7 +99,7 @@ impl WirelessStreamDeckApp {
                 .show(ui, |ui| self.show_role_wizard(ui));
             return;
         };
-        if !self.screen.allowed(role, self.is_admin) {
+        if !self.screen_allowed(self.screen, role) {
             self.screen = Screen::home(role);
         }
         if ui.input_mut(|input| {
@@ -206,7 +206,7 @@ impl WirelessStreamDeckApp {
         });
         ui.add_space(space::XL);
         for screen in Screen::ALL {
-            if !screen.allowed(role, self.is_admin) {
+            if !self.screen_allowed(screen, role) {
                 continue;
             }
             let badge = self.nav_badge(screen);
@@ -373,6 +373,7 @@ impl WirelessStreamDeckApp {
                 if role != AppRole::Host && self.is_admin {
                     widgets::tone_badge(ui, Tone::Accent, Some(Icon::Key), &self.t("Admin"));
                 }
+                self.show_system_admin_badge(ui);
             });
         });
     }
@@ -498,8 +499,7 @@ impl WirelessStreamDeckApp {
         }
         let review = self.t("Review");
         let mut pending = Vec::new();
-        if Screen::Permissions.allowed(role, self.is_admin) && !self.pending_permissions.is_empty()
-        {
+        if self.screen_allowed(Screen::Permissions, role) && !self.pending_permissions.is_empty() {
             pending.push((
                 Screen::Permissions,
                 format!(

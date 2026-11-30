@@ -13,6 +13,12 @@
 | `/api/pair` | `DELETE` | Host widerruft den Code (signiert) |
 | `/api/config` | `PUT` | Host speichert den verschlüsselten Config-Snapshot (signiert, `rev` muss steigen) |
 | `/api/health` | `GET` | Statusprüfung |
+| `/auth` | Seite | Admin-Login. Mit `?callback=http://127.0.0.1:<port>/callback&state=…` (Debug-Modus der App) leitet sie nach dem Login mit einem signierten Debug-Token zurück |
+| `/api/auth/login` | `POST` | Formular-Login (`username`, `password`, optional `callback`, `state`); setzt das Session-Cookie `wsd_admin` (HttpOnly, Secure, SameSite=Strict, 12 h) |
+| `/api/auth/logout` | `POST` | Löscht das Session-Cookie |
+
+Admin-Routen (z. B. der geplante Plugin-Upload aus Issue #13) prüfen die
+Session mit `adminSession(request)` aus `web/lib/auth.ts`.
 
 Die Handler laufen ausdrücklich in der Node.js-Runtime. Vercel liest die
 Der geheime `SUPABASE_SECRET_KEY` (bzw. bei älteren Supabase-Projekten
@@ -51,6 +57,11 @@ App oder die Downloads-Seite serialisiert.
 2. Environment Variables: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`
    (`SUPABASE_SERVICE_ROLE_KEY` bleibt als Altname kompatibel), optional
    `GITHUB_TOKEN` (höheres API-Limit für `/downloads`).
+   Admin-Login: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`
+   (mindestens 32 Zeichen, zufällig) und für den Debug-Modus der App
+   `ADMIN_SIGNING_KEY` (Ausgabe von `cargo xtask admin-keygen`; der zugehörige
+   Public Key kommt als GitHub-Variable `WSD_ADMIN_PUBKEY` in den App-Build).
+   Logins sind auf 5 Versuche/min/IP begrenzt.
 3. Domain zuweisen. Die URL wird der App beim Build über die GitHub-Variable `WSD_API_BASE` mitgegeben (Standard: die Vercel-Projekt-URL).
 4. Ignored Build Step: Nur bauen, wenn sich `web/` ändert (`git diff --quiet HEAD^ HEAD -- .`).
 

@@ -16,8 +16,25 @@ fn run() -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("sync-version") => sync_version(&args[1..]),
         Some("package") => package(&args[1..]),
-        _ => Err("usage: cargo xtask sync-version [--check] | cargo xtask package <format> [--target <triple>]".into()),
+        Some("admin-keygen") if args.len() == 1 => admin_keygen(),
+        _ => Err("usage: cargo xtask sync-version [--check] | cargo xtask package <format> [--target <triple>] | cargo xtask admin-keygen".into()),
     }
+}
+
+/// Prints a fresh Ed25519 key pair for the debug login (see docs/security.md).
+fn admin_keygen() -> Result<(), String> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let mut seed = [0_u8; 32];
+    getrandom::fill(&mut seed).map_err(|error| format!("no system randomness: {error}"))?;
+    let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
+    println!("Vercel environment variable (secret, never commit):");
+    println!("ADMIN_SIGNING_KEY={}", STANDARD.encode(seed));
+    println!();
+    println!("GitHub Actions variable (public, embedded in desktop builds):");
+    println!("WSD_ADMIN_PUBKEY={}", STANDARD.encode(public.to_bytes()));
+    Ok(())
 }
 
 fn sync_version(args: &[String]) -> Result<(), String> {

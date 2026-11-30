@@ -81,3 +81,32 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   die Ed25519-Signatur zusätzlich übereinstimmen. Das Update wird erneut vor
   Handoff und beim nächsten Start geprüft; bei fehlendem Receipt wird der
   Helper zur vorherigen Installation zurückrollen.
+
+## Debug-Modus und Admin-Login
+- Die Admin-Zugangsdaten (`ADMIN_USERNAME`, `ADMIN_PASSWORD`) liegen nur in
+  Vercel. Der Vergleich läuft konstantzeitig über SHA-256-Digests; Logins
+  sind auf 5/min/IP begrenzt.
+- Die Browser-Session ist ein HMAC-SHA256-signiertes Cookie
+  (`ADMIN_SESSION_SECRET`, Kontext `wsd-admin-session-v1.`), HttpOnly, Secure,
+  SameSite=Strict, 12 h gültig.
+- Die App startet bei F8 einen Loopback-Listener auf `127.0.0.1` mit
+  zufälligem Port und zufälligem `state` (Einmalverwendung, 5 min Timeout)
+  und öffnet `/auth?callback=…&state=…`. Die Website akzeptiert als Ziel nur
+  `http://127.0.0.1:<1024–65535>/callback` (kein Open Redirect).
+- Nach dem Login leitet die Website mit einem Debug-Token zurück:
+  `base64url(claims).base64url(sig)`, Ed25519 über
+  `wsd-debug-v1.` + Claims. Claims: `v=1`, `scope="wsd-debug"`, `sub`,
+  `state`, `iat`, `exp` (5 min). Signiert mit `ADMIN_SIGNING_KEY` (nur Vercel).
+- Die App prüft das Token offline mit dem beim Build eingebetteten
+  `WSD_ADMIN_PUBKEY`: Signatur, Scope, `state`, Ablauf (max. 10 min Laufzeit,
+  2 min Uhrabweichung). Eine Online-Prüfung entfällt bewusst, weil die
+  API-URL in den Einstellungen änderbar ist.
+- System-Admin-Rechte liegen nur im RAM und gelten nur lokal. Sie geben
+  keinem anderen Gerät mehr Rechte, als die lokale Rolle im Protokoll ohnehin
+  hat. In einem selbst gebauten Open-Source-Build sind sie umgehbar; sie sind
+  ein Komfort- und Diagnosewerkzeug, keine Sicherheitsgrenze gegenüber dem
+  Besitzer des Computers.
+- Das Diagnose-ZIP enthält Logs, Panic- und Audit-Log, `config.json`,
+  `settings.json` ohne Geheimnisse und eine Systemübersicht, nie
+  `identity.key`, `room.json` oder den Integrations-Vault.
+- Schlüsselpaar erzeugen: `cargo xtask admin-keygen`.

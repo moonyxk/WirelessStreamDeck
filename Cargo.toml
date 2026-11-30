@@ -63,6 +63,7 @@ toml = "1.1.0"
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 zeroize = { version = "1.8.2", features = ["zeroize_derive"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 wasmtime = { version = "51.0.0", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "wat"] }
 wasmtime-wasi = "51.0.0"
 wsd-actions = { path = "crates/wsd-actions" }

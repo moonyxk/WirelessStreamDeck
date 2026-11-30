@@ -38,6 +38,7 @@ use crate::update::{AvailableUpdate, UpdateEvent, UpdateWorker};
 use crate::widgets::{self, Field, IconBtn};
 
 mod admin;
+mod debug_window;
 mod editor;
 mod shell;
 
@@ -159,6 +160,7 @@ pub struct WirelessStreamDeckApp {
     plugin_error: Option<String>,
     plugin_install_sender: Sender<Result<PluginDescriptor, String>>,
     plugin_install_results: Receiver<Result<PluginDescriptor, String>>,
+    debug: debug_window::DebugUi,
 }
 
 impl WirelessStreamDeckApp {
@@ -385,6 +387,7 @@ impl WirelessStreamDeckApp {
             plugin_error,
             plugin_install_sender,
             plugin_install_results,
+            debug: debug_window::DebugUi::default(),
         })
     }
 
@@ -3228,6 +3231,7 @@ impl WirelessStreamDeckApp {
 impl eframe::App for WirelessStreamDeckApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_background(ctx);
+        self.process_debug(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -3236,6 +3240,7 @@ impl eframe::App for WirelessStreamDeckApp {
         self.refresh_virtual(ui.ctx());
         self.tick_virtual(ui.ctx());
         self.show_shell(ui);
+        self.show_debug(ui);
         self.acknowledge_update_receipt();
     }
 

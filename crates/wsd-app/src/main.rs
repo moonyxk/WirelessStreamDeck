@@ -1,4 +1,5 @@
 mod app;
+mod debug;
 mod display;
 mod headless;
 mod i18n;
@@ -71,11 +72,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let update_error = launch.error;
     let update_failure = launch.failure;
     let paths = AppPaths::discover()?;
+    // The app's own targets pass the filter at every level so the debug mode
+    // can raise verbosity at runtime with `log::set_max_level`.
     fastframe_log::Logging::new("wireless-stream-deck", env!("CARGO_PKG_VERSION"))
-        .filter("warn,wireless_stream_deck=info,wsd_deck=info")
+        .filter("warn,wireless_stream_deck=trace,wsd_deck=trace")
         .file(paths.log_file())
         .panic_log(paths.panic_file())
         .init()?;
+    debug::logs::set_level(debug::logs::DEFAULT_LEVEL);
     log::info!("directory mode: {}", paths.mode);
     if let Some(failure) = update_failure {
         log::error!("update rollback: {failure}");

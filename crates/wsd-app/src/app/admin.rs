@@ -16,6 +16,7 @@ use super::{
     Screen, ThemePreference, WirelessStreamDeckApp, editor, integration_needs_attention,
     provider_name, short_device_id,
 };
+use crate::debug::grants::Unlock;
 use crate::icons::{self, Icon};
 use crate::network::PAIRING_TTL_SECONDS;
 use crate::theme::{self, Tone, size, space, text};
@@ -573,6 +574,14 @@ impl WirelessStreamDeckApp {
 
     /// Confirmation overlays for role changes, blocking and permanent grants.
     pub(super) fn show_admin_dialogs(&mut self, ctx: &egui::Context) {
+        if self.system_admin(Unlock::SkipConfirmations) {
+            if let Some(role) = self.admin.pending_role.take() {
+                self.choose_role(role);
+            }
+            if let Some(device) = self.admin.pending_block.take() {
+                self.kick_peer(&device, true);
+            }
+        }
         if let Some(role) = self.admin.pending_role {
             let title = format!(
                 "{} {}?",
@@ -665,12 +674,13 @@ impl WirelessStreamDeckApp {
 
     fn show_settings(&mut self, ui: &mut egui::Ui) {
         let role = self.settings.role.unwrap_or(AppRole::Host);
-        if !self.admin.settings_category.allowed(role) {
+        let everything = self.system_admin(Unlock::AllScreens);
+        if !everything && !self.admin.settings_category.allowed(role) {
             self.admin.settings_category = SettingsCategory::General;
         }
         let categories = SettingsCategory::ALL
             .into_iter()
-            .filter(|category| category.allowed(role))
+            .filter(|category| everything || category.allowed(role))
             .map(|category| (category, self.t(category.label())))
             .collect::<Vec<_>>();
         ui.horizontal_top(|ui| {

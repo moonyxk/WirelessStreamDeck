@@ -15,7 +15,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 clap.workspace = true
+ed25519-dalek.workspace = true
 eframe.workspace = true
 fastframe-autostart.workspace = true
 fastframe-dirs.workspace = true
@@ -28,8 +30,10 @@ fastframe-log.workspace = true
 fastframe-theme.workspace = true
 fastframe-tray.workspace = true
 fastframe-update.workspace = true
+getrandom.workspace = true
 image.workspace = true
 log.workspace = true
+open.workspace = true
 reqwest.workspace = true
 resvg.workspace = true
 serde.workspace = true
@@ -37,17 +41,18 @@ serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
 tokio.workspace = true
+url.workspace = true
 uuid.workspace = true
 wsd-actions.workspace = true
 wsd-core.workspace = true
 wsd-deck.workspace = true
 wsd-net.workspace = true
+zip.workspace = true
 
 [build-dependencies]
 fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0", features = ["build"] }
 
 [dev-dependencies]
-ed25519-dalek.workspace = true
 egui_kittest.workspace = true
 tempfile.workspace = true
 

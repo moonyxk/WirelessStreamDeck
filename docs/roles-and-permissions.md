@@ -12,6 +12,19 @@
 - Die **Admin-Stufe** vergibt und entzieht nur der Host.
 - Der Host kann Geräte **kicken** oder **sperren** (Gerätekennung auf der Blockliste).
 
+## System-Admin (Debug-Modus, nur lokal)
+- **F8** öffnet das Debug-Fenster. Freigeschaltet wird es erst nach einem
+  Login mit dem Admin-Konto im Browser (`/auth`), bei jedem F8 neu.
+- Danach ist diese App-Instanz **System-Admin**: alle Screens und
+  Einstellungen sind unabhängig von der Rolle sichtbar, Rollenwechsel und
+  Sperren laufen ohne Bestätigung. Debug-Tools: Logs, Systeminfos,
+  Diagnose-ZIP, Admin-Werkzeuge (Peers, ACL, Audit-Log, `config.json`).
+- Die Rechte gelten nur auf diesem Computer und ändern das Protokoll nicht.
+  Peers-/ACL-Werkzeuge wirken nur, wenn diese Instanz Host ist.
+- Beim Schließen enden alle Rechte. Mit **Behalten** bleiben ausgewählte
+  Freischaltungen bis zum Schließen, 1 Stunde oder bis zum Neustart (nur im
+  RAM). Login, Ende und Behalten landen im Audit-Log.
+
 ## Risikostufen von Aktionen
 | Stufe | Beispiele | Verhalten |
 |---|---|---|

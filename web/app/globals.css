@@ -306,6 +306,68 @@ p {
   font-size: 0.86rem;
 }
 
+.auth-page {
+  width: min(560px, calc(100% - 40px));
+  min-height: 70vh;
+  margin: 0 auto;
+  padding: 90px 0;
+}
+
+.auth-card {
+  display: grid;
+  gap: 18px;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.auth-card p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.auth-card b {
+  color: var(--ink);
+}
+
+.auth-card label {
+  display: grid;
+  gap: 8px;
+  font-weight: 650;
+}
+
+.auth-card input {
+  min-height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--background);
+  color: var(--ink);
+  font: inherit;
+}
+
+.auth-card input:focus-visible,
+.auth-card button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.auth-card button {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+
+.auth-notice {
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border: 1px solid #7a3b46;
+  border-radius: 10px;
+  background: rgb(122 59 70 / 18%);
+  color: #ffd4da;
+}
+
 @media (max-width: 760px) {
   nav a:first-child {
     display: none;

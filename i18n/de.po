@@ -1450,3 +1450,222 @@ msgstr "wird getrennt und kann erst wieder beitreten, wenn du es entsperrst."
 
 msgid "may run this action at any time until you revoke it"
 msgstr "darf diese Aktion jederzeit ausführen, bis du es widerrufst"
+
+msgid "Wireless Stream Deck debug mode"
+msgstr "Wireless Stream Deck Debug-Modus"
+
+msgid "Debug mode"
+msgstr "Debug-Modus"
+
+msgid "Debug mode is not configured in this build"
+msgstr "Debug-Modus ist in diesem Build nicht konfiguriert"
+
+msgid "This build has no admin public key. Set WSD_ADMIN_PUBKEY when building the app."
+msgstr "Dieser Build hat keinen Admin-Public-Key. Setze WSD_ADMIN_PUBKEY beim Bauen der App."
+
+msgid "Sign in with the admin account in your browser. This window unlocks after the login."
+msgstr "Melde dich im Browser mit dem Admin-Konto an. Dieses Fenster wird nach dem Login freigeschaltet."
+
+msgid "Waiting for the browser login"
+msgstr "Warte auf den Login im Browser"
+
+msgid "Open browser again"
+msgstr "Browser erneut öffnen"
+
+msgid "Copy link"
+msgstr "Link kopieren"
+
+msgid "Login failed"
+msgstr "Login fehlgeschlagen"
+
+msgid "Try again"
+msgstr "Erneut versuchen"
+
+msgid "Login page"
+msgstr "Login-Seite"
+
+msgid "System admin"
+msgstr "System-Admin"
+
+msgid "End System-Admin rights"
+msgstr "System-Admin-Rechte beenden"
+
+msgid "Debug unlocks are active on this computer."
+msgstr "Debug-Freischaltungen sind auf diesem Computer aktiv."
+
+msgid "Keep"
+msgstr "Behalten"
+
+msgid "Kept"
+msgstr "Behalten"
+
+msgid "Keep after closing"
+msgstr "Nach dem Schließen behalten"
+
+msgid "Nothing is kept: all rights end when this window closes."
+msgstr "Nichts wird behalten: Alle Rechte enden, wenn dieses Fenster geschlossen wird."
+
+msgid "until restart"
+msgstr "bis zum Neustart"
+
+msgid "Log level"
+msgstr "Log-Level"
+
+msgid "Show"
+msgstr "Anzeigen"
+
+msgid "Search"
+msgstr "Suchen"
+
+msgid "Follow"
+msgstr "Mitlaufen"
+
+msgid "Clear"
+msgstr "Leeren"
+
+msgid "Open log folder"
+msgstr "Log-Ordner öffnen"
+
+msgid "Open data folder"
+msgstr "Datenordner öffnen"
+
+msgid "RUST_LOG is set and overrides the log level."
+msgstr "RUST_LOG ist gesetzt und überschreibt das Log-Level."
+
+msgid "Loading…"
+msgstr "Lädt…"
+
+msgid "Copy summary"
+msgstr "Zusammenfassung kopieren"
+
+msgid "API health"
+msgstr "API-Status"
+
+msgid "Check API health"
+msgstr "API-Status prüfen"
+
+msgid "Stream Decks"
+msgstr "Stream Decks"
+
+msgid "Scan decks"
+msgstr "Decks suchen"
+
+msgid "Lists connected decks with model, serial number and firmware."
+msgstr "Listet verbundene Decks mit Modell, Seriennummer und Firmware."
+
+msgid "No Stream Deck found."
+msgstr "Kein Stream Deck gefunden."
+
+msgid "Platform"
+msgstr "Plattform"
+
+msgid "Install mode"
+msgstr "Installationsart"
+
+msgid "Config folder"
+msgstr "Konfigurationsordner"
+
+msgid "State folder"
+msgstr "Statusordner"
+
+msgid "Log file"
+msgstr "Logdatei"
+
+msgid "Config revision"
+msgstr "Konfigurationsrevision"
+
+msgid "Admin level"
+msgstr "Admin-Stufe"
+
+msgid "Connection"
+msgstr "Verbindung"
+
+msgid "Connected devices"
+msgstr "Verbundene Geräte"
+
+msgid "Connection and data"
+msgstr "Verbindung und Daten"
+
+msgid "Reload configuration"
+msgstr "Konfiguration neu laden"
+
+msgid "Configuration reloaded"
+msgstr "Konfiguration neu geladen"
+
+msgid "Configuration applied"
+msgstr "Konfiguration übernommen"
+
+msgid "Create diagnostics ZIP"
+msgstr "Diagnose-ZIP erstellen"
+
+msgid "The ZIP holds the logs, the panic and audit logs, config.json, settings without secrets and the system summary. Pairing keys are never included."
+msgstr "Das ZIP enthält die Logs, Panic- und Audit-Log, config.json, Einstellungen ohne Geheimnisse und die Systemübersicht. Pairing-Schlüssel sind nie enthalten."
+
+msgid "Error tests"
+msgstr "Fehlertests"
+
+msgid "Log test error"
+msgstr "Testfehler loggen"
+
+msgid "Trigger test panic"
+msgstr "Test-Panic auslösen"
+
+msgid "A background thread panicked. See the panic log."
+msgstr "Ein Hintergrund-Thread ist abgestürzt. Siehe Panic-Log."
+
+msgid "Role and pairing"
+msgstr "Rolle und Pairing"
+
+msgid "Switches apply at once, without confirmation. Resetting forgets the room and pairs again."
+msgstr "Wechsel gelten sofort, ohne Bestätigung. Zurücksetzen vergisst den Raum und koppelt neu."
+
+msgid "Reset pairing"
+msgstr "Pairing zurücksetzen"
+
+msgid "Pairing reset"
+msgstr "Pairing zurückgesetzt"
+
+msgid "Devices and permissions"
+msgstr "Geräte und Berechtigungen"
+
+msgid "Devices, blocks and permissions are managed by the host computer."
+msgstr "Geräte, Sperren und Berechtigungen verwaltet der Host-Computer."
+
+msgid "Only on the host"
+msgstr "Nur auf dem Host"
+
+msgid "No devices connected."
+msgstr "Keine Geräte verbunden."
+
+msgid "Kick"
+msgstr "Trennen"
+
+msgid "Block"
+msgstr "Sperren"
+
+msgid "Approve"
+msgstr "Annehmen"
+
+msgid "Granted permissions"
+msgstr "Erteilte Berechtigungen"
+
+msgid "No permissions granted."
+msgstr "Keine Berechtigungen erteilt."
+
+msgid "No audit entries yet."
+msgstr "Noch keine Audit-Einträge."
+
+msgid "config.json"
+msgstr "config.json"
+
+msgid "Edit config.json"
+msgstr "config.json bearbeiten"
+
+msgid "Apply"
+msgstr "Übernehmen"
+
+msgid "Discard"
+msgstr "Verwerfen"
+
+msgid "settings.json without secrets"
+msgstr "settings.json ohne Geheimnisse"

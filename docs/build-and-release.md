@@ -20,6 +20,12 @@
   3. `web` (ubuntu): `npm ci && npm run build` in `web/`
 - Cache: `Swatinem/rust-cache`
 - Secrets und Variablen für den Build: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `WSD_API_BASE` (werden zur Compile-Zeit per `option_env!` eingebettet)
+- Debug-Modus (F8): Repository-Variable `WSD_ADMIN_PUBKEY` (Standard-Base64,
+  32-Byte-Ed25519-Public-Key) und optional `WSD_AUTH_URL` (Standard
+  `https://wsd.service-runner.org/auth`). Ohne `WSD_ADMIN_PUBKEY` meldet F8
+  „Debug-Modus ist in diesem Build nicht konfiguriert“. Das passende Paar
+  erzeugt `cargo xtask admin-keygen`; der private Teil gehört als
+  `ADMIN_SIGNING_KEY` nur in Vercel (siehe [security.md](./security.md)).
 
 ### `.github/workflows/release.yml`
 - **Trigger:** `push` auf `main` mit `paths: [version.txt]`, dazu `workflow_dispatch`
