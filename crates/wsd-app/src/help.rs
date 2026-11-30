@@ -1,9 +1,76 @@
-//! Help links: the documentation and the prefilled GitHub bug report form.
+//! Help links: the user wiki and the prefilled GitHub bug report form.
+
+use crate::i18n::Locale;
 
 pub const REPOSITORY_URL: &str = "https://github.com/moonyxk/WirelessStreamDeck";
 
-/// Target of the "Help" entry. Switch this to the wiki once it exists (#15).
-pub const HELP_URL: &str = "https://github.com/moonyxk/WirelessStreamDeck/tree/main/docs";
+const WIKI_URL: &str = "https://github.com/moonyxk/WirelessStreamDeck/wiki";
+
+/// A page of the user wiki (`docs/wiki/{de,en}`, synced to the GitHub wiki).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Topics get used as the "?" buttons land in the page headers.
+pub enum HelpTopic {
+    Home,
+    GettingStarted,
+    Roles,
+    Connections,
+    Editor,
+    Actions,
+    Integrations,
+    Plugins,
+    Permissions,
+    Settings,
+    Headless,
+    WebClient,
+    Troubleshooting,
+}
+
+impl HelpTopic {
+    #[cfg(test)]
+    const ALL: [Self; 13] = [
+        Self::Home,
+        Self::GettingStarted,
+        Self::Roles,
+        Self::Connections,
+        Self::Editor,
+        Self::Actions,
+        Self::Integrations,
+        Self::Plugins,
+        Self::Permissions,
+        Self::Settings,
+        Self::Headless,
+        Self::WebClient,
+        Self::Troubleshooting,
+    ];
+
+    /// Wiki page name; German pages have no suffix, English ones end in `-en`.
+    fn page(self, locale: Locale) -> &'static str {
+        let (german, english) = match self {
+            Self::Home => ("Home", "Home-en"),
+            Self::GettingStarted => ("Erste-Schritte", "Getting-Started-en"),
+            Self::Roles => ("Rollen", "Roles-en"),
+            Self::Connections => ("Verbinden", "Connecting-en"),
+            Self::Editor => ("Editor", "Editor-en"),
+            Self::Actions => ("Aktionen", "Actions-en"),
+            Self::Integrations => ("Integrationen", "Integrations-en"),
+            Self::Plugins => ("Plugins", "Plugins-en"),
+            Self::Permissions => ("Berechtigungen", "Permissions-en"),
+            Self::Settings => ("Einstellungen", "Settings-en"),
+            Self::Headless => ("Headless-und-Pi", "Headless-and-Pi-en"),
+            Self::WebClient => ("Web-Client", "Web-Client-en"),
+            Self::Troubleshooting => ("Fehlerbehebung", "Troubleshooting-en"),
+        };
+        match locale {
+            Locale::German => german,
+            Locale::English => english,
+        }
+    }
+}
+
+/// Wiki page for `topic` in the app language.
+pub fn help_url(topic: HelpTopic, locale: Locale) -> String {
+    format!("{WIKI_URL}/{}", topic.page(locale))
+}
 
 const NEW_ISSUE_URL: &str = "https://github.com/moonyxk/WirelessStreamDeck/issues/new";
 
@@ -47,6 +114,29 @@ fn encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_url_uses_the_page_for_the_app_language() {
+        assert_eq!(
+            help_url(HelpTopic::GettingStarted, Locale::German),
+            "https://github.com/moonyxk/WirelessStreamDeck/wiki/Erste-Schritte"
+        );
+        assert_eq!(
+            help_url(HelpTopic::GettingStarted, Locale::English),
+            "https://github.com/moonyxk/WirelessStreamDeck/wiki/Getting-Started-en"
+        );
+    }
+
+    #[test]
+    fn help_topic_pages_exist_in_the_wiki_sources() {
+        let wiki = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/wiki");
+        for topic in HelpTopic::ALL {
+            for (locale, dir) in [(Locale::German, "de"), (Locale::English, "en")] {
+                let file = wiki.join(dir).join(format!("{}.md", topic.page(locale)));
+                assert!(file.is_file(), "missing wiki page {}", file.display());
+            }
+        }
+    }
 
     #[test]
     fn bug_report_url_prefills_the_issue_form() {

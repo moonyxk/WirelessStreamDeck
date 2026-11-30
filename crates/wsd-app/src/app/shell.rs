@@ -314,7 +314,10 @@ impl WirelessStreamDeckApp {
             .add(Btn::quiet(&self.t("Help")).icon(Icon::Globe).full_width())
             .clicked()
         {
-            crate::help::open_url(crate::help::HELP_URL);
+            crate::help::open_url(&crate::help::help_url(
+                crate::help::HelpTopic::Home,
+                self.settings.locale,
+            ));
         }
         if ui
             .add(
