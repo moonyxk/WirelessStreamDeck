@@ -2,7 +2,9 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "gui")]
+use std::path::Path;
+use std::path::PathBuf;
 
 use fastframe_dirs::{App, Dirs, Mode};
 use serde::{Deserialize, Serialize};
@@ -196,21 +198,25 @@ impl AppPaths {
         self.dirs.config.join("room.json")
     }
 
+    #[cfg(feature = "gui")]
     #[must_use]
     pub fn audit_file(&self) -> PathBuf {
         self.dirs.state.join("audit.log")
     }
 
+    #[cfg(feature = "gui")]
     #[must_use]
     pub fn integration_key_file(&self) -> PathBuf {
         self.dirs.config.join("integrations.key")
     }
 
+    #[cfg(feature = "gui")]
     #[must_use]
     pub fn integration_vault_file(&self) -> PathBuf {
         self.dirs.config.join("integrations.vault")
     }
 
+    #[cfg(feature = "gui")]
     #[must_use]
     pub fn plugins_dir(&self) -> PathBuf {
         self.dirs.config.join("plugins")
@@ -239,6 +245,7 @@ impl AppPaths {
         }
     }
 
+    #[cfg(feature = "gui")]
     pub fn encode_settings(settings: &AppSettings) -> Result<Vec<u8>, SettingsError> {
         let mut bytes = serde_json::to_vec_pretty(settings).map_err(SettingsError::Encode)?;
         bytes.push(b'\n');
@@ -251,6 +258,7 @@ pub enum SettingsError {
     NoPlatformDirectory,
     Read(io::Error),
     Decode(serde_json::Error),
+    #[cfg(feature = "gui")]
     Encode(serde_json::Error),
 }
 
@@ -262,7 +270,10 @@ impl fmt::Display for SettingsError {
             }
             Self::Read(error) => write!(formatter, "failed to read settings: {error}"),
             Self::Decode(error) => write!(formatter, "settings JSON is invalid: {error}"),
-            Self::Encode(error) => write!(formatter, "settings could not be serialized: {error}"),
+            #[cfg(feature = "gui")]
+            Self::Encode(error) => {
+                write!(formatter, "settings could not be serialized: {error}")
+            }
         }
     }
 }
@@ -271,12 +282,15 @@ impl Error for SettingsError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Read(error) => Some(error),
-            Self::Decode(error) | Self::Encode(error) => Some(error),
+            Self::Decode(error) => Some(error),
+            #[cfg(feature = "gui")]
+            Self::Encode(error) => Some(error),
             Self::NoPlatformDirectory => None,
         }
     }
 }
 
+#[cfg(feature = "gui")]
 pub fn media_extension(path: &Path) -> Option<(&'static str, &'static str)> {
     match path
         .extension()
@@ -295,6 +309,7 @@ pub fn media_extension(path: &Path) -> Option<(&'static str, &'static str)> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "gui")]
     #[test]
     fn settings_round_trip_all_ui_preferences() {
         let settings = AppSettings {
@@ -329,6 +344,7 @@ mod tests {
         assert_eq!(settings.network.device_name, "Desk");
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn only_supported_image_types_are_accepted() {
         assert_eq!(
@@ -338,6 +354,7 @@ mod tests {
         assert_eq!(media_extension(Path::new("cover.webp")), None);
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn bundled_macos_launch_agent_matches_fastframe_contract() {
         let packaged = include_str!(

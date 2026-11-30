@@ -2040,7 +2040,7 @@ impl WirelessStreamDeckApp {
                     "swipe" if end_x.is_some_and(|end_x| end_x < x) => {
                         touchstrip.and_then(|strip| strip.swipe_left)
                     }
-                    _ if kind.starts_with("tap") || kind == "long" => {
+                    _ if kind.starts_with("tap") || kind.starts_with("long") => {
                         let segment = kind
                             .split_once(':')
                             .and_then(|(_, index)| index.parse::<usize>().ok())
@@ -2417,7 +2417,8 @@ impl WirelessStreamDeckApp {
                 .is_some_and(|name| self.pending_assets.contains_key(name))
                 || file_name
                     .as_ref()
-                    .is_some_and(|name| self.paths.assets_dir().join(name).is_file());
+                    .and_then(|name| crate::assets::asset_path(&self.paths.assets_dir(), name).ok())
+                    .is_some_and(|path| path.is_file());
             if !exists {
                 self.send_network_message(
                     recipient,
@@ -2434,11 +2435,10 @@ impl WirelessStreamDeckApp {
             .configured_assets()
             .get(sha256)
             .and_then(Clone::clone)?;
-        let bytes = self
-            .pending_assets
-            .get(&file_name)
-            .cloned()
-            .or_else(|| fs::read(self.paths.assets_dir().join(file_name)).ok())?;
+        let bytes = self.pending_assets.get(&file_name).cloned().or_else(|| {
+            let path = crate::assets::asset_path(&self.paths.assets_dir(), &file_name).ok()?;
+            fs::read(path).ok()
+        })?;
         let actual = Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -2454,13 +2454,9 @@ impl WirelessStreamDeckApp {
             .ok_or_else(|| {
                 "asset was not referenced by the synchronized configuration".to_owned()
             })?;
+        let path = crate::assets::asset_path(&self.paths.assets_dir(), &file_name)?;
         self.pending_assets.insert(file_name.clone(), bytes.clone());
-        self.queue_write(
-            "asset",
-            self.paths.assets_dir().join(file_name),
-            bytes,
-            Access::Default,
-        );
+        self.queue_write("asset", path, bytes, Access::Default);
         self.render_dirty = true;
         Ok(())
     }
@@ -2817,10 +2813,11 @@ impl WirelessStreamDeckApp {
 
     fn asset_bytes(&self, asset: &AssetReference) -> Option<Vec<u8>> {
         let file_name = asset.file_name.as_deref()?;
+        let path = crate::assets::asset_path(&self.paths.assets_dir(), file_name).ok()?;
         self.pending_assets
             .get(file_name)
             .cloned()
-            .or_else(|| fs::read(self.paths.assets_dir().join(file_name)).ok())
+            .or_else(|| fs::read(path).ok())
     }
 
     fn sync_textures(&mut self, ctx: &egui::Context) {

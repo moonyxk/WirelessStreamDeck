@@ -1,24 +1,31 @@
+#[cfg(feature = "tui")]
+use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
 use tokio::runtime::Runtime;
+#[cfg(feature = "gui")]
 use uuid::Uuid;
 use wsd_core::DeckModel;
 use wsd_net::{
-    ApiClient, DeviceIdentity, Message, PairingCode, RealtimePresence, ResolvedRoom, Role,
-    RoomMaterial, RoomSecrets, SessionConfig, SessionEvent, SessionHandle, config_store_request,
-    pair_code_hash, spawn_session, validate_pairing_code,
+    ApiClient, DeviceIdentity, Message, RealtimePresence, ResolvedRoom, Role, RoomMaterial,
+    SessionConfig, SessionEvent, SessionHandle, pair_code_hash, spawn_session,
+    validate_pairing_code,
 };
+#[cfg(feature = "gui")]
+use wsd_net::{PairingCode, RoomSecrets, config_store_request};
 
 use crate::settings::{AppPaths, AppRole, AppSettings};
 
 /// Lifetime of a host pairing code.
+#[cfg(feature = "gui")]
 pub const PAIRING_TTL_SECONDS: u16 = 600;
 
 #[derive(Clone, Debug)]
 pub enum NetworkUpdate {
     Session(SessionEvent),
     RoomReady(RoomMaterial),
+    #[cfg(feature = "gui")]
     PairingReady {
         code: String,
         code_hash: String,
@@ -30,6 +37,7 @@ pub enum NetworkUpdate {
 #[derive(Clone, Debug)]
 enum NetworkNotice {
     RoomReady(RoomMaterial),
+    #[cfg(feature = "gui")]
     PairingReady {
         code: String,
         code_hash: String,
@@ -116,6 +124,7 @@ impl NetworkWorker {
         self.room.as_ref()
     }
 
+    #[cfg(feature = "gui")]
     pub fn create_room(&self) -> Result<(), String> {
         let Some(api_base) = self.api_client()? else {
             return Err("API base URL is empty".into());
@@ -141,6 +150,7 @@ impl NetworkWorker {
         Ok(())
     }
 
+    #[cfg(feature = "gui")]
     pub fn create_pairing_code(&self) -> Result<(), String> {
         let Some(api) = self.api_client()? else {
             return Err("API base URL is empty".into());
@@ -198,6 +208,7 @@ impl NetworkWorker {
         Ok(())
     }
 
+    #[cfg(feature = "gui")]
     pub fn store_config(&self, config: &wsd_core::Config, revision: u64) -> Result<(), String> {
         let Some(api) = self.api_client()? else {
             return Err("API base URL is empty".into());
@@ -235,6 +246,7 @@ impl NetworkWorker {
             .map_err(|error| error.to_string())
     }
 
+    #[cfg(feature = "gui")]
     pub fn send_asset(
         &self,
         recipient: &str,
@@ -248,11 +260,27 @@ impl NetworkWorker {
             .map_err(|error| error.to_string())
     }
 
-    pub fn close_session(&mut self) {
+    fn clear_session(&mut self) {
         if let Some(session) = self.session.take() {
             let _ = session.close();
         }
         self.session_events = None;
+    }
+
+    #[cfg(feature = "tui")]
+    pub fn reset_room(&mut self) -> Result<(), String> {
+        self.clear_session();
+        self.room = None;
+        match fs::remove_file(&self.room_file) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("could not remove the stored room: {error}")),
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub fn close_session(&mut self) {
+        self.clear_session();
     }
 
     pub fn poll(&mut self) -> Vec<NetworkUpdate> {
@@ -268,6 +296,7 @@ impl NetworkWorker {
                         updates.push(NetworkUpdate::RoomReady(room));
                     }
                 }
+                #[cfg(feature = "gui")]
                 NetworkNotice::PairingReady {
                     code,
                     code_hash,
@@ -399,6 +428,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "gui")]
     fn room_notice_maps_to_public_update() {
         let notice = NetworkNotice::PairingReady {
             code: "123456".into(),

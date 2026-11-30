@@ -1,35 +1,58 @@
+#[cfg(feature = "gui")]
 mod app;
+mod assets;
+#[cfg(feature = "gui")]
 mod debug;
+#[cfg(feature = "gui")]
 mod display;
+#[cfg(feature = "gui")]
 mod headless;
 mod i18n;
+#[cfg(feature = "gui")]
 mod icons;
 mod network;
 mod settings;
+#[cfg(feature = "gui")]
 #[allow(
     dead_code,
     reason = "remaining primitives are adopted by phases 4 and 5"
 )]
 mod theme;
+#[cfg(feature = "tui")]
+mod tui;
+#[cfg(feature = "gui")]
 mod update;
+#[cfg(feature = "gui")]
 #[allow(
     dead_code,
     reason = "remaining primitives are adopted by phases 4 and 5"
 )]
 mod widgets;
 
+#[cfg(feature = "gui")]
 use std::ffi::OsString;
+#[cfg(feature = "gui")]
 use std::sync::{Arc, Mutex, mpsc};
+#[cfg(feature = "gui")]
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+#[cfg(feature = "tui")]
+use clap::Subcommand;
+#[cfg(feature = "gui")]
 use eframe::egui;
+#[cfg(feature = "gui")]
 use fastframe_instance::{Claim, Slot};
+#[cfg(feature = "gui")]
 use fastframe_tray::{Config as TrayConfig, MenuItem, Tray};
+#[cfg(feature = "gui")]
 use wsd_core::{DeckModel, KeyAppearance};
+#[cfg(feature = "gui")]
 use wsd_deck::{DeckDevice, DeckRegistry, Renderer};
 
+#[cfg(feature = "gui")]
 use crate::app::{AppSignal, AppStartup, WirelessStreamDeckApp};
+#[cfg(feature = "gui")]
 use crate::i18n::text;
 use crate::settings::{AppPaths, AppSettings};
 
@@ -40,15 +63,22 @@ use crate::settings::{AppPaths, AppSettings};
     about = "Control an Elgato Stream Deck over the internet"
 )]
 struct Cli {
+    #[cfg(feature = "tui")]
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[cfg(feature = "gui")]
     #[arg(long, help = "Run without opening a graphical window")]
     headless: bool,
+    #[cfg(feature = "gui")]
     #[arg(long, help = "Start in the tray without opening the graphical window")]
     start_hidden: bool,
+    #[cfg(feature = "gui")]
     #[arg(
         long,
         help = "Render a test page and log inputs from attached Stream Decks"
     )]
     deck_test: bool,
+    #[cfg(feature = "gui")]
     #[arg(
         long,
         default_value_t = 10,
@@ -59,12 +89,25 @@ struct Cli {
     #[arg(
         long,
         value_parser = clap::value_parser!(String),
-        help = "Resolve a six-digit pairing code in headless mode"
+        global = true,
+        help = "Resolve a six-digit pairing code"
     )]
     pair_code: Option<String>,
 }
 
+#[cfg(feature = "tui")]
+#[derive(Clone, Debug, Subcommand)]
+enum Command {
+    /// Run the client-only terminal interface
+    Tui,
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    main_entry()
+}
+
+#[cfg(feature = "gui")]
+fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
     let launch = fastframe_update::intercept(&update::CONFIG);
     let cli = Cli::parse_from(&launch.arguments);
     let relaunch_arguments = update_relaunch_arguments(&launch.arguments);
@@ -108,6 +151,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => error,
         });
     }
+
+    #[cfg(feature = "tui")]
+    if matches!(cli.command, Some(Command::Tui)) {
+        return tui::run(
+            &paths,
+            settings,
+            tui::TuiOptions {
+                pair_code: cli.pair_code,
+            },
+        );
+    }
+
     if settings.automatic_updates && update_receipt.is_none() {
         match update::install_kept(relaunch_arguments) {
             Ok(true) => return Ok(()),
@@ -246,6 +301,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(all(not(feature = "gui"), feature = "tui"))]
+fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    let paths = AppPaths::discover()?;
+    fastframe_log::Logging::new("wireless-stream-deck", env!("CARGO_PKG_VERSION"))
+        .filter("warn,wireless_stream_deck=trace,wsd_deck=trace")
+        .file(paths.log_file())
+        .panic_log(paths.panic_file())
+        .init()?;
+    debug_settings(&paths);
+    let (settings, warning) = match paths.load_settings() {
+        Ok(Some(settings)) => (settings, None),
+        Ok(None) => (AppSettings::default(), None),
+        Err(error) => {
+            log::warn!("could not load settings: {error}");
+            (AppSettings::default(), Some(error.to_string()))
+        }
+    };
+    if let Some(warning) = warning {
+        log::warn!("{warning}");
+    }
+    tui::run(
+        &paths,
+        settings,
+        tui::TuiOptions {
+            pair_code: cli.pair_code,
+        },
+    )
+}
+
+#[cfg(all(not(feature = "gui"), feature = "tui"))]
+fn debug_settings(paths: &AppPaths) {
+    log::info!("directory mode: {}", paths.mode);
+}
+
+#[cfg(feature = "gui")]
 fn update_relaunch_arguments(arguments: &[OsString]) -> Vec<String> {
     arguments
         .iter()
@@ -255,6 +346,7 @@ fn update_relaunch_arguments(arguments: &[OsString]) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "gui")]
 fn run_deck_test(duration: Duration) -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = DeckRegistry::new();
     for event in registry.refresh()? {
@@ -317,6 +409,7 @@ fn run_deck_test(duration: Duration) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(feature = "gui")]
 fn tray_icon_rgba(size: usize) -> Vec<u8> {
     let mut pixels = vec![0_u8; size.saturating_mul(size).saturating_mul(4)];
     let scale = size as f32 / 32.0;
@@ -354,6 +447,7 @@ fn tray_icon_rgba(size: usize) -> Vec<u8> {
     pixels
 }
 
+#[cfg(feature = "gui")]
 fn tray_template_rgba(size: usize) -> Vec<u8> {
     let mut pixels = tray_icon_rgba(size);
     for pixel in pixels.as_chunks_mut::<4>().0 {

@@ -13,41 +13,70 @@ readme = "../../README.md"
 name = "wireless-stream-deck"
 path = "src/main.rs"
 
+[features]
+default = ["gui"]
+gui = [
+    "hardware",
+    "dep:base64",
+    "dep:ed25519-dalek",
+    "dep:eframe",
+    "dep:fastframe-autostart",
+    "dep:fastframe-fonts",
+    "dep:fastframe-icons",
+    "dep:fastframe-instance",
+    "dep:fastframe-theme",
+    "dep:fastframe-tray",
+    "dep:fastframe-update",
+    "dep:getrandom",
+    "dep:image",
+    "dep:open",
+    "dep:reqwest",
+    "dep:resvg",
+    "dep:sha2",
+    "dep:url",
+    "dep:wsd-actions",
+    "dep:zip",
+]
+hardware = ["dep:wsd-deck"]
+tui = ["dep:crossterm", "dep:ratatui"]
+
 [dependencies]
 anyhow.workspace = true
-base64.workspace = true
+base64 = { workspace = true, optional = true }
 clap.workspace = true
-ed25519-dalek.workspace = true
-eframe.workspace = true
-fastframe-autostart.workspace = true
+crossterm = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
+eframe = { workspace = true, optional = true }
+fastframe-autostart = { workspace = true, optional = true }
 fastframe-dirs.workspace = true
 fastframe-file.workspace = true
-fastframe-fonts.workspace = true
+fastframe-fonts = { workspace = true, optional = true }
 fastframe-i18n.workspace = true
-fastframe-icons.workspace = true
-fastframe-instance.workspace = true
+fastframe-icons = { workspace = true, optional = true }
+fastframe-instance = { workspace = true, optional = true }
 fastframe-log.workspace = true
-fastframe-theme.workspace = true
-fastframe-tray.workspace = true
-fastframe-update.workspace = true
-getrandom.workspace = true
-image.workspace = true
+fastframe-theme = { workspace = true, optional = true }
+fastframe-tray = { workspace = true, optional = true }
+fastframe-update = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 log.workspace = true
-open.workspace = true
-reqwest.workspace = true
-resvg.workspace = true
+open = { workspace = true, optional = true }
+ratatui = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+sha2 = { workspace = true, optional = true }
 time.workspace = true
 tokio.workspace = true
-url.workspace = true
+url = { workspace = true, optional = true }
 uuid.workspace = true
-wsd-actions.workspace = true
+wsd-actions = { workspace = true, optional = true }
 wsd-core.workspace = true
-wsd-deck.workspace = true
+wsd-deck = { workspace = true, optional = true }
 wsd-net.workspace = true
-zip.workspace = true
+zip = { workspace = true, optional = true }
 
 [build-dependencies]
 fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0", features = ["build"] }

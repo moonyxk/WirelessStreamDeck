@@ -11,6 +11,7 @@ pub enum Locale {
 }
 
 impl Locale {
+    #[cfg(feature = "gui")]
     #[must_use]
     pub const fn native_name(self) -> &'static str {
         match self {
@@ -43,11 +44,12 @@ impl fastframe_i18n::Locale for Locale {
 }
 
 #[must_use]
+#[cfg(feature = "gui")]
 pub fn text(locale: Locale, source: &'static str) -> String {
     fastframe_i18n::gettext(locale, source).into_owned()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gui"))]
 mod tests {
     use super::*;
 

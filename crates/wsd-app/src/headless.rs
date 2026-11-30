@@ -2591,7 +2591,8 @@ fn request_missing_assets(
     for (sha256, file_name) in configured_assets(&state.config) {
         let exists = file_name
             .as_ref()
-            .is_some_and(|file_name| paths.assets_dir().join(file_name).is_file());
+            .and_then(|file_name| crate::assets::asset_path(&paths.assets_dir(), file_name).ok())
+            .is_some_and(|path| path.is_file());
         if !exists {
             send_message(
                 Some(network),
@@ -2640,12 +2641,12 @@ fn asset_bytes_by_sha(paths: &AppPaths, state: &HeadlessState, sha256: &str) -> 
     let file_name = configured_assets(&state.config)
         .get(sha256)
         .and_then(Clone::clone)?;
-    fs::read(paths.assets_dir().join(file_name)).ok()
+    fs::read(crate::assets::asset_path(&paths.assets_dir(), &file_name).ok()?).ok()
 }
 
 fn asset_bytes(paths: &AppPaths, asset: &AssetReference) -> Option<Vec<u8>> {
     let file_name = asset.file_name.as_deref()?;
-    fs::read(paths.assets_dir().join(file_name)).ok()
+    fs::read(crate::assets::asset_path(&paths.assets_dir(), file_name).ok()?).ok()
 }
 
 fn save_asset(
@@ -2658,8 +2659,8 @@ fn save_asset(
         .get(sha256)
         .and_then(Clone::clone)
         .ok_or_else(|| "received an unreferenced asset".to_owned())?;
-    fastframe_file::write(&paths.assets_dir().join(file_name), bytes)
-        .map_err(|error| error.to_string())
+    let path = crate::assets::asset_path(&paths.assets_dir(), &file_name)?;
+    fastframe_file::write(&path, bytes).map_err(|error| error.to_string())
 }
 
 fn persist_config(paths: &AppPaths, state: &mut HeadlessState) {
