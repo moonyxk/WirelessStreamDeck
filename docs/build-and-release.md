@@ -14,10 +14,19 @@
 ## Workflows
 ### `.github/workflows/build.yml`
 - **Trigger:** `push` (alle Branches), `pull_request`, `workflow_call` (wird von release.yml genutzt), `workflow_dispatch`
+- `changes` ermittelt die geänderten Pfade: Änderungen nur unter `docs/` oder
+  an der Root-`README.md` starten weder Rust- noch Web-Builds. Änderungen
+  unter `web/` starten die Web-Prüfungen; `web/package.json` startet zusätzlich
+  die Rust-Prüfungen und Paket-Builds wegen der Versionssynchronisierung.
+  Andere Dateien starten die Rust-Prüfungen und Paket-Builds; Änderungen an
+  `build.yml` starten beide Bereiche. Bei Pushes gilt der gesamte Push, bei
+  Pull Requests der Vergleich mit dem Zielbranch. Manuelle Starts führen alle
+  Prüfungen und Paket-Builds aus. Release-Aufrufe führen alle Rust-Prüfungen
+  und Paket-Builds aus, aber keine Web-Prüfungen.
 - **Jobs:**
   1. `check` (ubuntu): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask sync-version --check`
   2. `build` (Matrix, siehe unten): Release-Build + Pakete → `actions/upload-artifact`
-  3. `web` (ubuntu): `npm ci && npm run build` in `web/`
+  3. `web` (ubuntu): `npm ci`, Typecheck, Tests und Build in `web/`, unabhängig von `check`
 - Cache: `Swatinem/rust-cache`
 - Secrets und Variablen für den Build: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `WSD_API_BASE`, `WSD_ADMIN_PUBKEY` (Repository-Variable oder -Secret; `build.yml` reicht sie als `WSD_SUPABASE_URL`, `WSD_SUPABASE_ANON_KEY`, … weiter, die App bettet sie zur Compile-Zeit per `option_env!` ein)
 - Debug-Modus (F8): Repository-Variable `WSD_ADMIN_PUBKEY` (Standard-Base64,
@@ -35,7 +44,7 @@
 - **Trigger:** `push` auf `main` mit `paths: [version.txt]`, dazu `workflow_dispatch`
 - **Jobs:**
   1. `prepare`: Version lesen, SemVer prüfen, sicherstellen, dass der Tag `v<version>` noch **nicht** existiert (sonst Abbruch), ggf. sync-version + Commit
-  2. `build`: `uses: ./.github/workflows/build.yml` → alle Artefakte
+  2. `build`: `uses: ./.github/workflows/build.yml` → alle Paket-Artefakte, ohne Web-Job
   3. `release`: Artefakte laden, `SHA256SUMS.txt` erzeugen, Tag `v<version>` setzen, GitHub-Release (`softprops/action-gh-release`) mit allen Dateien, Release-Notes automatisch aus den Commits seit dem letzten Tag
 - Berechtigungen: `contents: write`
 

@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -88,6 +89,8 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       checkout_ref: ${{ needs.prepare.outputs.checkout_ref }}
+      run_all: true
+      skip_web: true
     secrets: inherit
 
   release:

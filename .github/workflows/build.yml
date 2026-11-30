@@ -10,6 +10,16 @@ on:
         description: Git ref to check out
         required: false
         type: string
+      run_all:
+        description: Run all checks regardless of changed paths
+        required: false
+        type: boolean
+        default: true
+      skip_web:
+        description: Skip web checks
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,8 +36,46 @@ env:
   WSD_AUTH_URL: ${{ vars.WSD_AUTH_URL || secrets.WSD_AUTH_URL || '' }}
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      web: ${{ steps.filter.outputs.web }}
+      web_manifest: ${{ steps.filter.outputs.web_manifest }}
+      workflow: ${{ steps.filter.outputs.workflow }}
+    steps:
+      - name: Check out repository
+        if: github.event_name == 'push' && inputs.run_all != true
+        uses: actions/checkout@v5
+
+      - name: Detect changed paths
+        if: github.event_name != 'workflow_dispatch' && inputs.run_all != true
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          base: ${{ github.ref }}
+          predicate-quantifier: every
+          filters: |
+            rust:
+              - '**'
+              - '!docs/**'
+              - '!README.md'
+              - '!web/**'
+            web:
+              - 'web/**'
+            web_manifest:
+              - 'web/package.json'
+            workflow:
+              - '.github/workflows/build.yml'
+
   check:
     name: Rust checks
+    needs: changes
+    if: inputs.run_all == true || github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.web_manifest == 'true'
     runs-on: ubuntu-22.04
     steps:
       - name: Check out repository
@@ -246,7 +294,8 @@ jobs:
   web:
     name: Web
     runs-on: ubuntu-22.04
-    needs: check
+    needs: changes
+    if: inputs.skip_web != true && (inputs.run_all == true || github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true' || needs.changes.outputs.workflow == 'true')
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
