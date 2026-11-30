@@ -7,26 +7,26 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 `<NN>-<slug>.md` nach dem Aufbau in HOWTO schreiben → diese README (Übersicht, Graph, Reihenfolge) aktualisieren.
 
 ## Übersicht
-| Issue | Titel | Plan | Art |
-|---|---|---|---|
-| #3 | Headless/Command Line for AnyDistro | [03-tui-client.md](03-tui-client.md) | Feature |
-| #4 | Only-LAN-Verbindung | [04-lan-mode.md](04-lan-mode.md) | Feature (Netzwerk) |
-| #5 | TurboRepo? | [05-turborepo.md](05-turborepo.md) | Evaluierung |
-| #6 | Plugins als `.wsd` + Doppelklick-Installation | [06-wsd-plugin-package.md](06-wsd-plugin-package.md) | Feature (Plugins) |
-| #7 | Nur am PC nutzen (Rolle „Lokal“) | [07-local-role.md](07-local-role.md) | Feature |
-| #8 | Tray (mit Windows-Start) | [08-tray-autostart.md](08-tray-autostart.md) | Feature |
-| #9 | Ein Client, mehrere Hosts | [09-multi-host.md](09-multi-host.md) | Feature (Netzwerk) |
-| #10 | Link zum Bugs-Melden | [10-bug-report-link.md](10-bug-report-link.md) | Feature + Workflow |
-| #11 | Pre-Made Plugins (Sammel-Issue) | [11-premade-plugins.md](11-premade-plugins.md) | Feature (Plugins) |
-| #12 | PowerPoint (Sub-Issue von #11) | [12-powerpoint-plugin.md](12-powerpoint-plugin.md) | Plugin |
-| #13 | web/plugins (Galerie) | [13-plugin-gallery.md](13-plugin-gallery.md) | Web + App |
-| #14 + #19 | Web-Client + WebHID | [14-19-web-client.md](14-19-web-client.md) | Feature (bestehender Plan) |
-| #15 | Wiki (Hilfeseiten) | [15-wiki.md](15-wiki.md) | Doku |
-| #16 | Fix/Change (Sammel-Issue) | [16-fix-change.md](16-fix-change.md) | Sammel-Issue |
-| #17 | Host speichert Integrationsdaten (Sub-Issue von #16) | [17-integration-credentials.md](17-integration-credentials.md) | Fix |
-| #18 | Auswahlfelder statt JSON (Sub-Issue von #16) | [18-integration-pickers.md](18-integration-pickers.md) | Fix/Feature |
-| #23 + #24 | Live-Gerateliste + besseres Logging | [23-24-realtime-devices-logging.md](23-24-realtime-devices-logging.md) | Live-Status + Debug |
-| #25 | Client mit angeschlossenem Stream Deck | [25-client-physical-decks.md](25-client-physical-decks.md) | Feature (Deck/GUI) |
+| Aufgaben-Nr. | Issue | Titel | Plan | Art | Status |
+|---|---|---|---|---|---|
+| 1 | #3 | Headless/Command Line for AnyDistro | [03-tui-client.md](03-tui-client.md) | Feature | Nicht gemacht |
+| 2 | #4 | Only-LAN-Verbindung | [04-lan-mode.md](04-lan-mode.md) | Feature (Netzwerk) | Nicht gemacht |
+| 3 | #5 | TurboRepo? | [05-turborepo.md](05-turborepo.md) | Evaluierung | Nicht gemacht |
+| 4 | #6 | Plugins als `.wsd` + Doppelklick-Installation | [06-wsd-plugin-package.md](06-wsd-plugin-package.md) | Feature (Plugins) | Nicht gemacht |
+| 5 | #7 | Nur am PC nutzen (Rolle „Lokal“) | [07-local-role.md](07-local-role.md) | Feature | Nicht gemacht |
+| 6 | #8 | Tray (mit Windows-Start) | [08-tray-autostart.md](08-tray-autostart.md) | Feature | Nicht gemacht |
+| 7 | #9 | Ein Client, mehrere Hosts | [09-multi-host.md](09-multi-host.md) | Feature (Netzwerk) | Nicht gemacht |
+| 8 | #10 | Link zum Bugs-Melden | [10-bug-report-link.md](10-bug-report-link.md) | Feature + Workflow | Nicht gemacht |
+| 9 | #11 | Pre-Made Plugins (Sammel-Issue) | [11-premade-plugins.md](11-premade-plugins.md) | Feature (Plugins) | Nicht gemacht |
+| 10 | #12 | PowerPoint (Sub-Issue von #11) | [12-powerpoint-plugin.md](12-powerpoint-plugin.md) | Plugin | Nicht gemacht |
+| 11 | #13 | web/plugins (Galerie) | [13-plugin-gallery.md](13-plugin-gallery.md) | Web + App | Nicht gemacht |
+| 12 | #14 + #19 | Web-Client + WebHID | [14-19-web-client.md](14-19-web-client.md) | Feature (bestehender Plan) | Nicht gemacht |
+| 13 | #15 | Wiki (Hilfeseiten) | [15-wiki.md](15-wiki.md) | Doku | Nicht gemacht |
+| 14 | #16 | Fix/Change (Sammel-Issue) | [16-fix-change.md](16-fix-change.md) | Sammel-Issue | Nicht gemacht |
+| 15 | #17 | Host speichert Integrationsdaten (Sub-Issue von #16) | [17-integration-credentials.md](17-integration-credentials.md) | Fix | Nicht gemacht |
+| 16 | #18 | Auswahlfelder statt JSON (Sub-Issue von #16) | [18-integration-pickers.md](18-integration-pickers.md) | Fix/Feature | Nicht gemacht |
+| 17 | #23 + #24 | Live-Gerateliste + besseres Logging | [23-24-realtime-devices-logging.md](23-24-realtime-devices-logging.md) | Live-Status + Debug | Nicht gemacht |
+| 18 | #25 | Client mit angeschlossenem Stream Deck | [25-client-physical-decks.md](25-client-physical-decks.md) | Feature (Deck/GUI) | Nicht gemacht |
 
 Ohne Plan (bewusst ignoriert):
 - **#1 Zukunfts Ideen** – nur Sammel-Issue für Ideen.
