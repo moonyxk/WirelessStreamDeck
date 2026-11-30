@@ -36,6 +36,9 @@ export default function RootLayout({
         <footer className="site-footer">
           <span>Open Source · MIT OR Apache-2.0</span>
           <span>Windows · Linux · macOS · Raspberry Pi</span>
+          <a href="https://github.com/moonyxk/WirelessStreamDeck/issues/new?template=bug_report.yml">
+            Fehler melden
+          </a>
         </footer>
       </body>
     </html>
