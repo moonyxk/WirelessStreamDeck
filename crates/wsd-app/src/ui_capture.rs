@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use egui_kittest::Harness;
 use fastframe_dirs::Dirs;
+use wsd_core::KeyState;
 
 use super::*;
 
@@ -161,6 +162,7 @@ pub(super) fn populate_sample(app: &mut WirelessStreamDeckApp) {
         },
     );
     timer.appearance.live_status = Some("timer".into());
+    timer.appearance.title_position = TextPosition::Top;
     page.keys.insert(5, timer);
     let mut clock = key("", "clock", [24, 30, 42], Action::None);
     clock.appearance.live_status = Some("clock".into());
@@ -234,7 +236,7 @@ pub(super) fn populate_sample(app: &mut WirelessStreamDeckApp) {
     ] {
         app.audit_log.push_back(line.into());
     }
-    app.notify(Tone::Neutral, "KeyDown(0)");
+    app.notify(Tone::Neutral, "Scene \u{2192} OBS \u{b7} switch to Camera");
     app.notify(Tone::Warning, "Spotify: token expired \u{2014} reconnect");
     app.notify(Tone::Connected, "Go live \u{2192} OBS \u{b7} start stream");
     app.render_dirty = true;
@@ -269,6 +271,16 @@ fn scenarios() -> Vec<Scenario> {
                 populate_sample(app);
                 app.settings.virtual_model = DeckModel::Plus;
                 app.selected_key = Some(0);
+                app.selected_control = Some(editor::PlusControl::Dial(0));
+            },
+        },
+        Scenario {
+            name: "editor-delete",
+            role: Some(AppRole::Host),
+            setup: |app| {
+                populate_sample(app);
+                app.selected_key = Some(4);
+                app.pending_delete = Some(editor::DeleteTarget::Key(4));
             },
         },
         Scenario {

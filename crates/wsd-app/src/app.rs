@@ -21,9 +21,8 @@ use wsd_actions::{
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
-    DeckModel, DeviceId, Dial, DisplayCommand, HttpMethod, IntegrationOperation, Key,
-    KeyAppearance, KeyState, MediaCommand, Page, PageId, Profile, ProfileId, Rev, Shell,
-    SystemCommand, TextPosition, Touchstrip, TouchstripSegment,
+    DeckModel, DeviceId, DisplayCommand, HttpMethod, IntegrationOperation, Key, KeyAppearance,
+    MediaCommand, Page, PageId, Profile, ProfileId, Rev, Shell, SystemCommand, TextPosition,
 };
 use wsd_deck::{DeckDevice, DeckEvent, KeyMedia, Renderer, VirtualDeck};
 use wsd_net::{
@@ -34,14 +33,15 @@ use wsd_net::{
 use crate::i18n::{Locale, text};
 use crate::network::{NetworkUpdate, NetworkWorker};
 use crate::settings::{AppPaths, AppRole, AppSettings, ThemePreference, media_extension};
-use crate::theme::Tone;
+use crate::theme::{self, Tone, space};
 use crate::update::{AvailableUpdate, UpdateEvent, UpdateWorker};
+use crate::widgets::{self, Field, IconBtn};
 
+mod editor;
 mod shell;
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 const MAX_EVENTS: usize = 80;
-const DRAG_KEY: &str = "wireless-stream-deck-drag-key";
 
 #[derive(Clone, Debug)]
 pub enum AppSignal {
@@ -82,6 +82,10 @@ pub struct WirelessStreamDeckApp {
     config: Config,
     active_page: PageId,
     selected_key: Option<u8>,
+    selected_control: Option<editor::PlusControl>,
+    pending_delete: Option<editor::DeleteTarget>,
+    renaming_page: Option<String>,
+    virtual_pressed: Option<u8>,
     screen: Screen,
     renderer: Renderer,
     virtual_deck: VirtualDeck,
@@ -295,6 +299,10 @@ impl WirelessStreamDeckApp {
             config,
             active_page,
             selected_key: None,
+            selected_control: None,
+            pending_delete: None,
+            renaming_page: None,
+            virtual_pressed: None,
             screen,
             renderer,
             virtual_deck,
@@ -2943,428 +2951,10 @@ impl WirelessStreamDeckApp {
             self.active_page = profile.home;
         }
         self.selected_key = None;
+        self.selected_control = None;
+        self.renaming_page = None;
+        self.virtual_pressed = None;
         self.render_dirty = true;
-    }
-
-    fn show_editor(&mut self, ui: &mut egui::Ui) {
-        self.ensure_selection();
-        ui.columns(3, |columns| {
-            egui::ScrollArea::vertical()
-                .id_salt("editor-navigation")
-                .show(&mut columns[0], |ui| self.show_navigation(ui));
-            egui::ScrollArea::vertical()
-                .id_salt("editor-page")
-                .show(&mut columns[1], |ui| {
-                    self.show_key_grid(ui, true);
-                    self.show_plus_editor(ui);
-                });
-            egui::ScrollArea::vertical()
-                .id_salt("editor-inspector")
-                .show(&mut columns[2], |ui| self.show_inspector(ui));
-        });
-    }
-
-    fn show_navigation(&mut self, ui: &mut egui::Ui) {
-        ui.heading(self.t("Profiles"));
-        let profiles = self
-            .config
-            .profiles
-            .iter()
-            .map(|profile| (profile.id, profile.name.clone()))
-            .collect::<Vec<_>>();
-        let active_name = profiles
-            .iter()
-            .find(|(id, _)| *id == self.config.active_profile)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| self.t("Profile"));
-        egui::ComboBox::from_id_salt("profile-selector")
-            .selected_text(active_name)
-            .show_ui(ui, |ui| {
-                for (id, name) in profiles {
-                    if ui
-                        .selectable_label(id == self.config.active_profile, name)
-                        .clicked()
-                    {
-                        self.config.active_profile = id;
-                        self.set_page_from_profile();
-                    }
-                }
-            });
-        ui.horizontal(|ui| {
-            if ui.button(self.t("Add profile")).clicked() {
-                let profile = Profile::new("Profile", DeviceId::from("local-editor"));
-                self.active_page = profile.home;
-                self.config.active_profile = profile.id;
-                self.config.profiles.push(profile);
-                self.selected_key = None;
-                self.mark_config_dirty();
-            }
-            if self.config.profiles.len() > 1 && ui.button("−").clicked() {
-                let active = self.config.active_profile;
-                self.config.profiles.retain(|profile| profile.id != active);
-                self.config.active_profile = self.config.profiles[0].id;
-                self.set_page_from_profile();
-                self.mark_config_dirty();
-            }
-        });
-
-        if let Some(profile) = self.current_profile_mut() {
-            let changed = ui.text_edit_singleline(&mut profile.name).changed();
-            if changed {
-                touch_revision(&mut profile.rev);
-                self.mark_config_dirty();
-            }
-        }
-
-        ui.add_space(18.0);
-        ui.heading(self.t("Pages"));
-        let pages = self
-            .current_profile()
-            .map(|profile| {
-                profile
-                    .pages
-                    .iter()
-                    .map(|page| (page.id, page.name.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let page_name = pages
-            .iter()
-            .find(|(id, _)| *id == self.active_page)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| self.t("Page"));
-        egui::ComboBox::from_id_salt("page-selector")
-            .selected_text(page_name)
-            .show_ui(ui, |ui| {
-                for (id, name) in pages {
-                    if ui.selectable_label(id == self.active_page, name).clicked() {
-                        self.active_page = id;
-                        self.selected_key = None;
-                        self.render_dirty = true;
-                    }
-                }
-            });
-        ui.horizontal(|ui| {
-            if ui.button(self.t("Add page")).clicked() {
-                let page_id = {
-                    let page = Page::new("Page", DeviceId::from("local-editor"));
-                    let page_id = page.id;
-                    if let Some(profile) = self.current_profile_mut() {
-                        profile.pages.push(page);
-                        touch_revision(&mut profile.rev);
-                    }
-                    page_id
-                };
-                self.active_page = page_id;
-                self.selected_key = None;
-                self.mark_config_dirty();
-            }
-            let can_remove = self
-                .current_profile()
-                .is_some_and(|profile| profile.pages.len() > 1);
-            if can_remove && ui.button("−").clicked() {
-                let active = self.active_page;
-                let mut next_page = None;
-                if let Some(profile) = self.current_profile_mut() {
-                    profile.pages.retain(|page| page.id != active);
-                    if profile.home == active {
-                        profile.home = profile.pages[0].id;
-                    }
-                    next_page = Some(profile.home);
-                    touch_revision(&mut profile.rev);
-                }
-                if let Some(next_page) = next_page {
-                    self.active_page = next_page;
-                }
-                self.selected_key = None;
-                self.mark_config_dirty();
-            }
-        });
-
-        if let Some(page) = self.current_page_mut() {
-            let changed = ui.text_edit_singleline(&mut page.name).changed();
-            if changed {
-                touch_revision(&mut page.rev);
-                self.mark_config_dirty();
-            }
-        }
-    }
-
-    fn show_key_grid(&mut self, ui: &mut egui::Ui, editable: bool) {
-        let layout = self.virtual_deck.layout().clone();
-        ui.heading(format!(
-            "{} – {}",
-            self.t("Page"),
-            self.current_page().map_or("", |page| page.name.as_str())
-        ));
-        ui.label(self.t("Drag keys to reorder them"));
-        let mut target = None;
-        for row in 0..layout.rows {
-            ui.horizontal(|ui| {
-                for column in 0..layout.columns {
-                    let key = row * layout.columns + column;
-                    let texture = self.textures.get(&key).cloned();
-                    let sense = if editable {
-                        egui::Sense::click_and_drag()
-                    } else {
-                        egui::Sense::click()
-                    };
-                    let (rect, response) = ui.allocate_exact_size(egui::vec2(82.0, 82.0), sense);
-                    ui.painter().rect_filled(
-                        rect,
-                        8.0,
-                        if self.selected_key == Some(key) {
-                            ui.visuals().selection.bg_fill
-                        } else {
-                            ui.visuals().widgets.inactive.bg_fill
-                        },
-                    );
-                    if let Some(texture) = texture {
-                        ui.painter().image(
-                            texture.id(),
-                            rect.shrink(4.0),
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    } else {
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            key + 1,
-                            egui::FontId::proportional(18.0),
-                            ui.visuals().text_color(),
-                        );
-                    }
-                    if self.selected_key == Some(key) {
-                        ui.painter().rect_stroke(
-                            rect,
-                            8.0,
-                            egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-
-                    if response.clicked() {
-                        if editable {
-                            self.selected_key = Some(key);
-                        } else {
-                            self.push_virtual_event(DeckEvent::KeyDown(key));
-                            self.push_virtual_event(DeckEvent::KeyUp(key));
-                        }
-                    }
-                    if editable && response.drag_started() {
-                        ui.memory_mut(|memory| {
-                            memory.data.insert_temp(egui::Id::unique(DRAG_KEY), key)
-                        });
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                    }
-                    if editable && response.dragged() {
-                        ui.ctx().request_repaint();
-                    }
-                    if editable
-                        && response.hovered()
-                        && ui.input(|input| input.pointer.any_released())
-                    {
-                        let source = ui.memory_mut(|memory| {
-                            memory.data.remove_temp::<u8>(egui::Id::unique(DRAG_KEY))
-                        });
-                        if let Some(source) = source {
-                            target = Some((source, key));
-                        }
-                    }
-                }
-            });
-        }
-        if editable && let Some((source, target)) = target {
-            self.reorder_keys(source, target);
-        }
-    }
-
-    fn show_plus_editor(&mut self, ui: &mut egui::Ui) {
-        let layout = self.virtual_deck.layout().clone();
-        if layout.dial_count == 0 && !layout.has_touchstrip {
-            return;
-        }
-        let locale = self.settings.locale;
-        let translate = |source: &'static str| text(locale, source);
-        let plugins = self
-            .plugin_worker
-            .as_ref()
-            .map(|worker| worker.descriptors().to_vec())
-            .unwrap_or_default();
-        let profiles = self
-            .config
-            .profiles
-            .iter()
-            .map(|profile| (profile.id, profile.name.clone()))
-            .collect::<Vec<_>>();
-        let pages = self
-            .current_profile()
-            .map(|profile| {
-                profile
-                    .pages
-                    .iter()
-                    .map(|page| (page.id, page.name.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let editor_context = ActionEditorContext {
-            locale,
-            plugins: &plugins,
-            profiles: &profiles,
-            pages: &pages,
-            depth: 0,
-        };
-        let mut changed = false;
-        let Some(page) = self.current_page_mut() else {
-            return;
-        };
-        ui.separator();
-        ui.heading(translate("Stream Deck + controls"));
-        let mut remove_dial = None;
-        for index in 0..layout.dial_count {
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.strong(format!("{} {}", translate("Dial"), index + 1));
-                    if page.dials.contains_key(&index) && ui.button("−").clicked() {
-                        remove_dial = Some(index);
-                    }
-                });
-                if let Some(dial) = page.dials.get_mut(&index) {
-                    let mut dial_changed = edit_key_appearance(
-                        ui,
-                        &mut dial.appearance,
-                        locale,
-                        &format!("dial-{index}-appearance"),
-                    );
-                    dial_changed |= edit_optional_action(
-                        ui,
-                        &mut dial.turn_left,
-                        &format!("dial-{index}-left"),
-                        translate("Turn left"),
-                        editor_context,
-                    );
-                    dial_changed |= edit_optional_action(
-                        ui,
-                        &mut dial.turn_right,
-                        &format!("dial-{index}-right"),
-                        translate("Turn right"),
-                        editor_context,
-                    );
-                    dial_changed |= edit_optional_action(
-                        ui,
-                        &mut dial.press,
-                        &format!("dial-{index}-press"),
-                        translate("Press"),
-                        editor_context,
-                    );
-                    if dial_changed {
-                        touch_revision(&mut dial.rev);
-                    }
-                    changed |= dial_changed;
-                } else if ui.button(translate("Add dial")).clicked() {
-                    page.dials.insert(
-                        index,
-                        Dial {
-                            rev: Rev::new(
-                                1,
-                                OffsetDateTime::now_utc(),
-                                DeviceId::from("local-editor"),
-                            ),
-                            ..Dial::default()
-                        },
-                    );
-                    changed = true;
-                }
-            });
-        }
-        if let Some(index) = remove_dial {
-            page.dials.remove(&index);
-            changed = true;
-        }
-
-        if layout.has_touchstrip {
-            let mut remove_strip = false;
-            let mut remove_segment = None;
-            if let Some(strip) = page.touchstrip.as_mut() {
-                let mut strip_changed = false;
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(translate("Touchstrip"));
-                        if ui.button("−").clicked() {
-                            remove_strip = true;
-                        }
-                    });
-                    strip_changed |= edit_optional_action(
-                        ui,
-                        &mut strip.swipe_left,
-                        "touchstrip-swipe-left",
-                        translate("Swipe left"),
-                        editor_context,
-                    );
-                    strip_changed |= edit_optional_action(
-                        ui,
-                        &mut strip.swipe_right,
-                        "touchstrip-swipe-right",
-                        translate("Swipe right"),
-                        editor_context,
-                    );
-                    let segment_count = strip.segments.len();
-                    for (index, segment) in strip.segments.iter_mut().enumerate() {
-                        ui.group(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(format!("{} {}", translate("Segment"), index + 1));
-                                if segment_count > 1 && ui.button("−").clicked() {
-                                    remove_segment = Some(index);
-                                }
-                            });
-                            strip_changed |= edit_key_appearance(
-                                ui,
-                                &mut segment.appearance,
-                                locale,
-                                &format!("touchstrip-{index}-appearance"),
-                            );
-                            strip_changed |= edit_optional_action(
-                                ui,
-                                &mut segment.tap,
-                                &format!("touchstrip-{index}-tap"),
-                                translate("Tap"),
-                                editor_context,
-                            );
-                        });
-                    }
-                    if let Some(index) = remove_segment {
-                        strip.segments.remove(index);
-                        strip_changed = true;
-                    }
-                    if ui.button(translate("Add segment")).clicked() {
-                        strip.segments.push(TouchstripSegment::default());
-                        strip_changed = true;
-                    }
-                    if strip_changed {
-                        touch_revision(&mut strip.rev);
-                    }
-                });
-                changed |= strip_changed;
-            } else if ui.button(translate("Add touchstrip")).clicked() {
-                page.touchstrip = Some(Touchstrip {
-                    segments: vec![TouchstripSegment::default()],
-                    rev: Rev::new(1, OffsetDateTime::now_utc(), DeviceId::from("local-editor")),
-                    ..Touchstrip::default()
-                });
-                changed = true;
-            }
-            if remove_strip {
-                page.touchstrip = None;
-                changed = true;
-            }
-        }
-        if changed {
-            touch_revision(&mut page.rev);
-        }
-        if changed {
-            self.mark_config_dirty();
-        }
     }
 
     fn reorder_keys(&mut self, source: u8, target: u8) {
@@ -3387,212 +2977,9 @@ impl WirelessStreamDeckApp {
         self.mark_config_dirty();
     }
 
-    fn show_inspector(&mut self, ui: &mut egui::Ui) {
-        let Some(key_index) = self.selected_key else {
-            ui.heading(self.t("Key"));
-            ui.label(self.t("No key selected"));
-            return;
-        };
-        ui.heading(format!("{} {}", self.t("Key"), key_index + 1));
-        let is_present = self
-            .current_page()
-            .is_some_and(|page| page.keys.contains_key(&key_index));
-        if !is_present {
-            if ui.button(self.t("Action")).clicked() {
-                if let Some(page) = self.current_page_mut() {
-                    page.keys.insert(
-                        key_index,
-                        Key {
-                            rev: Rev::new(
-                                1,
-                                OffsetDateTime::now_utc(),
-                                DeviceId::from("local-editor"),
-                            ),
-                            ..Key::default()
-                        },
-                    );
-                    touch_revision(&mut page.rev);
-                }
-                self.mark_config_dirty();
-            }
-            return;
-        }
-
-        ui.heading(self.t("Appearance"));
-        let locale = self.settings.locale;
-        let drop_label = self.t("Drop PNG, JPEG, or GIF here");
-        let action_label = self.t("Action");
-        let toggle_states_label = self.t("Toggle states");
-        let state_label = self.t("State");
-        let plugins = self
-            .plugin_worker
-            .as_ref()
-            .map(|worker| worker.descriptors().to_vec())
-            .unwrap_or_default();
-        let profiles = self
-            .config
-            .profiles
-            .iter()
-            .map(|profile| (profile.id, profile.name.clone()))
-            .collect::<Vec<_>>();
-        let pages = self
-            .current_profile()
-            .map(|profile| {
-                profile
-                    .pages
-                    .iter()
-                    .map(|page| (page.id, page.name.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let editor_context = ActionEditorContext {
-            locale,
-            plugins: &plugins,
-            profiles: &profiles,
-            pages: &pages,
-            depth: 0,
-        };
-        let mut changed = false;
-        {
-            let Some(key) = self
-                .current_page_mut()
-                .and_then(|page| page.keys.get_mut(&key_index))
-            else {
-                return;
-            };
-            changed |= edit_key_appearance(ui, &mut key.appearance, locale, "key-appearance");
-            ui.label(drop_label);
-            ui.add_space(10.0);
-            ui.separator();
-            ui.heading(&action_label);
-            changed |= edit_action(ui, &mut key.action, "key-action", editor_context);
-            if changed && key.action == Action::Toggle && key.states.is_empty() {
-                let appearance = key.appearance.clone();
-                key.states = (0..2)
-                    .map(|index| KeyState {
-                        name: format!("State {}", index + 1),
-                        appearance: appearance.clone(),
-                        ..KeyState::default()
-                    })
-                    .collect();
-            }
-            if key.action == Action::Toggle {
-                ui.add_space(10.0);
-                ui.heading(&toggle_states_label);
-                let mut remove = None;
-                let state_count = key.states.len();
-                for (index, state) in key.states.iter_mut().enumerate() {
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{} {}", state_label, index + 1));
-                            changed |= ui.text_edit_singleline(&mut state.name).changed();
-                            if state_count > 1 && ui.button("−").clicked() {
-                                remove = Some(index);
-                            }
-                        });
-                        changed |= edit_key_appearance(
-                            ui,
-                            &mut state.appearance,
-                            locale,
-                            &format!("state-{index}-appearance"),
-                        );
-                        ui.label(&action_label);
-                        changed |= edit_action(
-                            ui,
-                            &mut state.action,
-                            &format!("state-{index}-action"),
-                            editor_context,
-                        );
-                    });
-                }
-                if let Some(index) = remove {
-                    key.states.remove(index);
-                    changed = true;
-                }
-                if ui.button("+ State").clicked() {
-                    key.states.push(KeyState {
-                        name: format!("State {}", key.states.len() + 1),
-                        appearance: key.appearance.clone(),
-                        ..KeyState::default()
-                    });
-                    changed = true;
-                }
-            }
-            if changed {
-                touch_revision(&mut key.rev);
-            }
-        }
-        if changed {
-            self.mark_config_dirty();
-        }
-    }
-
-    fn show_virtual_deck(&mut self, ui: &mut egui::Ui) {
-        self.show_key_grid(ui, false);
-        ui.add_space(8.0);
-        let layout = self.virtual_deck.layout().clone();
-        if layout.dial_count > 0 {
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    for dial in 0..layout.dial_count {
-                        if ui.button(format!("● {}", dial + 1)).clicked() {
-                            self.push_virtual_event(DeckEvent::DialDown(dial));
-                            self.push_virtual_event(DeckEvent::DialUp(dial));
-                        }
-                        if ui.button(format!("− {}", dial + 1)).clicked() {
-                            self.push_virtual_event(DeckEvent::DialRotate { dial, delta: -1 });
-                        }
-                        if ui.button(format!("+ {}", dial + 1)).clicked() {
-                            self.push_virtual_event(DeckEvent::DialRotate { dial, delta: 1 });
-                        }
-                    }
-                });
-            });
-        }
-        if let Some(size) = self.virtual_deck.touchstrip_size() {
-            let strip = ui.allocate_response(
-                egui::vec2(ui.available_width().min(520.0), 72.0),
-                egui::Sense::click(),
-            );
-            ui.painter()
-                .rect_filled(strip.rect, 6.0, ui.visuals().widgets.inactive.bg_fill);
-            if let Some(texture) = self.touchstrip_texture.as_ref() {
-                ui.painter().image(
-                    texture.id(),
-                    strip.rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-            } else {
-                ui.painter().text(
-                    strip.rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{}x{}", size.0, size.1),
-                    egui::FontId::monospace(13.0),
-                    ui.visuals().text_color(),
-                );
-            }
-            if let Some(position) = strip.interact_pointer_pos() {
-                let x =
-                    ((position.x - strip.rect.left()) / strip.rect.width() * size.0 as f32) as u16;
-                let y =
-                    ((position.y - strip.rect.top()) / strip.rect.height() * size.1 as f32) as u16;
-                if strip.clicked() {
-                    self.push_virtual_event(DeckEvent::TouchPress(wsd_deck::TouchCoordinates {
-                        x,
-                        y,
-                    }));
-                }
-            }
-        }
-    }
-
     fn push_virtual_event(&mut self, event: DeckEvent) {
-        match self.virtual_deck.push_event(event) {
-            Ok(()) => {
-                self.push_event_log(format!("{event:?}"));
-            }
-            Err(error) => self.startup_warning = Some(error.to_string()),
+        if let Err(error) = self.virtual_deck.push_event(event) {
+            self.startup_warning = Some(error.to_string());
         }
     }
 
@@ -4558,90 +3945,204 @@ enum ActionKind {
     Plugin,
 }
 
+const ACTION_KINDS: [ActionKind; 19] = [
+    ActionKind::None,
+    ActionKind::Hotkey,
+    ActionKind::Launch,
+    ActionKind::Url,
+    ActionKind::TypeText,
+    ActionKind::Media,
+    ActionKind::Multi,
+    ActionKind::OpenPage,
+    ActionKind::SwitchProfile,
+    ActionKind::Toggle,
+    ActionKind::Display,
+    ActionKind::System,
+    ActionKind::Shell,
+    ActionKind::Http,
+    ActionKind::Obs,
+    ActionKind::Spotify,
+    ActionKind::Twitch,
+    ActionKind::Discord,
+    ActionKind::Plugin,
+];
+
+fn action_kind_name(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::None => "None",
+        ActionKind::Hotkey => "Hotkey",
+        ActionKind::Launch => "Program",
+        ActionKind::Url => "URL",
+        ActionKind::TypeText => "Text",
+        ActionKind::Media => "Media",
+        ActionKind::Multi => "Multi",
+        ActionKind::OpenPage => "Open page",
+        ActionKind::SwitchProfile => "Switch profile",
+        ActionKind::Toggle => "Toggle",
+        ActionKind::Display => "Display",
+        ActionKind::System => "System",
+        ActionKind::Shell => "Shell",
+        ActionKind::Http => "HTTP",
+        ActionKind::Obs => "OBS",
+        ActionKind::Spotify => "Spotify",
+        ActionKind::Twitch => "Twitch",
+        ActionKind::Discord => "Discord",
+        ActionKind::Plugin => "Plugin",
+    }
+}
+
+fn action_kind_description(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::None => "Does nothing when pressed.",
+        ActionKind::Hotkey => "Sends a keyboard shortcut to the focused app.",
+        ActionKind::Launch => "Starts a program.",
+        ActionKind::Url => "Opens a web address.",
+        ActionKind::TypeText => "Types text into the focused app.",
+        ActionKind::Media => "Controls media playback and volume.",
+        ActionKind::Multi => "Runs several actions one after another.",
+        ActionKind::OpenPage => "Shows another page of this profile.",
+        ActionKind::SwitchProfile => "Switches the deck to another profile.",
+        ActionKind::Toggle => "Cycles through states, each with its own look and action.",
+        ActionKind::Display => "Shows a stopwatch, timer, or counter on the key.",
+        ActionKind::System => "Locks, sleeps, or controls audio and windows.",
+        ActionKind::Shell => "Runs a shell command.",
+        ActionKind::Http => "Sends an HTTP request.",
+        ActionKind::Obs => "Controls OBS Studio.",
+        ActionKind::Spotify => "Controls Spotify playback.",
+        ActionKind::Twitch => "Runs a Twitch action.",
+        ActionKind::Discord => "Controls Discord voice.",
+        ActionKind::Plugin => "Runs an action from an installed plugin.",
+    }
+}
+
+/// Edits title, layout, icon, and colors. `live_status` also shows the live status field.
 fn edit_key_appearance(
     ui: &mut egui::Ui,
     appearance: &mut KeyAppearance,
     locale: Locale,
     editor_id: &str,
+    live_status: bool,
 ) -> bool {
     ui.push_id(editor_id, |ui| {
         let mut changed = false;
         let translate = |source: &'static str| text(locale, source);
-        changed |= ui.text_edit_singleline(&mut appearance.title).changed();
-        changed |= ui
-            .add(
-                egui::DragValue::new(&mut appearance.title_size)
-                    .range(8..=32)
-                    .suffix(" px"),
-            )
-            .changed();
+        ui.spacing_mut().item_spacing.y = space::M;
+        changed |= widgets::text_field(
+            ui,
+            &translate("Title"),
+            &mut appearance.title,
+            &translate("No title"),
+        )
+        .changed();
         ui.horizontal(|ui| {
-            for (position, label) in [
-                (TextPosition::Top, "↑"),
-                (TextPosition::Center, "•"),
-                (TextPosition::Bottom, "↓"),
-            ] {
-                if ui
-                    .selectable_label(appearance.title_position == position, label)
-                    .clicked()
-                {
-                    appearance.title_position = position;
-                    changed = true;
-                }
-            }
+            ui.spacing_mut().item_spacing.x = space::M;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = space::XS;
+                ui.label(widgets::meta(ui, translate("Title position")));
+                changed |= widgets::segmented(
+                    ui,
+                    &mut appearance.title_position,
+                    &[
+                        (TextPosition::Top, translate("Top")),
+                        (TextPosition::Center, translate("Middle")),
+                        (TextPosition::Bottom, translate("Bottom")),
+                    ],
+                );
+            });
+            changed |= Field::new(&translate("Size"))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut appearance.title_size)
+                            .range(8..=32)
+                            .suffix(" px"),
+                    )
+                })
+                .changed();
         });
         let none = translate("None");
         let selected_icon = appearance.icon.clone().unwrap_or_else(|| none.clone());
-        egui::ComboBox::from_id_salt("icon")
-            .selected_text(selected_icon)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(appearance.icon.is_none(), &none)
-                    .clicked()
-                {
-                    appearance.icon = None;
-                    changed = true;
-                }
-                for (icon, _) in fastframe_icons::lucide::ALL {
+        Field::new(&translate("Icon")).show(ui, |ui| {
+            let width = ui.available_width();
+            egui::ComboBox::from_id_salt("icon")
+                .selected_text(selected_icon)
+                .width(width)
+                .height(280.0)
+                .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(appearance.icon.as_deref() == Some(*icon), *icon)
+                        .selectable_label(appearance.icon.is_none(), &none)
                         .clicked()
                     {
-                        appearance.icon = Some((*icon).into());
+                        appearance.icon = None;
                         changed = true;
                     }
-                }
-            });
-        let mut live_status = appearance.live_status.clone().unwrap_or_default();
-        if ui
-            .text_edit_singleline(&mut live_status)
-            .on_hover_text(translate("Live status (clock/date/timer/counter)"))
-            .changed()
-        {
-            appearance.live_status = (!live_status.trim().is_empty()).then_some(live_status);
-            changed = true;
+                    for (icon, _) in fastframe_icons::lucide::ALL {
+                        if ui
+                            .selectable_label(appearance.icon.as_deref() == Some(*icon), *icon)
+                            .clicked()
+                        {
+                            appearance.icon = Some((*icon).into());
+                            changed = true;
+                        }
+                    }
+                })
+                .response
+        });
+        if live_status {
+            changed |= edit_live_status(ui, appearance, locale);
         }
         ui.horizontal(|ui| {
-            ui.label(translate("Text color"));
-            changed |= edit_core_color(ui, &mut appearance.text_color);
-            ui.label(translate("Background"));
-            changed |= edit_core_color(ui, &mut appearance.background);
+            ui.spacing_mut().item_spacing.x = space::L;
+            Field::new(&translate("Text color")).show(ui, |ui| {
+                let response = edit_core_color(ui, &mut appearance.text_color);
+                changed |= response.changed();
+                response
+            });
+            Field::new(&translate("Background")).show(ui, |ui| {
+                let response = edit_core_color(ui, &mut appearance.background);
+                changed |= response.changed();
+                response
+            });
+            ui.vertical(|ui| {
+                ui.add_space(theme::text::META + space::XS + 4.0);
+                changed |= ui
+                    .checkbox(&mut appearance.outline, translate("Outline"))
+                    .changed();
+            });
         });
-        changed |= ui
-            .checkbox(&mut appearance.outline, translate("Outline"))
-            .changed();
         changed
     })
     .inner
 }
 
-fn edit_core_color(ui: &mut egui::Ui, color: &mut wsd_core::Color) -> bool {
-    let mut displayed = egui::Color32::from_rgba_unmultiplied(color.r, color.g, color.b, color.a);
-    if !ui.color_edit_button_srgba(&mut displayed).changed() {
+fn edit_live_status(ui: &mut egui::Ui, appearance: &mut KeyAppearance, locale: Locale) -> bool {
+    let translate = |source: &'static str| text(locale, source);
+    let mut live_status = appearance.live_status.clone().unwrap_or_default();
+    let response = Field::new(&translate("Live status"))
+        .hint(&translate(
+            "Shown on the key instead of the title. Supports clock, date, timer, and counter.",
+        ))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut live_status)
+                    .hint_text(translate("None"))
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    if !response.changed() {
         return false;
     }
-    [color.r, color.g, color.b, color.a] = displayed.to_array();
+    appearance.live_status = (!live_status.trim().is_empty()).then_some(live_status);
     true
+}
+
+fn edit_core_color(ui: &mut egui::Ui, color: &mut wsd_core::Color) -> egui::Response {
+    let mut displayed = egui::Color32::from_rgba_unmultiplied(color.r, color.g, color.b, color.a);
+    let mut response = ui.color_edit_button_srgba(&mut displayed);
+    if response.changed() {
+        [color.r, color.g, color.b, color.a] = displayed.to_array();
+        response.mark_changed();
+    }
+    response
 }
 
 fn action_kind(action: &Action) -> ActionKind {
@@ -4778,80 +4279,30 @@ fn edit_action_inner(
     } = context;
     let translate = |source: &'static str| text(locale, source);
     let mut changed = false;
+    ui.spacing_mut().item_spacing.y = space::M;
     let mut kind = action_kind(action);
-    egui::ComboBox::from_id_salt("action-kind")
-        .selected_text(match kind {
-            ActionKind::None => translate("None"),
-            ActionKind::Hotkey => translate("Hotkey"),
-            ActionKind::Launch => translate("Program"),
-            ActionKind::Url => translate("URL"),
-            ActionKind::TypeText => translate("Text"),
-            ActionKind::Media => translate("Media"),
-            ActionKind::Multi => "Multi".into(),
-            ActionKind::OpenPage => translate("Open page"),
-            ActionKind::SwitchProfile => translate("Switch profile"),
-            ActionKind::Toggle => translate("Toggle"),
-            ActionKind::Display => translate("Display"),
-            ActionKind::System => translate("System"),
-            ActionKind::Shell => translate("Shell"),
-            ActionKind::Http => translate("HTTP"),
-            ActionKind::Obs => "OBS".into(),
-            ActionKind::Spotify => "Spotify".into(),
-            ActionKind::Twitch => "Twitch".into(),
-            ActionKind::Discord => "Discord".into(),
-            ActionKind::Plugin => translate("Plugin"),
-        })
-        .show_ui(ui, |ui| {
-            for choice in [
-                ActionKind::None,
-                ActionKind::Hotkey,
-                ActionKind::Launch,
-                ActionKind::Url,
-                ActionKind::TypeText,
-                ActionKind::Media,
-                ActionKind::Multi,
-                ActionKind::OpenPage,
-                ActionKind::SwitchProfile,
-                ActionKind::Toggle,
-                ActionKind::Display,
-                ActionKind::System,
-                ActionKind::Shell,
-                ActionKind::Http,
-                ActionKind::Obs,
-                ActionKind::Spotify,
-                ActionKind::Twitch,
-                ActionKind::Discord,
-                ActionKind::Plugin,
-            ] {
-                let label = match choice {
-                    ActionKind::None => "None",
-                    ActionKind::Hotkey => "Hotkey",
-                    ActionKind::Launch => "Program",
-                    ActionKind::Url => "URL",
-                    ActionKind::TypeText => "Text",
-                    ActionKind::Media => "Media",
-                    ActionKind::Multi => "Multi",
-                    ActionKind::OpenPage => "Open page",
-                    ActionKind::SwitchProfile => "Switch profile",
-                    ActionKind::Toggle => "Toggle",
-                    ActionKind::Display => "Display",
-                    ActionKind::System => "System",
-                    ActionKind::Shell => "Shell",
-                    ActionKind::Http => "HTTP",
-                    ActionKind::Obs => "OBS",
-                    ActionKind::Spotify => "Spotify",
-                    ActionKind::Twitch => "Twitch",
-                    ActionKind::Discord => "Discord",
-                    ActionKind::Plugin => "Plugin",
-                };
-                if ui
-                    .selectable_label(kind == choice, translate(label))
-                    .clicked()
-                {
-                    kind = choice;
-                    changed = true;
-                }
-            }
+    let kinds = ACTION_KINDS
+        .iter()
+        .map(|kind| (*kind, translate(action_kind_name(*kind))))
+        .collect::<Vec<_>>();
+    Field::new(&translate("Type"))
+        .hint(&translate(action_kind_description(kind)))
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            let response = egui::ComboBox::from_id_salt("action-kind")
+                .selected_text(translate(action_kind_name(kind)))
+                .width(width)
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    for (choice, label) in &kinds {
+                        if ui.selectable_label(kind == *choice, label).clicked() && kind != *choice
+                        {
+                            kind = *choice;
+                            changed = true;
+                        }
+                    }
+                });
+            response.response
         });
     if changed {
         *action = default_action(kind, profiles, pages);
@@ -4860,183 +4311,175 @@ fn edit_action_inner(
     match action {
         Action::Hotkey { keys, hold } => {
             let mut value = keys.join("+");
-            changed |= ui
-                .text_edit_singleline(&mut value)
-                .on_hover_text(translate("Hotkey"))
-                .changed();
-            if changed {
+            if Field::new(&translate("Shortcut"))
+                .hint(&translate(
+                    "Separate keys with +, for example Ctrl+Shift+M.",
+                ))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut value)
+                            .hint_text("Ctrl+Shift+M")
+                            .desired_width(f32::INFINITY),
+                    )
+                })
+                .changed()
+            {
                 *keys = value
                     .split('+')
                     .map(str::trim)
                     .filter(|key| !key.is_empty())
                     .map(str::to_owned)
                     .collect();
+                changed = true;
             }
-            changed |= ui.checkbox(hold, "Hold").changed();
+            changed |= ui
+                .checkbox(hold, translate("Hold while the key is pressed"))
+                .changed();
         }
         Action::Launch {
             path,
             arguments,
             working_directory,
         } => {
-            ui.label(translate("Path"));
-            changed |= ui.text_edit_singleline(path).changed();
-            changed |= edit_string_list(ui, arguments, translate("Program arguments JSON array"));
+            changed |=
+                widgets::text_field(ui, &translate("Path"), path, "C:\\Program Files\\…").changed();
+            changed |= edit_json(
+                ui,
+                "launch-arguments",
+                &translate("Arguments"),
+                &translate("JSON array, for example [\"--profile\", \"work\"]"),
+                arguments,
+            );
             let mut directory = working_directory.clone().unwrap_or_default();
-            if ui.text_edit_singleline(&mut directory).changed() {
+            if widgets::text_field(
+                ui,
+                &translate("Working folder"),
+                &mut directory,
+                &translate("Optional"),
+            )
+            .changed()
+            {
                 *working_directory = (!directory.is_empty()).then_some(directory);
                 changed = true;
             }
         }
         Action::Url { url, browser } => {
-            changed |= ui.text_edit_singleline(url).changed();
+            changed |= widgets::text_field(ui, &translate("Address"), url, "https://").changed();
             let mut browser_text = browser.clone().unwrap_or_default();
-            if ui
-                .text_edit_singleline(&mut browser_text)
-                .on_hover_text(translate("Optional browser"))
-                .changed()
+            if widgets::text_field(
+                ui,
+                &translate("Browser"),
+                &mut browser_text,
+                &translate("Default browser"),
+            )
+            .changed()
             {
                 *browser = (!browser_text.trim().is_empty()).then_some(browser_text);
                 changed = true;
             }
         }
         Action::TypeText {
-            text,
+            text: typed,
             character_delay_ms,
             press_enter,
         } => {
-            changed |= ui.text_edit_multiline(text).changed();
-            changed |= ui
-                .add(egui::DragValue::new(character_delay_ms).suffix(" ms"))
+            changed |= Field::new(&translate("Text"))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(typed)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    )
+                })
                 .changed();
-            changed |= ui.checkbox(press_enter, "Enter").changed();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::L;
+                changed |= Field::new(&translate("Delay per character"))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::DragValue::new(character_delay_ms)
+                                .range(0..=1_000)
+                                .suffix(" ms"),
+                        )
+                    })
+                    .changed();
+                ui.vertical(|ui| {
+                    ui.add_space(theme::text::META + space::XS + 4.0);
+                    changed |= ui
+                        .checkbox(press_enter, translate("Press Enter after"))
+                        .changed();
+                });
+            });
         }
         Action::Media { command } => {
-            changed |= egui::ComboBox::from_id_salt("media-command")
-                .selected_text(format!("{command:?}"))
-                .show_ui(ui, |ui| {
-                    [
-                        MediaCommand::PlayPause,
-                        MediaCommand::Next,
-                        MediaCommand::Previous,
-                        MediaCommand::Stop,
-                        MediaCommand::VolumeUp,
-                        MediaCommand::VolumeDown,
-                        MediaCommand::Mute,
-                    ]
-                    .into_iter()
-                    .any(|candidate| {
-                        ui.selectable_value(command, candidate, format!("{candidate:?}"))
-                            .clicked()
-                    })
-                })
-                .inner
-                .unwrap_or(false);
+            let options = [
+                (MediaCommand::PlayPause, translate("Play or pause")),
+                (MediaCommand::Next, translate("Next track")),
+                (MediaCommand::Previous, translate("Previous track")),
+                (MediaCommand::Stop, translate("Stop")),
+                (MediaCommand::VolumeUp, translate("Volume up")),
+                (MediaCommand::VolumeDown, translate("Volume down")),
+                (MediaCommand::Mute, translate("Mute")),
+            ];
+            changed |= widgets::select(
+                ui,
+                "media-command",
+                &translate("Command"),
+                command,
+                &options,
+            );
         }
         Action::Multi { steps } => {
             if depth < 4 {
-                let mut remove = None;
-                for (index, step) in steps.iter_mut().enumerate() {
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{} {}", translate("Step"), index + 1));
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut step.delay_after_ms)
-                                        .range(0..=60_000)
-                                        .suffix(" ms"),
-                                )
-                                .changed();
-                            if ui.button("−").clicked() {
-                                remove = Some(index);
-                            }
-                        });
-                        changed |= edit_action(
-                            ui,
-                            &mut step.action,
-                            &format!("step-{depth}-{index}"),
-                            ActionEditorContext {
-                                depth: depth + 1,
-                                ..context
-                            },
-                        );
-                    });
-                }
-                if let Some(index) = remove {
-                    steps.remove(index);
-                    changed = true;
-                }
-                if ui.button("+ Multi").clicked() {
-                    steps.push(ActionStep::default());
-                    changed = true;
-                }
+                changed |= edit_steps(ui, steps, context);
             } else {
-                ui.colored_label(
-                    egui::Color32::YELLOW,
-                    translate("Nested action depth limit reached"),
+                widgets::inline_error(
+                    ui,
+                    &translate("Steps can be nested at most four levels deep."),
                 );
             }
         }
         Action::OpenPage { page } => {
-            let selected = pages
+            let options = pages
                 .iter()
-                .find(|(id, _)| id == page)
-                .map_or_else(|| translate("Choose a page"), |(_, name)| name.clone());
-            changed |= egui::ComboBox::from_id_salt("target-page")
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    pages.iter().any(|(id, name)| {
-                        if ui.selectable_label(id == page, name).clicked() {
-                            *page = *id;
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                })
-                .inner
-                .unwrap_or(false);
+                .map(|(id, name)| (*id, name.clone()))
+                .collect::<Vec<_>>();
+            changed |= widgets::select(ui, "target-page", &translate("Page"), page, &options);
         }
         Action::SwitchProfile { profile } => {
-            let selected = profiles
+            let options = profiles
                 .iter()
-                .find(|(id, _)| id == profile)
-                .map_or_else(|| translate("Choose a profile"), |(_, name)| name.clone());
-            changed |= egui::ComboBox::from_id_salt("target-profile")
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    profiles.iter().any(|(id, name)| {
-                        if ui.selectable_label(id == profile, name).clicked() {
-                            *profile = *id;
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                })
-                .inner
-                .unwrap_or(false);
+                .map(|(id, name)| (*id, name.clone()))
+                .collect::<Vec<_>>();
+            changed |= widgets::select(
+                ui,
+                "target-profile",
+                &translate("Profile"),
+                profile,
+                &options,
+            );
         }
-        Action::Toggle => {
-            ui.label(translate("Runs the next configured key state"));
-        }
+        Action::Toggle => {}
         Action::Display { command } => changed |= edit_display_command(ui, command, locale),
         Action::System { command } => changed |= edit_system_command(ui, command, locale),
         Action::Shell { command, shell } => {
-            ui.label(translate("Command"));
-            changed |= ui.text_edit_singleline(command).changed();
-            changed |= egui::ComboBox::from_id_salt("shell-kind")
-                .selected_text(format!("{shell:?}"))
-                .show_ui(ui, |ui| {
-                    [Shell::Cmd, Shell::PowerShell, Shell::Sh, Shell::Bash]
-                        .into_iter()
-                        .any(|candidate| {
-                            ui.selectable_value(shell, candidate, format!("{candidate:?}"))
-                                .clicked()
-                        })
+            changed |= Field::new(&translate("Command"))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(command)
+                            .code_editor()
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    )
                 })
-                .inner
-                .unwrap_or(false);
+                .changed();
+            let options = [
+                (Shell::Cmd, "cmd".to_owned()),
+                (Shell::PowerShell, "PowerShell".to_owned()),
+                (Shell::Sh, "sh".to_owned()),
+                (Shell::Bash, "bash".to_owned()),
+            ];
+            changed |= widgets::select(ui, "shell-kind", &translate("Shell"), shell, &options);
         }
         Action::Http {
             url,
@@ -5044,37 +4487,69 @@ fn edit_action_inner(
             headers,
             body,
         } => {
-            changed |= ui.text_edit_singleline(url).changed();
-            egui::ComboBox::from_id_salt("http-method")
-                .selected_text(format!("{method:?}"))
-                .show_ui(ui, |ui| {
-                    for candidate in [
-                        HttpMethod::Get,
-                        HttpMethod::Post,
-                        HttpMethod::Put,
-                        HttpMethod::Patch,
-                        HttpMethod::Delete,
-                    ] {
-                        if ui
-                            .selectable_value(method, candidate, format!("{candidate:?}"))
-                            .clicked()
-                        {
-                            changed = true;
-                        }
-                    }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                let options = [
+                    (HttpMethod::Get, "GET".to_owned()),
+                    (HttpMethod::Post, "POST".to_owned()),
+                    (HttpMethod::Put, "PUT".to_owned()),
+                    (HttpMethod::Patch, "PATCH".to_owned()),
+                    (HttpMethod::Delete, "DELETE".to_owned()),
+                ];
+                ui.allocate_ui_with_layout(
+                    egui::vec2(104.0, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        changed |= widgets::select(
+                            ui,
+                            "http-method",
+                            &translate("Method"),
+                            method,
+                            &options,
+                        );
+                    },
+                );
+                ui.vertical(|ui| {
+                    changed |=
+                        widgets::text_field(ui, &translate("Address"), url, "https://").changed();
                 });
-            changed |= edit_string_map(
+            });
+            changed |= edit_json(
                 ui,
+                "http-headers",
+                &translate("Headers"),
+                &translate("JSON object, for example {\"X-Key\": \"value\"}"),
                 headers,
-                translate("HTTP headers JSON, for example {\"X-Key\":\"value\"}"),
             );
-            changed |= ui.text_edit_multiline(body).changed();
+            changed |= Field::new(&translate("Body"))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(body)
+                            .code_editor()
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    )
+                })
+                .changed();
         }
         Action::Obs { operation }
         | Action::Spotify { operation }
         | Action::Twitch { operation }
         | Action::Discord { operation } => {
-            changed |= edit_integration_operation(ui, operation);
+            changed |= widgets::text_field(
+                ui,
+                &translate("Operation"),
+                &mut operation.name,
+                "set_scene",
+            )
+            .changed();
+            changed |= edit_json(
+                ui,
+                "integration-parameters",
+                &translate("Parameters"),
+                &translate("JSON object, for example {\"scene\": \"Intro\"}"),
+                &mut operation.parameters,
+            );
         }
         Action::Plugin {
             plugin_id,
@@ -5082,72 +4557,184 @@ fn edit_action_inner(
             settings,
         } => {
             if plugins.is_empty() {
-                changed |= ui.text_edit_singleline(plugin_id).changed();
-                changed |= ui.text_edit_singleline(action_id).changed();
+                changed |=
+                    widgets::text_field(ui, &translate("Plugin ID"), plugin_id, "").changed();
+                changed |=
+                    widgets::text_field(ui, &translate("Action ID"), action_id, "").changed();
             } else {
-                let selected_plugin = plugins.iter().find(|plugin| plugin.id == *plugin_id);
-                let plugin_text = selected_plugin
-                    .map_or(translate("Choose a plugin"), |plugin| plugin.name.clone());
-                changed |= egui::ComboBox::from_id_salt("plugin-id")
-                    .selected_text(plugin_text)
-                    .show_ui(ui, |ui| {
-                        plugins.iter().any(|plugin| {
-                            if ui
-                                .selectable_label(
-                                    plugin.id == *plugin_id,
-                                    format!("{} ({})", plugin.name, plugin.id),
-                                )
-                                .clicked()
-                            {
-                                *plugin_id = plugin.id.clone();
-                                if let Some(action) = plugin.actions.first() {
-                                    *action_id = action.id.clone();
-                                }
-                                *settings = serde_json::json!({});
-                                return true;
-                            }
-                            false
-                        })
-                    })
-                    .inner
-                    .unwrap_or(false);
-                if let Some(plugin) = selected_plugin {
-                    let selected_action =
-                        plugin.actions.iter().find(|action| action.id == *action_id);
-                    let action_text = selected_action
-                        .map_or(translate("Choose a plugin action"), |action| {
-                            action.name.clone()
-                        });
-                    changed |= egui::ComboBox::from_id_salt("plugin-action-id")
-                        .selected_text(action_text)
-                        .show_ui(ui, |ui| {
-                            plugin.actions.iter().any(|action| {
-                                if ui
-                                    .selectable_label(action.id == *action_id, &action.name)
-                                    .clicked()
-                                {
-                                    *action_id = action.id.clone();
-                                    return true;
-                                }
-                                false
-                            })
-                        })
-                        .inner
-                        .unwrap_or(false);
-                    if let Some(action) = selected_action {
-                        ui.label(&action.description);
+                let plugin_options = plugins
+                    .iter()
+                    .map(|plugin| (plugin.id.clone(), plugin.name.clone()))
+                    .collect::<Vec<_>>();
+                let mut chosen = plugin_id.clone();
+                if widgets::select(
+                    ui,
+                    "plugin-id",
+                    &translate("Plugin"),
+                    &mut chosen,
+                    &plugin_options,
+                ) {
+                    if let Some(plugin) = plugins.iter().find(|plugin| plugin.id == chosen) {
+                        if let Some(action) = plugin.actions.first() {
+                            action_id.clone_from(&action.id);
+                        }
+                        *settings = serde_json::json!({});
+                    }
+                    *plugin_id = chosen;
+                    changed = true;
+                }
+                if let Some(plugin) = plugins.iter().find(|plugin| plugin.id == *plugin_id) {
+                    let action_options = plugin
+                        .actions
+                        .iter()
+                        .map(|action| (action.id.clone(), action.name.clone()))
+                        .collect::<Vec<_>>();
+                    changed |= widgets::select(
+                        ui,
+                        "plugin-action-id",
+                        &translate("Plugin action"),
+                        action_id,
+                        &action_options,
+                    );
+                    if let Some(action) =
+                        plugin.actions.iter().find(|action| action.id == *action_id)
+                    {
+                        if !action.description.is_empty() {
+                            ui.label(widgets::meta(ui, &action.description));
+                        }
                         ui.collapsing(translate("Settings schema"), |ui| {
-                            ui.monospace(
+                            ui.label(widgets::mono(
                                 serde_json::to_string_pretty(&action.settings_schema)
                                     .unwrap_or_else(|error| error.to_string()),
-                            );
+                            ));
                         });
                     }
                 }
             }
-            changed |= edit_json_value(ui, settings);
+            changed |= edit_json(
+                ui,
+                "plugin-settings",
+                &translate("Settings"),
+                &translate("JSON value passed to the plugin"),
+                settings,
+            );
         }
-        _ => {}
+        Action::None => {}
+    }
+
+    if depth == 0 && sensitive_scopes(action).is_ok_and(|scopes| !scopes.is_empty()) {
+        let palette = widgets::palette(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            ui.add(crate::icons::image(
+                ui.ctx(),
+                crate::icons::Icon::Lock,
+                14.0,
+                palette.secondary,
+            ));
+            ui.label(widgets::meta(
+                ui,
+                translate("Sensitive: other devices need approval from the host before this runs."),
+            ));
+        });
+    }
+    changed
+}
+
+fn edit_steps(
+    ui: &mut egui::Ui,
+    steps: &mut Vec<ActionStep>,
+    context: ActionEditorContext<'_>,
+) -> bool {
+    let translate = |source: &'static str| text(context.locale, source);
+    let mut changed = false;
+    let count = steps.len();
+    let mut remove = None;
+    let mut swap = None;
+    let step_label = translate("Step");
+    let up = translate("Move up");
+    let down = translate("Move down");
+    let delete = translate("Remove step");
+    let approval = translate("Needs approval");
+    for (index, step) in steps.iter_mut().enumerate() {
+        ui.push_id(("step", context.depth, index), |ui| {
+            widgets::group_frame(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = space::M;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    ui.label(widgets::strong(format!("{step_label} {}", index + 1)));
+                    if sensitive_scopes(&step.action).is_ok_and(|scopes| !scopes.is_empty()) {
+                        widgets::tone_badge(
+                            ui,
+                            Tone::Warning,
+                            Some(crate::icons::Icon::Lock),
+                            &approval,
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if ui
+                            .add(IconBtn::new(crate::icons::Icon::Trash, &delete).small())
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                        if ui
+                            .add_enabled(
+                                index + 1 < count,
+                                IconBtn::new(crate::icons::Icon::ChevronDown, &down).small(),
+                            )
+                            .clicked()
+                        {
+                            swap = Some((index, index + 1));
+                        }
+                        if ui
+                            .add_enabled(
+                                index > 0,
+                                IconBtn::new(crate::icons::Icon::ChevronUp, &up).small(),
+                            )
+                            .clicked()
+                        {
+                            swap = Some((index - 1, index));
+                        }
+                    });
+                });
+                changed |= edit_action(
+                    ui,
+                    &mut step.action,
+                    "step-action",
+                    ActionEditorContext {
+                        depth: context.depth + 1,
+                        ..context
+                    },
+                );
+                changed |= Field::new(&translate("Delay after"))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut step.delay_after_ms)
+                                .range(0..=60_000)
+                                .suffix(" ms"),
+                        )
+                    })
+                    .changed();
+            });
+        });
+    }
+    if let Some((first, second)) = swap {
+        steps.swap(first, second);
+        changed = true;
+    }
+    if let Some(index) = remove {
+        steps.remove(index);
+        changed = true;
+    }
+    if ui
+        .add(widgets::Btn::secondary(&translate("Add step")).icon(crate::icons::Icon::Plus))
+        .clicked()
+    {
+        steps.push(ActionStep::default());
+        changed = true;
     }
     changed
 }
@@ -5159,7 +4746,7 @@ fn edit_optional_action(
     label: String,
     context: ActionEditorContext<'_>,
 ) -> bool {
-    ui.label(label);
+    ui.label(widgets::strong(label));
     let before = slot.clone();
     let mut action = slot.clone().unwrap_or(Action::None);
     let mut changed = edit_action(ui, &mut action, editor_id, context);
@@ -5209,7 +4796,7 @@ fn default_display_command(kind: DisplayCommandKind) -> DisplayCommand {
 
 fn edit_display_command(ui: &mut egui::Ui, command: &mut DisplayCommand, locale: Locale) -> bool {
     let translate = |source: &'static str| text(locale, source);
-    let labels = [
+    let options = [
         (DisplayCommandKind::ToggleStopwatch, "Stopwatch play/pause"),
         (DisplayCommandKind::ResetStopwatch, "Reset stopwatch"),
         (DisplayCommandKind::StartTimer, "Start timer"),
@@ -5217,38 +4804,33 @@ fn edit_display_command(ui: &mut egui::Ui, command: &mut DisplayCommand, locale:
         (DisplayCommandKind::ResetTimer, "Reset timer"),
         (DisplayCommandKind::AdjustCounter, "Adjust counter"),
         (DisplayCommandKind::ResetCounter, "Reset counter"),
-    ];
+    ]
+    .map(|(kind, label)| (kind, translate(label)));
     let mut kind = display_command_kind(command);
     let mut changed = false;
-    let selected = labels
-        .iter()
-        .find(|(candidate, _)| *candidate == kind)
-        .map_or_else(|| translate("Display"), |(_, label)| translate(label));
-    egui::ComboBox::from_id_salt("display-command-kind")
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
-            for (candidate, label) in labels {
-                if ui
-                    .selectable_label(candidate == kind, translate(label))
-                    .clicked()
-                {
-                    kind = candidate;
-                    changed = true;
-                }
-            }
-        });
-    if changed {
+    if widgets::select(
+        ui,
+        "display-command-kind",
+        &translate("Command"),
+        &mut kind,
+        &options,
+    ) {
         *command = default_display_command(kind);
+        changed = true;
     }
     match command {
         DisplayCommand::StartTimer { seconds } => {
-            changed |= ui
-                .add(egui::DragValue::new(seconds).range(1..=86_400).suffix(" s"))
+            changed |= Field::new(&translate("Duration"))
+                .show(ui, |ui| {
+                    ui.add(egui::DragValue::new(seconds).range(1..=86_400).suffix(" s"))
+                })
                 .changed();
         }
         DisplayCommand::AdjustCounter { delta } => {
-            changed |= ui
-                .add(egui::DragValue::new(delta).range(-1_000_000..=1_000_000))
+            changed |= Field::new(&translate("Change by"))
+                .show(ui, |ui| {
+                    ui.add(egui::DragValue::new(delta).range(-1_000_000..=1_000_000))
+                })
                 .changed();
         }
         _ => {}
@@ -5316,7 +4898,7 @@ fn default_system_command(kind: SystemCommandKind) -> SystemCommand {
 
 fn edit_system_command(ui: &mut egui::Ui, command: &mut SystemCommand, locale: Locale) -> bool {
     let translate = |source: &'static str| text(locale, source);
-    let choices = [
+    let options = [
         (SystemCommandKind::Lock, "Lock"),
         (SystemCommandKind::SignOut, "Sign out"),
         (SystemCommandKind::Sleep, "Sleep"),
@@ -5331,160 +4913,100 @@ fn edit_system_command(ui: &mut egui::Ui, command: &mut SystemCommand, locale: L
         (SystemCommandKind::FocusWindow, "Focus window"),
         (SystemCommandKind::MinimizeWindow, "Minimize window"),
         (SystemCommandKind::SetDeckBrightness, "Set deck brightness"),
-    ];
+    ]
+    .map(|(kind, label)| (kind, translate(label)));
     let mut kind = system_command_kind(command);
     let mut changed = false;
-    let selected = choices
-        .iter()
-        .find(|(candidate, _)| *candidate == kind)
-        .map_or_else(|| translate("System"), |(_, label)| translate(label));
-    egui::ComboBox::from_id_salt("system-command-kind")
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
-            for (candidate, label) in choices {
-                if ui
-                    .selectable_label(candidate == kind, translate(label))
-                    .clicked()
-                {
-                    kind = candidate;
-                    changed = true;
-                }
-            }
-        });
-    if changed {
+    if widgets::select(
+        ui,
+        "system-command-kind",
+        &translate("Command"),
+        &mut kind,
+        &options,
+    ) {
         *command = default_system_command(kind);
+        changed = true;
     }
+    let percent = |ui: &mut egui::Ui, label: &str, value: &mut u8| {
+        Field::new(label)
+            .show(ui, |ui| {
+                ui.add(egui::DragValue::new(value).range(0..=100).suffix("%"))
+            })
+            .changed()
+    };
     match command {
         SystemCommand::SetAudioDevice { device } => {
-            changed |= ui.text_edit_singleline(device).changed();
+            changed |= widgets::text_field(ui, &translate("Audio device"), device, "").changed();
         }
         SystemCommand::SetApplicationVolume {
             application,
             volume_percent,
         } => {
-            changed |= ui.text_edit_singleline(application).changed();
-            changed |= ui
-                .add(
-                    egui::DragValue::new(volume_percent)
-                        .range(0..=100)
-                        .suffix("%"),
-                )
-                .changed();
+            changed |=
+                widgets::text_field(ui, &translate("Application"), application, "").changed();
+            changed |= percent(ui, &translate("Volume"), volume_percent);
         }
         SystemCommand::FocusWindow { title } | SystemCommand::MinimizeWindow { title } => {
-            changed |= ui.text_edit_singleline(title).changed();
+            changed |= widgets::text_field(ui, &translate("Window title"), title, "").changed();
         }
         SystemCommand::SetDeckBrightness { brightness_percent } => {
-            changed |= ui
-                .add(
-                    egui::DragValue::new(brightness_percent)
-                        .range(0..=100)
-                        .suffix("%"),
-                )
-                .changed();
+            changed |= percent(ui, &translate("Brightness"), brightness_percent);
         }
         _ => {}
     }
     changed
 }
 
-fn edit_string_map(ui: &mut egui::Ui, values: &mut BTreeMap<String, String>, hint: String) -> bool {
-    let mut text = serde_json::to_string_pretty(values).unwrap_or_else(|error| error.to_string());
-    if !ui
-        .text_edit_multiline(&mut text)
-        .on_hover_text(hint)
-        .changed()
-    {
-        return false;
-    }
-    match serde_json::from_str(&text) {
-        Ok(parsed) => {
-            *values = parsed;
-            true
-        }
-        Err(error) => {
-            ui.colored_label(egui::Color32::YELLOW, format!("Invalid JSON: {error}"));
-            false
-        }
-    }
-}
-
-fn edit_string_list(ui: &mut egui::Ui, values: &mut Vec<String>, hint: String) -> bool {
-    let mut text = serde_json::to_string_pretty(values).unwrap_or_else(|error| error.to_string());
-    if !ui
-        .text_edit_multiline(&mut text)
-        .on_hover_text(hint)
-        .changed()
-    {
-        return false;
-    }
-    match serde_json::from_str(&text) {
-        Ok(parsed) => {
-            *values = parsed;
-            true
-        }
-        Err(error) => {
-            ui.colored_label(egui::Color32::YELLOW, format!("Invalid JSON: {error}"));
-            false
-        }
-    }
-}
-
-fn edit_json_value(ui: &mut egui::Ui, value: &mut serde_json::Value) -> bool {
-    let mut text = match serde_json::to_string_pretty(value) {
-        Ok(text) => text,
-        Err(error) => {
-            log::error!("could not display plugin settings: {error}");
-            return false;
-        }
-    };
-    if !ui
-        .text_edit_multiline(&mut text)
-        .on_hover_text("Plugin settings JSON")
-        .changed()
-    {
-        return false;
-    }
-    match serde_json::from_str(&text) {
-        Ok(parsed) => {
-            *value = parsed;
-            true
-        }
-        Err(error) => {
-            ui.colored_label(egui::Color32::YELLOW, format!("Invalid JSON: {error}"));
-            false
-        }
-    }
-}
-
-fn edit_integration_operation(ui: &mut egui::Ui, operation: &mut IntegrationOperation) -> bool {
-    let mut changed = ui
-        .text_edit_singleline(&mut operation.name)
-        .on_hover_text("Operation name")
-        .changed();
-    let mut parameters = match serde_json::to_string_pretty(&operation.parameters) {
-        Ok(parameters) => parameters,
-        Err(error) => {
-            log::error!("could not display integration parameters: {error}");
-            return changed;
-        }
-    };
-    let edited = ui
-        .text_edit_multiline(&mut parameters)
-        .on_hover_text("JSON parameters, for example {\"scene\":\"Intro\"}")
-        .changed();
-    if edited {
-        match serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&parameters) {
-            Ok(value) => {
-                operation.parameters = value;
-                changed = true;
+/// JSON text field. Edits that don't parse stay in the field with their error until fixed.
+fn edit_json<T: serde::Serialize + serde::de::DeserializeOwned>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: &str,
+    hint: &str,
+    value: &mut T,
+) -> bool {
+    type Draft = (String, Option<String>, String);
+    let id = ui.make_persistent_id(("wsd-json-draft", id_salt));
+    let current = serde_json::to_string_pretty(value).unwrap_or_else(|error| error.to_string());
+    // A draft only applies to the value it was typed against.
+    let draft = ui
+        .data(|data| data.get_temp::<Draft>(id))
+        .filter(|(_, _, base)| *base == current);
+    let (mut draft_text, error) = draft.map_or_else(
+        || (current.clone(), None),
+        |(draft_text, error, _)| (draft_text, error),
+    );
+    let response = Field::new(label)
+        .hint(hint)
+        .error(error.as_deref())
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut draft_text)
+                    .code_editor()
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    if response.changed() {
+        return match serde_json::from_str::<T>(&draft_text) {
+            Ok(parsed) => {
+                *value = parsed;
+                let base =
+                    serde_json::to_string_pretty(value).unwrap_or_else(|error| error.to_string());
+                ui.data_mut(|data| data.insert_temp::<Draft>(id, (draft_text, None, base)));
+                true
             }
             Err(error) => {
-                ui.colored_label(egui::Color32::YELLOW, format!("Invalid JSON: {error}"));
+                let draft = (draft_text, Some(error.to_string()), current);
+                ui.data_mut(|data| data.insert_temp::<Draft>(id, draft));
+                false
             }
-        }
+        };
     }
-    changed
+    if error.is_none() && !response.has_focus() {
+        ui.data_mut(|data| data.remove::<Draft>(id));
+    }
+    false
 }
 
 fn touch_revision(revision: &mut Rev) {
@@ -5542,7 +5064,7 @@ mod tests {
 
     use super::*;
 
-    fn editor(temp: &tempfile::TempDir) -> WirelessStreamDeckApp {
+    pub(super) fn editor(temp: &tempfile::TempDir) -> WirelessStreamDeckApp {
         let (signal_sender, signals) = std::sync::mpsc::channel();
         drop(signal_sender);
         WirelessStreamDeckApp::new(AppStartup {
@@ -5591,6 +5113,34 @@ mod tests {
         ] {
             assert_eq!(action_kind(&default_action(kind, &profiles, &pages)), kind);
         }
+    }
+
+    #[test]
+    fn json_field_keeps_an_invalid_draft_without_changing_the_value() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
+        let original = vec!["--flag".to_owned()];
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, value: &mut Vec<String>| {
+                edit_json(ui, "args", "Arguments", "JSON array", value);
+            },
+            original.clone(),
+        );
+        harness.get_by_role(Role::MultilineTextInput).focus();
+        harness.run_steps(2);
+        harness.get_by_role(Role::MultilineTextInput).type_text("x");
+        harness.run_steps(2);
+        assert_eq!(harness.state(), &original);
+
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        let draft = harness
+            .get_by_role(Role::MultilineTextInput)
+            .value()
+            .unwrap_or_default();
+        assert!(draft.contains('x'), "draft was dropped: {draft:?}");
+        assert_eq!(harness.state(), &original);
     }
 
     #[test]

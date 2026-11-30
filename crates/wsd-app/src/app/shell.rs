@@ -27,7 +27,7 @@ impl Screen {
     }
 }
 
-fn tone_icon(tone: Tone) -> Icon {
+pub(super) fn tone_icon(tone: Tone) -> Icon {
     match tone {
         Tone::Connected => Icon::Success,
         Tone::Warning => Icon::Alert,
@@ -37,7 +37,7 @@ fn tone_icon(tone: Tone) -> Icon {
 }
 
 /// Compact relative age such as "now", "42 s" or "3 min".
-fn age(locale: Locale, activity: &Activity) -> String {
+pub(super) fn age(locale: Locale, activity: &Activity) -> String {
     let seconds = activity.at.elapsed().as_secs();
     match seconds {
         0..5 => crate::i18n::text(locale, "now"),
@@ -139,11 +139,17 @@ impl WirelessStreamDeckApp {
                 .frame(bar.inner_margin(egui::Margin::symmetric(space::L as i8, space::M as i8)))
                 .show(ui, |ui| self.show_activity_history(ui));
         }
+        // The editor lays out its own columns edge to edge.
+        let margin = if self.screen == Screen::Editor {
+            0
+        } else {
+            space::XL as i8
+        };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(palette.workspace)
-                    .inner_margin(egui::Margin::same(space::XL as i8)),
+                    .inner_margin(egui::Margin::same(margin)),
             )
             .show(ui, |ui| self.show_workspace(ui));
     }
@@ -569,25 +575,29 @@ impl WirelessStreamDeckApp {
             });
     }
 
+    pub(super) fn show_startup_warning(&mut self, ui: &mut egui::Ui) {
+        let Some(warning) = self.startup_warning.clone() else {
+            return;
+        };
+        if widgets::notice(
+            ui,
+            Tone::Warning,
+            &self.t("Needs attention"),
+            &warning,
+            Some(&self.t("Dismiss")),
+        ) {
+            self.startup_warning = None;
+        }
+        ui.add_space(space::L);
+    }
+
     fn show_workspace(&mut self, ui: &mut egui::Ui) {
-        if let Some(warning) = self.startup_warning.clone() {
-            if widgets::notice(
-                ui,
-                Tone::Warning,
-                &self.t("Needs attention"),
-                &warning,
-                Some(&self.t("Dismiss")),
-            ) {
-                self.startup_warning = None;
-            }
-            ui.add_space(space::L);
+        if self.screen != Screen::Editor {
+            self.show_startup_warning(ui);
         }
         match self.screen {
             Screen::Editor => self.show_editor(ui),
-            Screen::VirtualDeck => {
-                widgets::page_header(ui, &self.t("Virtual deck"), None, |_| {});
-                self.show_virtual_deck(ui);
-            }
+            Screen::VirtualDeck => self.show_virtual_deck(ui),
             screen => {
                 egui::ScrollArea::vertical()
                     .id_salt(("wsd-page", screen.label()))

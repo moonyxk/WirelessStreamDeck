@@ -636,16 +636,16 @@ msgid "Action finished"
 msgstr "Aktion abgeschlossen"
 
 msgid "Activity"
-msgstr "Aktivit?t"
+msgstr "Aktivität"
 
 msgid "Activity history"
-msgstr "Aktivit?tsverlauf"
+msgstr "Aktivitätsverlauf"
 
 msgid "Admin"
 msgstr "Admin"
 
 msgid "Close"
-msgstr "Schlie?en"
+msgstr "Schließen"
 
 msgid "Connection error"
 msgstr "Verbindungsfehler"
@@ -654,7 +654,7 @@ msgid "Connections"
 msgstr "Verbindungen"
 
 msgid "Devices"
-msgstr "Ger?te"
+msgstr "Geräte"
 
 msgid "Dismiss"
 msgstr "Ausblenden"
@@ -663,7 +663,7 @@ msgid "Edits layouts"
 msgstr "Bearbeitet Layouts"
 
 msgid "Encrypted relay"
-msgstr "Verschl?sseltes Relay"
+msgstr "Verschlüsseltes Relay"
 
 msgid "Existing layouts on this computer are kept."
 msgstr "Vorhandene Layouts auf diesem Computer bleiben erhalten."
@@ -681,7 +681,7 @@ msgid "Next: pair with the host, then edit its layouts."
 msgstr "Danach: mit dem Host koppeln, dann seine Layouts bearbeiten."
 
 msgid "No activity yet"
-msgstr "Noch keine Aktivit?t"
+msgstr "Noch keine Aktivität"
 
 msgid "Paired with host"
 msgstr "Mit Host gekoppelt"
@@ -699,13 +699,13 @@ msgid "Retry"
 msgstr "Erneut versuchen"
 
 msgid "Review"
-msgstr "Pr?fen"
+msgstr "Prüfen"
 
 msgid "Save now"
 msgstr "Jetzt speichern"
 
-msgid "Saving?"
-msgstr "Speichert ?"
+msgid "Saving…"
+msgstr "Wird gespeichert …"
 
 msgid "Set up this computer"
 msgstr "Diesen Computer einrichten"
@@ -726,7 +726,7 @@ msgid "USB"
 msgstr "USB"
 
 msgid "Unsaved changes"
-msgstr "Ungespeicherte ?nderungen"
+msgstr "Ungespeicherte Änderungen"
 
 msgid "Use as Client"
 msgstr "Als Client verwenden"
@@ -741,4 +741,394 @@ msgid "now"
 msgstr "jetzt"
 
 msgid "Every key press travels to one host, which runs the action. Choose what this computer does in that chain."
-msgstr "Jeder Tastendruck gelangt zu einem Host, der die Aktion ausf?hrt. Hier wird festgelegt, welche Aufgabe dieser Computer in dieser Kette ?bernimmt."
+msgstr "Jeder Tastendruck gelangt zu einem Host, der die Aktion ausführt. Hier wird festgelegt, welche Aufgabe dieser Computer in dieser Kette übernimmt."
+
+msgid "Does nothing when pressed."
+msgstr "Beim Drücken passiert nichts."
+
+msgid "Sends a keyboard shortcut to the focused app."
+msgstr "Sendet ein Tastenkürzel an die aktive App."
+
+msgid "Starts a program."
+msgstr "Startet ein Programm."
+
+msgid "Opens a web address."
+msgstr "?ffnet eine Webadresse."
+
+msgid "Types text into the focused app."
+msgstr "Tippt Text in die aktive App."
+
+msgid "Controls media playback and volume."
+msgstr "Steuert Medienwiedergabe und Lautstärke."
+
+msgid "Runs several actions one after another."
+msgstr "Führt mehrere Aktionen nacheinander aus."
+
+msgid "Shows another page of this profile."
+msgstr "Zeigt eine andere Seite dieses Profils."
+
+msgid "Switches the deck to another profile."
+msgstr "Wechselt das Deck zu einem anderen Profil."
+
+msgid "Cycles through states, each with its own look and action."
+msgstr "Wechselt durch Zustände mit jeweils eigenem Aussehen und eigener Aktion."
+
+msgid "Shows a stopwatch, timer, or counter on the key."
+msgstr "Zeigt eine Stoppuhr, einen Timer oder einen Zähler auf der Taste."
+
+msgid "Locks, sleeps, or controls audio and windows."
+msgstr "Sperrt den Computer, versetzt ihn in den Ruhezustand oder steuert Audio und Fenster."
+
+msgid "Runs a shell command."
+msgstr "Führt einen Shell-Befehl aus."
+
+msgid "Sends an HTTP request."
+msgstr "Sendet eine HTTP-Anfrage."
+
+msgid "Controls OBS Studio."
+msgstr "Steuert OBS Studio."
+
+msgid "Controls Spotify playback."
+msgstr "Steuert die Spotify-Wiedergabe."
+
+msgid "Runs a Twitch action."
+msgstr "Führt eine Twitch-Aktion aus."
+
+msgid "Controls Discord voice."
+msgstr "Steuert den Discord-Sprachchat."
+
+msgid "Runs an action from an installed plugin."
+msgstr "Führt eine Aktion eines installierten Plugins aus."
+
+msgid "Multi"
+msgstr "Mehrfach"
+
+msgid "OBS"
+msgstr "OBS"
+
+msgid "Spotify"
+msgstr "Spotify"
+
+msgid "Twitch"
+msgstr "Twitch"
+
+msgid "Discord"
+msgstr "Discord"
+
+msgid "No title"
+msgstr "Kein Titel"
+
+msgid "Title position"
+msgstr "Titelposition"
+
+msgid "Top"
+msgstr "Oben"
+
+msgid "Middle"
+msgstr "Mitte"
+
+msgid "Bottom"
+msgstr "Unten"
+
+msgid "Size"
+msgstr "Gr??e"
+
+msgid "Live status"
+msgstr "Live-Status"
+
+msgid "Shown on the key instead of the title. Supports clock, date, timer, and counter."
+msgstr "Wird statt des Titels auf der Taste angezeigt. Unterstützt Uhr, Datum, Timer und Zähler."
+
+msgid "Type"
+msgstr "Typ"
+
+msgid "Shortcut"
+msgstr "Tastenkürzel"
+
+msgid "Separate keys with +, for example Ctrl+Shift+M."
+msgstr "Tasten mit + trennen, z. B. Strg+Umschalt+M."
+
+msgid "Hold while the key is pressed"
+msgstr "Halten, solange die Taste gedrückt ist"
+
+msgid "Arguments"
+msgstr "Argumente"
+
+msgid "JSON array, for example [\"--profile\", \"work\"]"
+msgstr "JSON-Array, z. B. [\"--profile\", \"work\"]"
+
+msgid "Working folder"
+msgstr "Arbeitsordner"
+
+msgid "Optional"
+msgstr "Optional"
+
+msgid "Address"
+msgstr "Adresse"
+
+msgid "Browser"
+msgstr "Browser"
+
+msgid "Default browser"
+msgstr "Standardbrowser"
+
+msgid "Delay per character"
+msgstr "Verzögerung pro Zeichen"
+
+msgid "Press Enter after"
+msgstr "Danach Eingabetaste drücken"
+
+msgid "Play or pause"
+msgstr "Wiedergabe oder Pause"
+
+msgid "Next track"
+msgstr "Nächster Titel"
+
+msgid "Previous track"
+msgstr "Vorheriger Titel"
+
+msgid "Stop"
+msgstr "Stopp"
+
+msgid "Volume up"
+msgstr "Lauter"
+
+msgid "Volume down"
+msgstr "Leiser"
+
+msgid "Mute"
+msgstr "Stumm"
+
+msgid "Steps can be nested at most four levels deep."
+msgstr "Schritte lassen sich höchstens vier Ebenen tief verschachteln."
+
+msgid "Headers"
+msgstr "Header"
+
+msgid "JSON object, for example {\"X-Key\": \"value\"}"
+msgstr "JSON-Objekt, z. B. {\"X-Key\": \"value\"}"
+
+msgid "Body"
+msgstr "Inhalt"
+
+msgid "Operation"
+msgstr "Vorgang"
+
+msgid "Parameters"
+msgstr "Parameter"
+
+msgid "JSON object, for example {\"scene\": \"Intro\"}"
+msgstr "JSON-Objekt, z. B. {\"scene\": \"Intro\"}"
+
+msgid "Plugin ID"
+msgstr "Plugin-ID"
+
+msgid "Action ID"
+msgstr "Aktions-ID"
+
+msgid "Plugin"
+msgstr "Plugin"
+
+msgid "Plugin action"
+msgstr "Plugin-Aktion"
+
+msgid "JSON value passed to the plugin"
+msgstr "JSON-Wert, der an das Plugin ?bergeben wird"
+
+msgid "Sensitive: other devices need approval from the host before this runs."
+msgstr "Sensibel: Andere Geräte benötigen vor der Ausführung eine Freigabe des Hosts."
+
+msgid "Move up"
+msgstr "Nach oben"
+
+msgid "Move down"
+msgstr "Nach unten"
+
+msgid "Remove step"
+msgstr "Schritt entfernen"
+
+msgid "Needs approval"
+msgstr "Freigabe nötig"
+
+msgid "Delay after"
+msgstr "Pause danach"
+
+msgid "Add step"
+msgstr "Schritt hinzufügen"
+
+msgid "Duration"
+msgstr "Dauer"
+
+msgid "Change by"
+msgstr "?ndern um"
+
+msgid "Audio device"
+msgstr "Audiogerät"
+
+msgid "Application"
+msgstr "Anwendung"
+
+msgid "Volume"
+msgstr "Lautstärke"
+
+msgid "Window title"
+msgstr "Fenstertitel"
+
+msgid "Brightness"
+msgstr "Helligkeit"
+
+msgid "Drag a key to move it · Alt + arrow keys move the selected key · Click + to add"
+msgstr "Taste ziehen zum Verschieben · Alt + Pfeiltasten verschieben die ausgewählte Taste · + zum Hinzufügen"
+
+msgid "PROFILE"
+msgstr "PROFIL"
+
+msgid "Profile options"
+msgstr "Profiloptionen"
+
+msgid "keys"
+msgstr "Tasten"
+
+msgid "Home page"
+msgstr "Startseite"
+
+msgid "Profile name"
+msgstr "Profilname"
+
+msgid "Delete profile"
+msgstr "Profil löschen"
+
+msgid "dials"
+msgstr "Drehregler"
+
+msgid "touch strip"
+msgstr "Touch-Leiste"
+
+msgid "Rename page"
+msgstr "Seite umbenennen"
+
+msgid "Delete page"
+msgstr "Seite löschen"
+
+msgid "empty"
+msgstr "leer"
+
+msgid "Touch strip"
+msgstr "Touch-Leiste"
+
+msgid "Press a key to run its action. Results appear here."
+msgstr "Eine Taste drücken, um ihre Aktion auszuführen. Ergebnisse erscheinen hier."
+
+msgid "Delete"
+msgstr "Löschen"
+
+msgid "Select a key on the deck to edit its appearance and action."
+msgstr "Eine Taste auf dem Deck auswählen, um Aussehen und Aktion zu bearbeiten."
+
+msgid "KEY"
+msgstr "TASTE"
+
+msgid "Empty key"
+msgstr "Leere Taste"
+
+msgid "Nothing on this key yet"
+msgstr "Diese Taste ist noch leer"
+
+msgid "Add an action to give this key a job."
+msgstr "Eine Aktion hinzufügen, damit diese Taste etwas tut."
+
+msgid "Add action"
+msgstr "Aktion hinzufügen"
+
+msgid "Untitled"
+msgstr "Ohne Titel"
+
+msgid "Image"
+msgstr "Bild"
+
+msgid "Not started"
+msgstr "Nicht gestartet"
+
+msgid "Name"
+msgstr "Name"
+
+msgid "Add state"
+msgstr "Zustand hinzufügen"
+
+msgid "Remove state"
+msgstr "Zustand entfernen"
+
+msgid "Remove image"
+msgstr "Bild entfernen"
+
+msgid "Current value"
+msgstr "Aktueller Wert"
+
+msgid "DIAL"
+msgstr "DREHREGLER"
+
+msgid "Empty dial"
+msgstr "Leerer Drehregler"
+
+msgid "Nothing on this dial yet"
+msgstr "Dieser Drehregler ist noch leer"
+
+msgid "Add actions for turning and pressing the dial."
+msgstr "Aktionen für Drehen und Drücken des Reglers hinzufügen."
+
+msgid "Actions"
+msgstr "Aktionen"
+
+msgid "TOUCH STRIP"
+msgstr "TOUCH-LEISTE"
+
+msgid "Empty touch strip"
+msgstr "Leere Touch-Leiste"
+
+msgid "Nothing on the touch strip yet"
+msgstr "Die Touch-Leiste ist noch leer"
+
+msgid "Add swipe actions and tap segments."
+msgstr "Wischaktionen und Tippsegmente hinzufügen."
+
+msgid "Add touch strip"
+msgstr "Touch-Leiste hinzufügen"
+
+msgid "Gestures"
+msgstr "Gesten"
+
+msgid "Remove segment"
+msgstr "Segment entfernen"
+
+msgid "Cancel"
+msgstr "Abbrechen"
+
+msgid "Delete profile?"
+msgstr "Profil löschen?"
+
+msgid "The profile and all of its pages and keys are removed. This cannot be undone."
+msgstr "Das Profil wird mit allen Seiten und Tasten entfernt. Dies lässt sich nicht rückgängig machen."
+
+msgid "Delete page?"
+msgstr "Seite löschen?"
+
+msgid "The page and all of its keys are removed. This cannot be undone."
+msgstr "Die Seite wird mit allen Tasten entfernt. Dies lässt sich nicht rückgängig machen."
+
+msgid "Delete key?"
+msgstr "Taste löschen?"
+
+msgid "The key's appearance and action are removed. This cannot be undone."
+msgstr "Aussehen und Aktion der Taste werden entfernt. Dies lässt sich nicht rückgängig machen."
+
+msgid "Delete dial?"
+msgstr "Drehregler löschen?"
+
+msgid "The dial's appearance and actions are removed. This cannot be undone."
+msgstr "Aussehen und Aktionen des Drehreglers werden entfernt. Dies lässt sich nicht rückgängig machen."
+
+msgid "Delete touch strip?"
+msgstr "Touch-Leiste löschen?"
+
+msgid "The touch strip and all of its segments are removed. This cannot be undone."
+msgstr "Die Touch-Leiste wird mit allen Segmenten entfernt. Dies lässt sich nicht rückgängig machen."
