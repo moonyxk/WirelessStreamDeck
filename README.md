@@ -18,6 +18,13 @@ startet `npx wireless-stream-deck tui --pair-code 123456` den Kopplungsversuch
 direkt. Pfeiltasten wählen eine Taste, Enter/Leertaste drücken sie, `1`–`9`/`0`
 drücken direkt, Maus-Klicks werden ebenfalls angenommen und `l` zeigt das lokale Log.
 
+## Fehler melden
+
+In der App unten in der Seitenleiste **Hilfe → Fehler melden** wählen (oder auf der
+Website im Footer). Das öffnet das [Bug-Formular](https://github.com/moonyxk/WirelessStreamDeck/issues/new?template=bug_report.yml)
+mit Version, Betriebssystem und Rolle. Bug-Issues von Collaborators übernimmt
+automatisch der Copilot Coding Agent (siehe [docs/ai-workflow.md](./docs/ai-workflow.md)).
+
 ## Entwicklung
 
 ```powershell

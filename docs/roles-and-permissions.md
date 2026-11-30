@@ -19,6 +19,8 @@
   Einstellungen sind unabhängig von der Rolle sichtbar, Rollenwechsel und
   Sperren laufen ohne Bestätigung. Debug-Tools: Logs, Systeminfos,
   Diagnose-ZIP, Admin-Werkzeuge (Peers, ACL, Audit-Log, `config.json`).
+  „Fehler melden“ im Tab Info erzeugt zuerst die Diagnose-ZIP und öffnet dann
+  das vorbefüllte Bug-Formular auf GitHub; die ZIP hängt man dort an.
 - Die Rechte gelten nur auf diesem Computer und ändern das Protokoll nicht.
   Peers-/ACL-Werkzeuge wirken nur, wenn diese Instanz Host ist.
 - Beim Schließen enden alle Rechte. Mit **Behalten** bleiben ausgewählte
