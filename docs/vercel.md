@@ -62,7 +62,7 @@ App oder die Downloads-Seite serialisiert.
    `ADMIN_SIGNING_KEY` (Ausgabe von `cargo xtask admin-keygen`; der zugehörige
    Public Key kommt als GitHub-Variable `WSD_ADMIN_PUBKEY` in den App-Build).
    Logins sind auf 5 Versuche/min/IP begrenzt.
-3. Domain zuweisen. Die URL wird der App beim Build über die GitHub-Variable `WSD_API_BASE` mitgegeben (Standard: die Vercel-Projekt-URL).
+3. Domain zuweisen. Die URL wird der App beim Build über die GitHub-Variable `WSD_API_BASE` mitgegeben (Standard: `https://wsd.service-runner.org`). Leere Werte in einer alten `settings.json` werden beim Laden durch den Build-Standard ersetzt.
 4. Ignored Build Step: Nur bauen, wenn sich `web/` ändert (`git diff --quiet HEAD^ HEAD -- .`).
 
 Vor dem Verbinden reichen lokale Prüfungen:

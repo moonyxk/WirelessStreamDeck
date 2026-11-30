@@ -80,10 +80,16 @@ impl Default for IntegrationSettings {
     }
 }
 
+/// The project's website; `WSD_API_BASE` overrides it at build time.
+pub const DEFAULT_API_BASE: &str = match option_env!("WSD_API_BASE") {
+    Some(url) if !url.is_empty() => url,
+    _ => "https://wsd.service-runner.org",
+};
+
 impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
-            api_base_url: option_env!("WSD_API_BASE").unwrap_or_default().to_owned(),
+            api_base_url: DEFAULT_API_BASE.to_owned(),
             supabase_url: option_env!("WSD_SUPABASE_URL")
                 .unwrap_or_default()
                 .to_owned(),
@@ -93,6 +99,23 @@ impl Default for NetworkSettings {
             device_name: std::env::var("COMPUTERNAME")
                 .or_else(|_| std::env::var("HOSTNAME"))
                 .unwrap_or_else(|_| "Wireless Stream Deck".into()),
+        }
+    }
+}
+
+impl NetworkSettings {
+    /// Settings saved by a build without endpoints keep empty strings; use the
+    /// current build's values for those instead.
+    fn fill_empty_from_build(&mut self) {
+        let defaults = Self::default();
+        for (value, default) in [
+            (&mut self.api_base_url, defaults.api_base_url),
+            (&mut self.supabase_url, defaults.supabase_url),
+            (&mut self.anon_key, defaults.anon_key),
+        ] {
+            if value.trim().is_empty() {
+                *value = default;
+            }
         }
     }
 }
@@ -205,8 +228,11 @@ impl AppPaths {
 
     pub fn load_settings(&self) -> Result<Option<AppSettings>, SettingsError> {
         match fs::read_to_string(self.settings_file()) {
-            Ok(contents) => serde_json::from_str(&contents)
-                .map(Some)
+            Ok(contents) => serde_json::from_str::<AppSettings>(&contents)
+                .map(|mut settings| {
+                    settings.network.fill_empty_from_build();
+                    Some(settings)
+                })
                 .map_err(SettingsError::Decode),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(SettingsError::Read(error)),
@@ -285,6 +311,22 @@ mod tests {
             serde_json::from_slice::<AppSettings>(&bytes).unwrap(),
             settings
         );
+    }
+
+    #[test]
+    fn empty_saved_endpoints_fall_back_to_the_build_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        fs::create_dir_all(&paths.dirs.config).unwrap();
+        fs::write(
+            paths.settings_file(),
+            r#"{"network":{"api_base_url":"","device_name":"Desk"}}"#,
+        )
+        .unwrap();
+        let settings = paths.load_settings().unwrap().unwrap();
+        assert_eq!(settings.network.api_base_url, DEFAULT_API_BASE);
+        assert!(!DEFAULT_API_BASE.is_empty());
+        assert_eq!(settings.network.device_name, "Desk");
     }
 
     #[test]

@@ -5,7 +5,13 @@ fn main() {
     {
         println!("cargo:rustc-env=WSD_UPDATE_PUBLIC_KEY_EFFECTIVE={key}");
     }
-    embed_from_dotenv(&["WSD_ADMIN_PUBKEY", "WSD_AUTH_URL"]);
+    embed_from_dotenv(&[
+        "WSD_ADMIN_PUBKEY",
+        "WSD_AUTH_URL",
+        "WSD_API_BASE",
+        "WSD_SUPABASE_URL",
+        "WSD_SUPABASE_ANON_KEY",
+    ]);
     fastframe_i18n::build::compile_catalogs("../../i18n");
 }
 
