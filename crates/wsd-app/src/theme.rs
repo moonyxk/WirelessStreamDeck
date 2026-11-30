@@ -87,6 +87,8 @@ pub struct Palette {
     /// Placeholders and disabled content.
     pub dim: Color32,
     pub accent: Color32,
+    /// Primary button fill; in dark mode darker than `accent` so its label passes AA.
+    pub accent_fill: Color32,
     pub accent_hover: Color32,
     /// Background of selected navigation and list rows.
     pub accent_soft: Color32,
@@ -115,12 +117,13 @@ impl fastframe_theme::Palette for Palette {
                 secondary: hex(0xA8B7CB),
                 dim: hex(0x7A8BA3),
                 accent: hex(0x5B8DEF),
-                accent_hover: hex(0x7AA3F3),
+                accent_fill: hex(0x3D6FD9),
+                accent_hover: hex(0x3563C8),
                 accent_soft: hex(0x1E3150),
                 on_accent: Color32::WHITE,
                 connected: hex(0x35C98A),
                 warning: hex(0xE8B24B),
-                danger: hex(0xED5E69),
+                danger: hex(0xF06A74),
                 overlay: Color32::from_black_alpha(170),
                 shadow: Color32::from_black_alpha(110),
             },
@@ -138,11 +141,12 @@ impl fastframe_theme::Palette for Palette {
                 secondary: hex(0x516079),
                 dim: hex(0x7A879B),
                 accent: hex(0x3167D4),
+                accent_fill: hex(0x3167D4),
                 accent_hover: hex(0x2756B5),
                 accent_soft: hex(0xDCE7FA),
                 on_accent: Color32::WHITE,
-                connected: hex(0x168A5F),
-                warning: hex(0x9E650F),
+                connected: hex(0x127A54),
+                warning: hex(0x93600E),
                 danger: hex(0xB93442),
                 overlay: Color32::from_black_alpha(90),
                 shadow: Color32::from_black_alpha(36),
@@ -164,6 +168,7 @@ impl fastframe_theme::Palette for Palette {
             "secondary" => &mut self.secondary,
             "dim" => &mut self.dim,
             "accent" => &mut self.accent,
+            "accent_fill" => &mut self.accent_fill,
             "accent_hover" => &mut self.accent_hover,
             "accent_soft" => &mut self.accent_soft,
             "on_accent" => &mut self.on_accent,
@@ -466,16 +471,18 @@ mod tests {
         for palette in both() {
             for tone in [Tone::Accent, Tone::Connected, Tone::Warning, Tone::Danger] {
                 let color = palette.tone(tone);
-                assert!(
-                    contrast(color, palette.workspace) >= 3.0,
-                    "{tone:?} on workspace"
-                );
+                for surface in [palette.workspace, palette.raised] {
+                    assert!(contrast(color, surface) >= 4.5, "{tone:?} on {surface:?}");
+                }
                 assert!(
                     contrast(color, palette.soft(color)) >= 3.0,
                     "{tone:?} on its badge"
                 );
             }
-            assert!(contrast(palette.on_accent, palette.accent) >= 3.0);
+            // Button labels: primary on its fills, danger on its soft fill.
+            assert!(contrast(palette.on_accent, palette.accent_fill) >= 4.5);
+            assert!(contrast(palette.on_accent, palette.accent_hover) >= 4.5);
+            assert!(contrast(palette.danger, palette.soft(palette.danger)) >= 4.5);
         }
     }
 

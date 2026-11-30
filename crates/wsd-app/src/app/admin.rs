@@ -880,7 +880,6 @@ impl WirelessStreamDeckApp {
         let check = self.t("Check for updates");
         let download = self.t("Download update");
         let restart = self.t("Restart to update");
-        let retry = self.t("Retry");
         let failed_title = self.t("Update failed");
         let release_notes = self.t("Release notes");
         let manual_title = self.t("Install this update with your package manager");
@@ -891,7 +890,6 @@ impl WirelessStreamDeckApp {
             .is_some_and(|update| update.installable)
             && self.prepared_update.is_none()
             && !self.update_downloading;
-        let mut retry_clicked = false;
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = space::M;
             ui.horizontal(|ui| {
@@ -901,13 +899,8 @@ impl WirelessStreamDeckApp {
                 });
             });
             if self.update_failed {
-                retry_clicked = widgets::notice(
-                    ui,
-                    Tone::Danger,
-                    &failed_title,
-                    &self.update_status,
-                    Some(&retry),
-                );
+                // Download and check stay right below, so the notice needs no action.
+                widgets::notice(ui, Tone::Danger, &failed_title, &self.update_status, None);
             } else if !self.update_status.is_empty() {
                 ui.add(
                     egui::Label::new(
@@ -972,13 +965,6 @@ impl WirelessStreamDeckApp {
             }
             ui.add(egui::Label::new(meta(ui, &automatic_hint)).wrap());
         });
-        if retry_clicked {
-            if can_download {
-                self.download_available_update();
-            } else {
-                self.request_update_check();
-            }
-        }
     }
 
     fn settings_autostart(&mut self, ui: &mut egui::Ui) {
@@ -1606,16 +1592,21 @@ impl WirelessStreamDeckApp {
                 }
             }
             if let Some(error) = view.error.as_deref() {
+                // Retry reconnects, so the separate connect button would repeat it.
                 connect_clicked |= widgets::notice(ui, Tone::Danger, &failed, error, Some(&retry));
-            } else if let Some(detail) = view.detail.as_deref() {
-                ui.add(egui::Label::new(meta(ui, format!("{last_status}: {detail}"))).truncate());
-            }
-            let button = if connected {
-                Btn::secondary(&connect)
             } else {
-                Btn::primary(&connect)
-            };
-            connect_clicked |= ui.add(button.icon(Icon::Link)).clicked();
+                if let Some(detail) = view.detail.as_deref() {
+                    ui.add(
+                        egui::Label::new(meta(ui, format!("{last_status}: {detail}"))).truncate(),
+                    );
+                }
+                let button = if connected {
+                    Btn::secondary(&connect)
+                } else {
+                    Btn::primary(&connect)
+                };
+                connect_clicked |= ui.add(button.icon(Icon::Link)).clicked();
+            }
         });
         if changed {
             self.mark_settings_dirty();
@@ -1820,6 +1811,7 @@ impl WirelessStreamDeckApp {
         let from = self.t("From");
         let expires_in = self.t("Expires in");
         let minutes_label = self.t("Minutes");
+        let custom_label = self.t("Custom");
         let mut decision = None;
         let mut ask_permanent = None;
         widgets::section(ui, &title, |ui| {
@@ -1877,6 +1869,9 @@ impl WirelessStreamDeckApp {
                             }
                         }
                         ui.separator();
+                        ui.label(
+                            RichText::new(&custom_label).color(widgets::palette(ui).secondary),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut self.permission_minutes)
                                 .range(1..=1440)

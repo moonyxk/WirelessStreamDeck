@@ -144,7 +144,7 @@ fn button_look(palette: &Palette, kind: ButtonKind, hovered: bool, pressed: bool
             fill: if pressed || hovered {
                 palette.accent_hover
             } else {
-                palette.accent
+                palette.accent_fill
             },
             stroke: Stroke::NONE,
             content: palette.on_accent,
@@ -964,10 +964,17 @@ pub fn confirm_dialog(
                 } else {
                     Btn::primary(confirm)
                 };
-                if ui.add(confirm).clicked() {
+                let confirm = ui.add(confirm);
+                let cancel = ui.add(Btn::secondary(cancel));
+                // Keyboard users start on the safe choice; Tab reaches the other.
+                let focused = ui.memory(|memory| memory.focused());
+                if focused != Some(confirm.id) && focused != Some(cancel.id) {
+                    cancel.request_focus();
+                }
+                if confirm.clicked() {
                     decision = Some(Decision::Confirm);
                 }
-                if ui.add(Btn::secondary(cancel)).clicked() {
+                if cancel.clicked() {
                     decision = Some(Decision::Cancel);
                 }
             });
@@ -1069,5 +1076,43 @@ mod tests {
             harness.run();
         }
         assert!(shown);
+    }
+
+    #[test]
+    fn confirm_dialog_starts_on_cancel_and_answers_the_keyboard() {
+        let run = |keys: &[(egui::Modifiers, egui::Key)]| {
+            let mut decisions = Vec::new();
+            {
+                let mut harness = harness(|ui| {
+                    if let Some(decision) = confirm_dialog(
+                        ui.ctx(),
+                        "test",
+                        "Delete profile?",
+                        "This cannot be undone.",
+                        "Delete",
+                        "Cancel",
+                        true,
+                    ) {
+                        decisions.push(decision);
+                    }
+                });
+                harness.run();
+                for (modifiers, key) in keys {
+                    harness.key_press_modifiers(*modifiers, *key);
+                    harness.run();
+                }
+            }
+            decisions.first().copied()
+        };
+        let none = egui::Modifiers::NONE;
+        assert_eq!(run(&[(none, egui::Key::Enter)]), Some(Decision::Cancel));
+        assert_eq!(run(&[(none, egui::Key::Escape)]), Some(Decision::Cancel));
+        assert_eq!(
+            run(&[
+                (egui::Modifiers::SHIFT, egui::Key::Tab),
+                (none, egui::Key::Enter)
+            ]),
+            Some(Decision::Confirm)
+        );
     }
 }
