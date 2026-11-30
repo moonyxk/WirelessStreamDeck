@@ -19,7 +19,7 @@
   2. `build` (Matrix, siehe unten): Release-Build + Pakete → `actions/upload-artifact`
   3. `web` (ubuntu): `npm ci && npm run build` in `web/`
 - Cache: `Swatinem/rust-cache`
-- Secrets und Variablen für den Build: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `WSD_API_BASE` (werden zur Compile-Zeit per `option_env!` eingebettet)
+- Secrets und Variablen für den Build: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `WSD_API_BASE`, `WSD_ADMIN_PUBKEY` (Repository-Variable oder -Secret; `build.yml` reicht sie als `WSD_SUPABASE_URL`, `WSD_SUPABASE_ANON_KEY`, … weiter, die App bettet sie zur Compile-Zeit per `option_env!` ein)
 - Debug-Modus (F8): Repository-Variable `WSD_ADMIN_PUBKEY` (Standard-Base64,
   32-Byte-Ed25519-Public-Key) und optional `WSD_AUTH_URL` (Standard
   `https://wsd.service-runner.org/auth`). Ohne `WSD_ADMIN_PUBKEY` meldet F8
