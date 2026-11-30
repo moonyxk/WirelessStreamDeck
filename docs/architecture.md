@@ -58,7 +58,7 @@ docs/                        # diese Dokumentation
 | `wsd-deck` | elgato-streamdeck, hidapi, image, gif, resvg (Lucide-SVG), ab_glyph | `DeckDevice`-Trait, Hotplug, Rendering |
 | `wsd-net` | tokio, tokio-tungstenite, reqwest (rustls), serde_json | Realtime-Channel, REST, Pairing, Reconnect |
 | `wsd-actions` | enigo (Eingaben), open, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
-| `wsd-app` | eframe/egui, ratatui/crossterm, fastframe-*, clap, reqwest | GUI, Headless-/TUI-Client, Update/Autostart, Verknüpfung aller Crates |
+| `wsd-app` | eframe/egui, ratatui/crossterm, fastframe-*, clap, reqwest, notify-rust | GUI, Headless-/TUI-Client, Update/Autostart, Verknüpfung aller Crates |
 
 ## Laufzeitmodell
 - **Tokio-Runtime** im Hintergrund für Netzwerk, Deck-I/O und Aktionen. Die egui-UI läuft im Haupt-Thread.
@@ -148,6 +148,11 @@ Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Sch
   beendet sich die App. Das Menü zeigt eine deaktivierte Statuszeile (Rolle ·
   Geräte online) und bis zu acht Profile als flache Liste (aktives mit ✓), weil
   `fastframe-tray` nur feste `'static`-IDs ohne Untermenüs/Häkchen kennt.
+  Neue Freigabe-Anfragen lösen per `notify-rust` (Hintergrundthread) eine
+  System-Benachrichtigung aus, wenn ein Tray existiert, das Fenster nicht im
+  Vordergrund ist und `permission_notifications` an ist (Standard).
+  Bei einem MSI-Upgrade bleibt Autostart aus, wenn der Run-Wert fehlt
+  (`RegistrySearch` + `SetProperty AUTOSTART=0`).
 - Datei-Drops werden als PNG/JPEG/GIF geprüft, als SHA-256-Dateiname unter
   `assets/` gespeichert und als `AssetReference` an die gewählte Taste
   gebunden. Gleichartiges Bearbeiten ist für Host und User möglich; die

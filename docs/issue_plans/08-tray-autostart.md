@@ -1,23 +1,29 @@
 # Plan: Tray mit Windows-Start (#8)
 
 - Issue: [#8](https://github.com/moonyxk/WirelessStreamDeck/issues/8)
-- Status: teilweise umgesetzt (2026-11-30)
+- Status: umgesetzt (2026-11-30)
 
 ## Umsetzungsstand
 - Erledigt: close-to-tray mit einmaligem Hinweis und Schalter (Einstellungen › Autostart), Tray-Menü mit Statuszeile
-  und Profilen, Autostart-Frage nach der Rollenwahl, MSI-Autostart über denselben Run-Wert.
+  und Profilen, Autostart-Frage nach der Rollenwahl, MSI-Autostart über denselben Run-Wert, System-Benachrichtigung
+  bei neuen Freigabe-Anfragen (`notify-rust`, nur mit Tray und wenn das Fenster nicht im Vordergrund ist; abschaltbar
+  unter Einstellungen › Autostart).
+- MSI-Upgrade: `RegistrySearch` liest den bestehenden Run-Wert; fehlt er bei einem Upgrade, setzt `SetProperty`
+  `AUTOSTART=0`. Eine in der App abgeschaltete Autostart-Einstellung bleibt so beim Update aus.
 - Abweichungen:
   - Profile als flache Liste (max. 8, aktives mit ✓): `fastframe-tray` kann keine Untermenüs/Häkchen und braucht
     `'static`-IDs.
   - Das MSI hat keine Dialog-Oberfläche; statt Checkbox gibt es die Property `AUTOSTART` (Standard `1`,
-    `msiexec /i … AUTOSTART=0` schaltet ab). Eine sichtbare Checkbox braucht einen WixUI-Dialog.
+    `msiexec /i … AUTOSTART=0` schaltet ab). Eine sichtbare Checkbox bräuchte die WixUI-Erweiterung plus einen
+    eigenen Dialog (Standard-WixUI hat keine passende Checkbox) und bleibt deshalb offen.
+  - Ein Klick auf die Benachrichtigung öffnet das Fenster nicht (`notify-rust` bietet unter Windows keinen
+    Klick-Callback); das Fenster öffnet sich über das Tray-Symbol.
   - Bestehende Installationen mit Rolle sehen die Autostart-Frage einmal beim nächsten Start.
 - Offen:
-  - Schritt 6 (Benachrichtigung bei Freigabe-Anfragen): fastframe bietet keine Notifications; Crate (z. B.
-    `notify-rust`/`winrt-notification`) noch nicht gewählt.
   - Sichtbare WiX-Checkbox „Mit Windows starten“.
-  - Ein MSI-Upgrade setzt den Run-Wert wieder, auch wenn er in der App abgeschaltet wurde.
-  - Manuelle Tests: MSI-Installation, Tray-Verhalten unter Linux/macOS, Wiki (#15).
+  - Windows-Toasts zeigen ohne registrierte AppUserModelID die Standard-Absenderkennung von `notify-rust`.
+  - Manuelle Tests: MSI-Installation und -Upgrade, Benachrichtigung bei verstecktem Fenster, Tray unter
+    Linux/macOS.
 
 ## Ziel
 Die App läuft unauffällig im Tray, startet mit Windows und meldet sich nur, wenn etwas zu tun ist.
