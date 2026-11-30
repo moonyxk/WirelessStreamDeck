@@ -1681,3 +1681,27 @@ msgstr "Über"
 
 msgid "Attach this diagnostics ZIP to the bug report:"
 msgstr "Hänge diese Diagnose-ZIP an die Fehlermeldung an:"
+
+msgid "devices online"
+msgstr "Geräte online"
+
+msgid "Keeps running in the tray"
+msgstr "Läuft im Infobereich weiter"
+
+msgid "Closing the window keeps Wireless Stream Deck running in the tray. Use Quit in the tray menu to exit. You can change this in Settings."
+msgstr "Wenn du das Fenster schließt, läuft Wireless Stream Deck im Infobereich weiter. Zum Beenden wähle „Beenden“ im Menü des Infobereichs. Das kannst du in den Einstellungen ändern."
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Start with the system?"
+msgstr "Mit dem System starten?"
+
+msgid "Wireless Stream Deck can start hidden in the tray when you sign in. You can change this later in Settings."
+msgstr "Wireless Stream Deck kann bei der Anmeldung versteckt im Infobereich starten. Das kannst du später in den Einstellungen ändern."
+
+msgid "Start with the system"
+msgstr "Mit dem System starten"
+
+msgid "Closing the window keeps the app running in the tray"
+msgstr "Fenster schließen lässt die App im Infobereich weiterlaufen"

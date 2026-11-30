@@ -1009,6 +1009,7 @@ impl WirelessStreamDeckApp {
         let unsupported = self.t("Login startup is unavailable for this installation");
         let approval_body = self.t("Allow Wireless Stream Deck to start at login in the system settings, then return here.");
         let applying = self.t("Applying");
+        let close_to_tray = self.t("Closing the window keeps the app running in the tray");
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = space::M;
             tone_badge(ui, tone, Some(icon), &badge);
@@ -1040,6 +1041,12 @@ impl WirelessStreamDeckApp {
                         widgets::notice(ui, Tone::Warning, &badge, &approval_body, None);
                     }
                 }
+            }
+            if ui
+                .checkbox(&mut self.settings.close_to_tray, &close_to_tray)
+                .changed()
+            {
+                self.mark_settings_dirty();
             }
         });
     }

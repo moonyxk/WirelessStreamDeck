@@ -41,6 +41,9 @@ mod admin;
 mod debug_window;
 mod editor;
 mod shell;
+mod tray;
+
+pub(crate) use tray::PROFILE_SLOTS;
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 const MAX_EVENTS: usize = 80;
@@ -110,6 +113,9 @@ pub struct WirelessStreamDeckApp {
     show_about: bool,
     pending_assets: BTreeMap<String, Vec<u8>>,
     tray: Option<Tray>,
+    tray_menu_labels: Vec<String>,
+    tray_hint_open: bool,
+    quitting: bool,
     signals: Receiver<AppSignal>,
     startup_warning: Option<String>,
     system_dark: bool,
@@ -330,6 +336,9 @@ impl WirelessStreamDeckApp {
             show_about: false,
             pending_assets: BTreeMap::new(),
             tray: startup.tray,
+            tray_menu_labels: Vec::new(),
+            tray_hint_open: false,
+            quitting: false,
             signals: startup.signals,
             startup_warning,
             system_dark,
@@ -2637,12 +2646,13 @@ impl WirelessStreamDeckApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayEvent::Menu("save") => self.save_all(),
-                TrayEvent::Menu("quit") => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                TrayEvent::Menu("quit") => self.quit_from_tray(ctx),
+                TrayEvent::Menu(id) => {
+                    self.handle_tray_profile(id);
                 }
-                TrayEvent::Menu(_) => {}
             }
         }
+        self.refresh_tray_menu();
 
         let now = Instant::now();
         if self
@@ -2960,6 +2970,7 @@ impl WirelessStreamDeckApp {
         let show = self.t("Show window");
         let save = self.t("Save");
         let quit = self.t("Quit");
+        self.tray_menu_labels.clear();
         let Some(tray) = self.tray.as_mut() else {
             return;
         };
@@ -3231,6 +3242,7 @@ impl eframe::App for WirelessStreamDeckApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_background(ctx);
         self.process_debug(ctx);
+        self.handle_close_request(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -3240,6 +3252,7 @@ impl eframe::App for WirelessStreamDeckApp {
         self.tick_virtual(ui.ctx());
         self.show_shell(ui);
         self.show_debug(ui);
+        self.show_tray_dialogs(ui.ctx());
         self.acknowledge_update_receipt();
     }
 

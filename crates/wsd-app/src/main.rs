@@ -241,12 +241,26 @@ fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
             icon: tray_icon_rgba,
             template_icon: Some(tray_template_rgba),
             themed_icon: false,
-            menu: vec![
-                MenuItem::action("show", text(settings.locale, "Show window")),
-                MenuItem::action("save", text(settings.locale, "Save")),
-                MenuItem::Separator,
-                MenuItem::action("quit", text(settings.locale, "Quit")),
-            ],
+            menu: {
+                let mut menu = vec![
+                    MenuItem::action("status", text(settings.locale, "Wireless Stream Deck"))
+                        .enabled(false),
+                    MenuItem::Separator,
+                ];
+                menu.extend(
+                    app::PROFILE_SLOTS
+                        .iter()
+                        .map(|slot| MenuItem::action(slot, "").visible(false)),
+                );
+                menu.extend([
+                    MenuItem::Separator,
+                    MenuItem::action("show", text(settings.locale, "Show window")),
+                    MenuItem::action("save", text(settings.locale, "Save")),
+                    MenuItem::Separator,
+                    MenuItem::action("quit", text(settings.locale, "Quit")),
+                ]);
+                menu
+            },
         },
         move || {
             let _ = tray_signals.send(AppSignal::Wake);

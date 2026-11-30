@@ -130,6 +130,9 @@ pub struct AppSettings {
     pub theme: ThemePreference,
     pub virtual_model: DeckModel,
     pub automatic_updates: bool,
+    pub close_to_tray: bool,
+    pub tray_hint_shown: bool,
+    pub autostart_asked: bool,
     pub network: NetworkSettings,
     pub integrations: IntegrationSettings,
 }
@@ -142,6 +145,9 @@ impl Default for AppSettings {
             theme: ThemePreference::System,
             virtual_model: DeckModel::Mk2,
             automatic_updates: true,
+            close_to_tray: true,
+            tray_hint_shown: false,
+            autostart_asked: false,
             network: NetworkSettings::default(),
             integrations: IntegrationSettings::default(),
         }
@@ -318,6 +324,9 @@ mod tests {
             theme: ThemePreference::Dark,
             virtual_model: DeckModel::Plus,
             automatic_updates: false,
+            close_to_tray: false,
+            tray_hint_shown: true,
+            autostart_asked: true,
             network: NetworkSettings::default(),
             integrations: IntegrationSettings::default(),
         };
