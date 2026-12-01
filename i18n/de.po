@@ -512,6 +512,18 @@ msgstr "Dieses Paket ist nicht von einem für diesen Build konfigurierten Heraus
 msgid "Capabilities"
 msgstr "Funktionen"
 
+msgid "May send keyboard input"
+msgstr "Darf Tastatureingaben senden"
+
+msgid "May store up to 64 KiB of plugin state"
+msgstr "Darf bis zu 64 KiB Plugin-Zustand speichern"
+
+msgid "May access the host"
+msgstr "Darf diesen Host aufrufen:"
+
+msgid "May control the application"
+msgstr "Darf diese Anwendung steuern:"
+
 msgid "Reload plugins"
 msgstr "Plugins neu laden"
 

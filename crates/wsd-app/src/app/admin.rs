@@ -760,7 +760,7 @@ impl WirelessStreamDeckApp {
                                 ui,
                                 Tone::Warning,
                                 Some(Icon::Key),
-                                capability,
+                                &self.plugin_capability_description(capability),
                             );
                         }
                     });
@@ -790,6 +790,29 @@ impl WirelessStreamDeckApp {
             }
             Some(false) => self.admin.pending_plugin = None,
             None => {}
+        }
+    }
+
+    fn plugin_capability_description(&self, capability: &str) -> String {
+        match capability {
+            "input" => self.t("May send keyboard input"),
+            "storage" => self.t("May store up to 64 KiB of plugin state"),
+            value if value.starts_with("net:") => format!(
+                "{} {}",
+                self.t("May access the host"),
+                value
+                    .strip_prefix("net:")
+                    .expect("the capability prefix was checked")
+            ),
+            value if value.starts_with("app-bridge:") => format!(
+                "{} {}",
+                self.t("May control the application"),
+                value
+                    .strip_prefix("app-bridge:")
+                    .expect("the capability prefix was checked")
+            ),
+            "none" => self.t("Sandboxed, no host access"),
+            _ => capability.to_owned(),
         }
     }
 
@@ -1964,7 +1987,12 @@ impl WirelessStreamDeckApp {
                     tone_badge(ui, Tone::Connected, Some(Icon::Lock), &sandboxed);
                 } else {
                     for capability in &capabilities {
-                        tone_badge(ui, Tone::Warning, Some(Icon::Key), capability);
+                        tone_badge(
+                            ui,
+                            Tone::Warning,
+                            Some(Icon::Key),
+                            &self.plugin_capability_description(capability),
+                        );
                     }
                 }
             });

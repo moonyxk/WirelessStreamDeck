@@ -7,8 +7,9 @@ use wsd_actions::integrations::OptionsJob;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
     IntegrationEvent, IntegrationJob, IntegrationProvider, IntegrationVault, IntegrationWorker,
-    PermissionStatus, PluginFinished, PluginJob, PluginWorker, change_scopes, consume_once,
-    permission_status, remove_expired, sensitive_scopes,
+    PermissionStatus, PluginFinished, PluginJob, PluginOptionsJob, PluginStatusFinished,
+    PluginStatusJob, PluginWorker, change_scopes, consume_once, permission_status, remove_expired,
+    sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId,
@@ -189,6 +190,10 @@ struct HeadlessState {
     display_states: crate::display::DisplayStates,
     next_display_refresh: Instant,
     next_integration_refresh: Instant,
+    plugin_status_next: BTreeMap<String, Instant>,
+    plugin_status_pending: BTreeMap<String, HeadlessPluginStatusTarget>,
+    plugin_status_last: BTreeMap<String, String>,
+    plugin_status_errors: BTreeMap<String, Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -284,8 +289,21 @@ impl HeadlessState {
             display_states: BTreeMap::new(),
             next_display_refresh: Instant::now(),
             next_integration_refresh: Instant::now(),
+            plugin_status_next: BTreeMap::new(),
+            plugin_status_pending: BTreeMap::new(),
+            plugin_status_last: BTreeMap::new(),
+            plugin_status_errors: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Debug)]
+struct HeadlessPluginStatusTarget {
+    key: String,
+    plugin_id: String,
+    action_id: String,
+    settings: serde_json::Value,
+    interval: Duration,
 }
 
 pub fn run_headless(
@@ -419,6 +437,7 @@ pub fn run_headless(
                 settings.role.unwrap_or_default(),
                 &action_worker,
                 integration_worker.as_ref(),
+                plugin_worker.as_ref(),
             );
             if settings.role == Some(AppRole::Host)
                 && !pair_code_requested
@@ -477,6 +496,38 @@ pub fn run_headless(
                 &mut state,
                 network.as_ref(),
                 &local_device_id,
+                finished,
+            );
+        }
+        let plugin_options = plugin_worker
+            .as_ref()
+            .map(PluginWorker::poll_options)
+            .unwrap_or_default();
+        for finished in plugin_options {
+            let (choices, error) = match finished.result {
+                Ok(choices) => (choices, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            send_message(
+                network.as_ref(),
+                &finished.requester,
+                Message::OptionsResponse {
+                    request_id: finished.request_id,
+                    choices,
+                    error,
+                },
+            );
+        }
+        poll_headless_plugin_status(&mut state, plugin_worker.as_ref());
+        let plugin_status = plugin_worker
+            .as_ref()
+            .map(PluginWorker::poll_status)
+            .unwrap_or_default();
+        for finished in plugin_status {
+            handle_headless_plugin_status_finished(
+                &mut state,
+                network.as_ref(),
+                plugin_worker.as_ref(),
                 finished,
             );
         }
@@ -632,6 +683,7 @@ pub fn run_headless(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_network_update(
     paths: &AppPaths,
     state: &mut HeadlessState,
@@ -640,6 +692,7 @@ fn handle_network_update(
     role: AppRole,
     action_worker: &ActionWorker,
     integration_worker: Option<&IntegrationWorker>,
+    plugin_worker: Option<&PluginWorker>,
 ) {
     match update {
         NetworkUpdate::RoomReady(room) => {
@@ -677,6 +730,7 @@ fn handle_network_update(
                 message,
                 role,
                 integration_worker,
+                plugin_worker,
             );
         }
         NetworkUpdate::Session(SessionEvent::Asset { sha256, bytes }) => {
@@ -712,6 +766,7 @@ fn handle_message(
     message: Message,
     role: AppRole,
     integration_worker: Option<&IntegrationWorker>,
+    plugin_worker: Option<&PluginWorker>,
 ) {
     if role == AppRole::Host
         && !state.trusted_peers.contains(&from)
@@ -1147,6 +1202,7 @@ fn handle_message(
                 state,
                 network,
                 integration_worker,
+                plugin_worker,
                 from,
                 request_id,
                 target,
@@ -1615,6 +1671,227 @@ fn handle_plugin_finished(
     }
 }
 
+fn poll_headless_plugin_status(state: &mut HeadlessState, worker: Option<&PluginWorker>) {
+    let targets = visible_headless_plugin_status_targets(state, worker);
+    let visible = targets
+        .iter()
+        .map(|target| target.key.clone())
+        .collect::<BTreeSet<_>>();
+    state
+        .plugin_status_next
+        .retain(|key, _| visible.contains(key));
+    let removed_status = state
+        .plugin_status_last
+        .iter()
+        .filter(|(key, _)| !visible.contains(*key))
+        .map(|(_, status)| status.clone())
+        .collect::<BTreeSet<_>>();
+    state
+        .plugin_status_last
+        .retain(|key, _| visible.contains(key));
+    if removed_status.contains(&state.status) {
+        state.status = "Ready".into();
+        state.render_dirty = true;
+    }
+    let pending = state
+        .plugin_status_pending
+        .values()
+        .map(|target| target.key.clone())
+        .collect::<BTreeSet<_>>();
+    let Some(worker) = worker else {
+        return;
+    };
+    let now = Instant::now();
+    for target in targets {
+        if pending.contains(&target.key)
+            || state
+                .plugin_status_next
+                .get(&target.key)
+                .is_some_and(|next| now < *next)
+        {
+            continue;
+        }
+        let request_id = uuid::Uuid::new_v4().to_string();
+        match worker.status(PluginStatusJob {
+            request_id: request_id.clone(),
+            plugin_id: target.plugin_id.clone(),
+            action_id: target.action_id.clone(),
+            settings: target.settings.clone(),
+        }) {
+            Ok(()) => {
+                state
+                    .plugin_status_next
+                    .insert(target.key.clone(), now + target.interval);
+                state.plugin_status_pending.insert(request_id, target);
+            }
+            Err(error) => {
+                state.plugin_status_next.insert(
+                    target.key.clone(),
+                    now + target.interval.max(Duration::from_secs(30)),
+                );
+                if state
+                    .plugin_status_errors
+                    .get(&target.key)
+                    .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(30))
+                {
+                    log::warn!(
+                        "plugin status {}.{}: {error}",
+                        target.plugin_id,
+                        target.action_id
+                    );
+                    state.plugin_status_errors.insert(target.key, now);
+                }
+            }
+        }
+    }
+}
+
+fn handle_headless_plugin_status_finished(
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    worker: Option<&PluginWorker>,
+    finished: PluginStatusFinished,
+) {
+    let Some(target) = state.plugin_status_pending.remove(&finished.request_id) else {
+        return;
+    };
+    if !visible_headless_plugin_status_targets(state, worker)
+        .iter()
+        .any(|visible| visible.key == target.key)
+    {
+        return;
+    }
+    let now = Instant::now();
+    match finished.result {
+        Ok(status) if !status.trim().is_empty() => {
+            state.plugin_status_errors.remove(&target.key);
+            state
+                .plugin_status_next
+                .insert(target.key.clone(), now + target.interval);
+            let value = format!(
+                "plugin {}.{}: {}",
+                target.plugin_id,
+                target.action_id,
+                status.trim()
+            );
+            if state.plugin_status_last.get(&target.key) != Some(&value) {
+                state.plugin_status_last.insert(target.key, value.clone());
+                state.status = value.clone();
+                state.render_dirty = true;
+                send_message(
+                    network,
+                    "*",
+                    Message::RenderHint {
+                        profile_id: Some(state.config.active_profile),
+                        page_id: Some(state.active_page),
+                        status: vec![value],
+                    },
+                );
+            }
+        }
+        Ok(_) => {
+            state.plugin_status_errors.remove(&target.key);
+            state
+                .plugin_status_next
+                .insert(target.key.clone(), now + target.interval);
+            if state
+                .plugin_status_last
+                .remove(&target.key)
+                .is_some_and(|previous| state.status == previous)
+            {
+                state.status = "Ready".into();
+            }
+            state.render_dirty = true;
+        }
+        Err(error) => {
+            state.plugin_status_next.insert(
+                target.key.clone(),
+                now + target.interval.max(Duration::from_secs(30)),
+            );
+            if state
+                .plugin_status_errors
+                .get(&target.key)
+                .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(30))
+            {
+                log::warn!(
+                    "plugin status {}.{}: {error}",
+                    target.plugin_id,
+                    target.action_id
+                );
+                state.plugin_status_errors.insert(target.key, now);
+            }
+        }
+    }
+}
+
+fn visible_headless_plugin_status_targets(
+    state: &HeadlessState,
+    worker: Option<&PluginWorker>,
+) -> Vec<HeadlessPluginStatusTarget> {
+    let Some(page) = state
+        .config
+        .active_profile()
+        .and_then(|profile| profile.page(state.active_page))
+    else {
+        return Vec::new();
+    };
+    let Some(worker) = worker else {
+        return Vec::new();
+    };
+    let mut actions = BTreeMap::new();
+    for (index, key) in &page.keys {
+        let origin = ActionOrigin::Key {
+            profile: state.config.active_profile,
+            page: state.active_page,
+            index: *index,
+        };
+        let action = if key.action == Action::Toggle {
+            state
+                .toggle_states
+                .get(&origin)
+                .and_then(|state| key.states.get(*state))
+                .map(|state| &state.action)
+        } else {
+            Some(&key.action)
+        };
+        crate::app::collect_plugin_actions(action, &mut actions);
+    }
+    for dial in page.dials.values() {
+        crate::app::collect_plugin_actions(dial.turn_left.as_ref(), &mut actions);
+        crate::app::collect_plugin_actions(dial.turn_right.as_ref(), &mut actions);
+        crate::app::collect_plugin_actions(dial.press.as_ref(), &mut actions);
+    }
+    if let Some(strip) = &page.touchstrip {
+        crate::app::collect_plugin_actions(strip.swipe_left.as_ref(), &mut actions);
+        crate::app::collect_plugin_actions(strip.swipe_right.as_ref(), &mut actions);
+        for segment in &strip.segments {
+            crate::app::collect_plugin_actions(segment.tap.as_ref(), &mut actions);
+        }
+    }
+    actions
+        .into_iter()
+        .filter_map(|(key, (plugin_id, action_id, settings))| {
+            let descriptor = worker
+                .descriptors()
+                .iter()
+                .find(|plugin| plugin.id == plugin_id)?;
+            descriptor
+                .actions
+                .iter()
+                .any(|action| action.id == action_id)
+                .then_some(())?;
+            let interval = descriptor.status_interval_ms?;
+            Some(HeadlessPluginStatusTarget {
+                key,
+                plugin_id,
+                action_id,
+                settings,
+                interval: Duration::from_millis(interval).min(Duration::from_secs(24 * 60 * 60)),
+            })
+        })
+        .collect()
+}
+
 fn handle_integration_event(
     paths: &AppPaths,
     state: &mut HeadlessState,
@@ -1734,6 +2011,7 @@ fn handle_headless_options_request(
     state: &mut HeadlessState,
     network: Option<&NetworkWorker>,
     integration_worker: Option<&IntegrationWorker>,
+    plugin_worker: Option<&PluginWorker>,
     requester: String,
     request_id: String,
     target: OptionsTarget,
@@ -1785,15 +2063,37 @@ fn handle_headless_options_request(
                 );
             }
         }
-        OptionsTarget::Plugin { .. } => send_message(
-            network,
-            &requester,
-            Message::OptionsResponse {
-                request_id,
-                choices: Vec::new(),
-                error: Some("dynamic plugin options require wsd:plugin@0.2.0 (#11)".into()),
-            },
-        ),
+        OptionsTarget::Plugin {
+            plugin_id,
+            action_id,
+            field,
+        } => {
+            let error = plugin_worker
+                .ok_or_else(|| "plugin worker unavailable".to_owned())
+                .and_then(|worker| {
+                    worker.list_options(PluginOptionsJob {
+                        request_id: request_id.clone(),
+                        requester: requester.clone(),
+                        plugin_id,
+                        action_id,
+                        field,
+                        settings,
+                        query,
+                    })
+                })
+                .err();
+            if let Some(error) = error {
+                send_message(
+                    network,
+                    &requester,
+                    Message::OptionsResponse {
+                        request_id,
+                        choices: Vec::new(),
+                        error: Some(error),
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -2179,6 +2479,20 @@ fn render_deck(
         if key == 0 && is_integration_status(&state.status) {
             appearance.live_status = Some(state.status.clone());
         }
+        let runtime_action = if page.action == Action::Toggle {
+            state
+                .toggle_states
+                .get(&origin)
+                .and_then(|index| page.states.get(*index))
+                .map(|state| &state.action)
+        } else {
+            Some(&page.action)
+        };
+        if let Some(status) =
+            crate::app::plugin_status_for_action(runtime_action, &state.plugin_status_last)
+        {
+            appearance.live_status = Some(status);
+        }
         let bytes = appearance
             .image
             .as_ref()
@@ -2243,7 +2557,7 @@ fn render_deck(
 
 fn is_integration_status(status: &str) -> bool {
     let status = status.trim().to_ascii_lowercase();
-    ["obs", "spotify", "twitch", "discord"]
+    ["obs", "spotify", "twitch", "discord", "plugin "]
         .iter()
         .any(|provider| status.starts_with(provider))
 }

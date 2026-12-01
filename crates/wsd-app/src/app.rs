@@ -19,8 +19,9 @@ use wsd_actions::integrations::OptionsJob;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationEvent,
     IntegrationFinished, IntegrationJob, IntegrationProvider, IntegrationWorker, ObsCredentials,
-    PermissionStatus, PluginDescriptor, PluginFinished, PluginJob, PluginManager, PluginWorker,
-    change_scopes, consume_once, permission_status, remove_expired, sensitive_scopes,
+    PermissionStatus, PluginDescriptor, PluginFinished, PluginJob, PluginManager, PluginOptionsJob,
+    PluginStatusFinished, PluginStatusJob, PluginWorker, change_scopes, consume_once,
+    permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
@@ -159,6 +160,10 @@ pub struct WirelessStreamDeckApp {
     next_integration_refresh: Instant,
     live_integration_status: Option<String>,
     plugin_worker: Option<PluginWorker>,
+    plugin_status_next: BTreeMap<String, Instant>,
+    plugin_status_pending: BTreeMap<String, PluginStatusTarget>,
+    plugin_status_last: BTreeMap<String, String>,
+    plugin_status_errors: BTreeMap<String, Instant>,
     display_states: crate::display::DisplayStates,
     update_worker: Option<UpdateWorker>,
     available_update: Option<AvailableUpdate>,
@@ -392,6 +397,10 @@ impl WirelessStreamDeckApp {
             next_integration_refresh: Instant::now(),
             live_integration_status: None,
             plugin_worker,
+            plugin_status_next: BTreeMap::new(),
+            plugin_status_pending: BTreeMap::new(),
+            plugin_status_last: BTreeMap::new(),
+            plugin_status_errors: BTreeMap::new(),
             display_states: BTreeMap::new(),
             update_worker,
             available_update: None,
@@ -514,6 +523,10 @@ impl WirelessStreamDeckApp {
 
     fn restart_plugin_worker(&mut self) {
         self.plugin_worker = None;
+        self.plugin_status_next.clear();
+        self.plugin_status_pending.clear();
+        self.plugin_status_last.clear();
+        self.plugin_status_errors.clear();
         self.plugin_error = None;
         if self.settings.role != Some(AppRole::Host) {
             return;
@@ -827,7 +840,7 @@ impl WirelessStreamDeckApp {
         if let Err(error) = std::thread::Builder::new()
             .name("wsd-plugin-install".into())
             .spawn(move || {
-                let _ = sender.send(PluginManager::install_package_if_unchanged(
+                let _ = sender.send(PluginManager::install_package_approved(
                     &source,
                     &destination,
                     Some(&expected_archive_sha256),
@@ -1604,11 +1617,28 @@ impl WirelessStreamDeckApp {
                             self.option_ui.borrow_mut().fail(&request.request_id, error);
                         }
                     }
-                    OptionsTarget::Plugin { .. } => {
-                        self.option_ui.borrow_mut().fail(
-                            &request.request_id,
-                            "dynamic plugin options require wsd:plugin@0.2.0 (#11)",
-                        );
+                    OptionsTarget::Plugin {
+                        plugin_id,
+                        action_id,
+                        field,
+                    } => {
+                        let Some(worker) = self.plugin_worker.as_ref() else {
+                            self.option_ui
+                                .borrow_mut()
+                                .fail(&request.request_id, "plugin worker unavailable");
+                            continue;
+                        };
+                        if let Err(error) = worker.list_options(PluginOptionsJob {
+                            request_id: request.request_id.clone(),
+                            requester: self.local_device_id.clone(),
+                            plugin_id,
+                            action_id,
+                            field,
+                            settings: request.settings,
+                            query: request.query,
+                        }) {
+                            self.option_ui.borrow_mut().fail(&request.request_id, error);
+                        }
                     }
                 },
                 Some(AppRole::User) => {
@@ -1719,14 +1749,41 @@ impl WirelessStreamDeckApp {
                     );
                 }
             }
-            OptionsTarget::Plugin { .. } => self.send_network_message(
-                &requester,
-                Message::OptionsResponse {
-                    request_id,
-                    choices: Vec::new(),
-                    error: Some("dynamic plugin options require wsd:plugin@0.2.0 (#11)".into()),
-                },
-            ),
+            OptionsTarget::Plugin {
+                plugin_id,
+                action_id,
+                field,
+            } => {
+                let Some(worker) = self.plugin_worker.as_ref() else {
+                    self.send_network_message(
+                        &requester,
+                        Message::OptionsResponse {
+                            request_id,
+                            choices: Vec::new(),
+                            error: Some("plugin worker unavailable".into()),
+                        },
+                    );
+                    return;
+                };
+                if let Err(error) = worker.list_options(PluginOptionsJob {
+                    request_id: request_id.clone(),
+                    requester: requester.clone(),
+                    plugin_id,
+                    action_id,
+                    field,
+                    settings,
+                    query,
+                }) {
+                    self.send_network_message(
+                        &requester,
+                        Message::OptionsResponse {
+                            request_id,
+                            choices: Vec::new(),
+                            error: Some(error),
+                        },
+                    );
+                }
+            }
         }
     }
 
@@ -1849,6 +1906,210 @@ impl WirelessStreamDeckApp {
                 },
             );
         }
+    }
+
+    fn poll_plugin_status(&mut self) {
+        let targets = self.visible_plugin_status_targets();
+        let visible_keys = targets
+            .iter()
+            .map(|target| target.key.clone())
+            .collect::<BTreeSet<_>>();
+        self.plugin_status_next
+            .retain(|key, _| visible_keys.contains(key));
+        let removed_status = self
+            .plugin_status_last
+            .iter()
+            .filter(|(key, _)| !visible_keys.contains(*key))
+            .map(|(_, status)| status.clone())
+            .collect::<BTreeSet<_>>();
+        self.plugin_status_last
+            .retain(|key, _| visible_keys.contains(key));
+        if self
+            .live_integration_status
+            .as_ref()
+            .is_some_and(|status| removed_status.contains(status))
+        {
+            self.live_integration_status = None;
+            self.render_dirty = true;
+        }
+        let pending = self
+            .plugin_status_pending
+            .values()
+            .map(|target| target.key.clone())
+            .collect::<BTreeSet<_>>();
+        let Some(worker) = self.plugin_worker.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        for target in targets {
+            if pending.contains(&target.key)
+                || self
+                    .plugin_status_next
+                    .get(&target.key)
+                    .is_some_and(|next| now < *next)
+            {
+                continue;
+            }
+            let request_id = uuid::Uuid::new_v4().to_string();
+            match worker.status(PluginStatusJob {
+                request_id: request_id.clone(),
+                plugin_id: target.plugin_id.clone(),
+                action_id: target.action_id.clone(),
+                settings: target.settings.clone(),
+            }) {
+                Ok(()) => {
+                    self.plugin_status_next
+                        .insert(target.key.clone(), now + target.interval);
+                    self.plugin_status_pending.insert(request_id, target);
+                }
+                Err(error) => {
+                    self.plugin_status_next.insert(
+                        target.key.clone(),
+                        now + target.interval.max(Duration::from_secs(30)),
+                    );
+                    if self
+                        .plugin_status_errors
+                        .get(&target.key)
+                        .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(30))
+                    {
+                        log::warn!(
+                            "plugin status {}.{}: {error}",
+                            target.plugin_id,
+                            target.action_id
+                        );
+                        self.plugin_status_errors.insert(target.key, now);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_plugin_status_finished(&mut self, finished: PluginStatusFinished) {
+        let Some(target) = self.plugin_status_pending.remove(&finished.request_id) else {
+            return;
+        };
+        if !self
+            .visible_plugin_status_targets()
+            .iter()
+            .any(|visible| visible.key == target.key)
+        {
+            return;
+        }
+        let now = Instant::now();
+        match finished.result {
+            Ok(status) if !status.trim().is_empty() => {
+                self.plugin_status_errors.remove(&target.key);
+                self.plugin_status_next
+                    .insert(target.key.clone(), now + target.interval);
+                let value = format!(
+                    "plugin {}.{}: {}",
+                    target.plugin_id,
+                    target.action_id,
+                    status.trim()
+                );
+                if self.plugin_status_last.get(&target.key) != Some(&value) {
+                    self.plugin_status_last.insert(target.key, value.clone());
+                    self.live_integration_status = Some(value.clone());
+                    self.render_dirty = true;
+                    self.send_network_message(
+                        "*",
+                        Message::RenderHint {
+                            profile_id: Some(self.config.active_profile),
+                            page_id: Some(self.active_page),
+                            status: vec![value],
+                        },
+                    );
+                }
+            }
+            Ok(_) => {
+                self.plugin_status_errors.remove(&target.key);
+                self.plugin_status_next
+                    .insert(target.key.clone(), now + target.interval);
+                if let Some(previous) = self.plugin_status_last.remove(&target.key)
+                    && self.live_integration_status.as_ref() == Some(&previous)
+                {
+                    self.live_integration_status = None;
+                }
+                self.render_dirty = true;
+            }
+            Err(error) => {
+                self.plugin_status_next.insert(
+                    target.key.clone(),
+                    now + target.interval.max(Duration::from_secs(30)),
+                );
+                if self
+                    .plugin_status_errors
+                    .get(&target.key)
+                    .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(30))
+                {
+                    log::warn!(
+                        "plugin status {}.{}: {error}",
+                        target.plugin_id,
+                        target.action_id
+                    );
+                    self.plugin_status_errors.insert(target.key, now);
+                }
+            }
+        }
+    }
+
+    fn visible_plugin_status_targets(&self) -> Vec<PluginStatusTarget> {
+        let Some(page) = self.current_page() else {
+            return Vec::new();
+        };
+        let Some(worker) = self.plugin_worker.as_ref() else {
+            return Vec::new();
+        };
+        let descriptors = worker.descriptors();
+        let mut actions = BTreeMap::new();
+        for (index, key) in &page.keys {
+            let origin = ActionOrigin::Key {
+                profile: self.config.active_profile,
+                page: self.active_page,
+                index: *index,
+            };
+            let action = if key.action == Action::Toggle {
+                self.toggle_states
+                    .get(&origin)
+                    .and_then(|state| key.states.get(*state))
+                    .map(|state| &state.action)
+            } else {
+                Some(&key.action)
+            };
+            collect_plugin_actions(action, &mut actions);
+        }
+        for dial in page.dials.values() {
+            collect_plugin_actions(dial.turn_left.as_ref(), &mut actions);
+            collect_plugin_actions(dial.turn_right.as_ref(), &mut actions);
+            collect_plugin_actions(dial.press.as_ref(), &mut actions);
+        }
+        if let Some(strip) = &page.touchstrip {
+            collect_plugin_actions(strip.swipe_left.as_ref(), &mut actions);
+            collect_plugin_actions(strip.swipe_right.as_ref(), &mut actions);
+            for segment in &strip.segments {
+                collect_plugin_actions(segment.tap.as_ref(), &mut actions);
+            }
+        }
+        actions
+            .into_iter()
+            .filter_map(|(key, (plugin_id, action_id, settings))| {
+                let descriptor = descriptors.iter().find(|plugin| plugin.id == plugin_id)?;
+                descriptor
+                    .actions
+                    .iter()
+                    .any(|action| action.id == action_id)
+                    .then_some(())?;
+                let interval = descriptor.status_interval_ms?;
+                Some(PluginStatusTarget {
+                    key,
+                    plugin_id,
+                    action_id,
+                    settings,
+                    interval: Duration::from_millis(interval)
+                        .min(Duration::from_secs(24 * 60 * 60)),
+                })
+            })
+            .collect()
     }
 
     fn receive_permission_request(
@@ -2912,6 +3173,40 @@ impl WirelessStreamDeckApp {
         for finished in plugin_results {
             self.handle_plugin_finished(finished);
         }
+        let plugin_options = self
+            .plugin_worker
+            .as_ref()
+            .map(PluginWorker::poll_options)
+            .unwrap_or_default();
+        for finished in plugin_options {
+            let (choices, error) = match finished.result {
+                Ok(choices) => (choices, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            if finished.requester == self.local_device_id {
+                self.option_ui
+                    .borrow_mut()
+                    .finish(&finished.request_id, choices, error);
+            } else {
+                self.send_network_message(
+                    &finished.requester,
+                    Message::OptionsResponse {
+                        request_id: finished.request_id,
+                        choices,
+                        error,
+                    },
+                );
+            }
+        }
+        self.poll_plugin_status();
+        let plugin_status = self
+            .plugin_worker
+            .as_ref()
+            .map(PluginWorker::poll_status)
+            .unwrap_or_default();
+        for finished in plugin_status {
+            self.handle_plugin_status_finished(finished);
+        }
         if self.settings.role == Some(AppRole::Host)
             && Instant::now() >= self.next_integration_refresh
             && let Some(worker) = self.integration_worker.as_ref()
@@ -3064,6 +3359,18 @@ impl WirelessStreamDeckApp {
                 && let Some(status) = self.live_integration_status.as_deref()
             {
                 appearance.live_status = Some(status.to_owned());
+            }
+            let runtime_action = if key_data.action == Action::Toggle {
+                self.toggle_states
+                    .get(&origin)
+                    .and_then(|index| key_data.states.get(*index))
+                    .map(|state| &state.action)
+            } else {
+                Some(&key_data.action)
+            };
+            if let Some(status) = plugin_status_for_action(runtime_action, &self.plugin_status_last)
+            {
+                appearance.live_status = Some(status);
             }
             let media_bytes = appearance
                 .image
@@ -3617,6 +3924,15 @@ struct PendingPermission {
     description: String,
     received_at: Instant,
     deferred: Option<DeferredPermission>,
+}
+
+#[derive(Clone, Debug)]
+struct PluginStatusTarget {
+    key: String,
+    plugin_id: String,
+    action_id: String,
+    settings: serde_json::Value,
+    interval: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -4932,9 +5248,52 @@ fn dynamic_live_status(status: Option<&str>) -> bool {
 
 fn is_integration_status(status: &str) -> bool {
     let status = status.trim().to_ascii_lowercase();
-    ["obs", "spotify", "twitch", "discord"]
+    ["obs", "spotify", "twitch", "discord", "plugin "]
         .iter()
         .any(|provider| status.starts_with(provider))
+}
+
+pub(crate) fn collect_plugin_actions(
+    action: Option<&Action>,
+    actions: &mut BTreeMap<String, (String, String, serde_json::Value)>,
+) {
+    let Some(action) = action else {
+        return;
+    };
+    match action {
+        Action::Plugin {
+            plugin_id,
+            action_id,
+            settings,
+        } => {
+            let key = plugin_status_key(plugin_id, action_id, settings);
+            actions.insert(
+                key,
+                (plugin_id.clone(), action_id.clone(), settings.clone()),
+            );
+        }
+        Action::Multi { steps } => {
+            for step in steps {
+                collect_plugin_actions(Some(&step.action), actions);
+            }
+        }
+
+        _ => {}
+    }
+}
+
+fn plugin_status_key(plugin_id: &str, action_id: &str, settings: &serde_json::Value) -> String {
+    let serialized = serde_json::to_string(settings).unwrap_or_else(|_| "{}".into());
+    format!("{plugin_id}\0{action_id}\0{serialized}")
+}
+
+pub(crate) fn plugin_status_for_action(
+    action: Option<&Action>,
+    statuses: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut actions = BTreeMap::new();
+    collect_plugin_actions(action, &mut actions);
+    actions.keys().find_map(|key| statuses.get(key).cloned())
 }
 
 #[cfg(test)]
@@ -5105,6 +5464,61 @@ mod tests {
         host.admin.pending_plugin = None;
         host.open_plugin_package(package);
         assert!(host.admin.pending_plugin.is_none());
+    }
+
+    #[test]
+    fn plugin_status_polls_only_visible_actions_and_updates_live_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        let package = temp.path().join("sample-status.wsd");
+        wsd_plugin_format::package_directory(&sample, &package, None).unwrap();
+        PluginManager::install_package(&package, &app.paths.plugins_dir()).unwrap();
+        app.restart_plugin_worker();
+        app.current_page_mut().unwrap().keys.insert(
+            0,
+            Key {
+                action: Action::Plugin {
+                    plugin_id: "sample".into(),
+                    action_id: "echo".into(),
+                    settings: serde_json::json!({}),
+                },
+                ..Key::default()
+            },
+        );
+        assert_eq!(app.visible_plugin_status_targets().len(), 1);
+
+        app.poll_plugin_status();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let finished = app
+                .plugin_worker
+                .as_ref()
+                .map(PluginWorker::poll_status)
+                .unwrap_or_default();
+            if let Some(finished) = finished.into_iter().next() {
+                app.handle_plugin_status_finished(finished);
+                break;
+            }
+            assert!(Instant::now() < deadline, "plugin status did not finish");
+            std::thread::yield_now();
+        }
+        assert!(
+            app.live_integration_status
+                .as_deref()
+                .is_some_and(|status| status.contains("sample plugin ready"))
+        );
+
+        let hidden = Page::new("Hidden", DeviceId::from("test"));
+        let hidden_id = hidden.id;
+        app.current_profile_mut().unwrap().pages.push(hidden);
+        app.active_page = hidden_id;
+        assert!(app.visible_plugin_status_targets().is_empty());
+        app.poll_plugin_status();
+        assert!(app.plugin_status_pending.is_empty());
     }
 
     #[test]
