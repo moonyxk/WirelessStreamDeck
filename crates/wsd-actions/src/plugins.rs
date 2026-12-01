@@ -1,20 +1,21 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use reqwest::Method;
-use reqwest::blocking::Client;
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
+use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wsd_net::{Choice, limit_choices};
 pub use wsd_plugin_format::{
@@ -35,8 +36,7 @@ mod bindings_v2 {
     });
 }
 
-use crate::executor::ActionError;
-use crate::worker::{ActionJob, ActionOrigin, ActionWorker};
+use crate::executor::{ActionError, ActionExecutor};
 use wsd_core::Action;
 
 const MAX_COMPONENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -48,6 +48,11 @@ const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_STORAGE_BYTES: usize = 64 * 1024;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
+const MAX_QUEUED_PRIORITY_COMMANDS: usize = 64;
+const MAX_QUEUED_STATUS_COMMANDS: usize = 32;
+const PLUGIN_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const PLUGIN_EPOCH_TICK: Duration = Duration::from_millis(25);
+const PLUGIN_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const PLUGIN_APPROVALS_FILE: &str = "grants.json";
 const PLUGIN_APPROVALS_VERSION: u8 = 1;
 
@@ -142,8 +147,10 @@ struct PluginState {
     directory: PathBuf,
     capabilities: BTreeSet<PluginCapability>,
     bridges: BridgeRegistry,
-    input_worker: Option<ActionWorker>,
     client: Option<Client>,
+    runtime: Option<tokio::runtime::Runtime>,
+    cancelled: Arc<AtomicBool>,
+    deadline: Instant,
 }
 
 impl WasiView for PluginState {
@@ -338,6 +345,14 @@ impl PluginManager {
         bridges: BridgeRegistry,
     ) -> Result<Self, String> {
         let engine = plugin_engine()?;
+        Self::discover_with_engine(engine, directory, bridges)
+    }
+
+    fn discover_with_engine(
+        engine: Engine,
+        directory: &Path,
+        bridges: BridgeRegistry,
+    ) -> Result<Self, String> {
         let approvals = PluginApprovalStore::load(directory)?;
         let mut plugins = BTreeMap::new();
         let mut rejected = Vec::new();
@@ -496,7 +511,9 @@ impl PluginManager {
         let verified = wsd_plugin_format::verify_package(package, trusted_public_keys)
             .map_err(|error| error.to_string())?;
         validate_manifest(&verified.manifest, package)?;
-        Component::new(&engine, verified.component)
+        let component = Component::new(&engine, verified.component)
+            .map_err(|error| format!("invalid component in {}: {error}", package.display()))?;
+        detect_interface_version(&engine, &component)
             .map_err(|error| format!("invalid component in {}: {error}", package.display()))?;
         Ok(verified.info)
     }
@@ -512,11 +529,26 @@ impl PluginManager {
         action_id: &str,
         settings: &Value,
     ) -> Result<String, ActionError> {
+        self.execute_cancellable(
+            plugin_id,
+            action_id,
+            settings,
+            &Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    fn execute_cancellable(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+        settings: &Value,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<String, ActionError> {
         let plugin = self.plugin(plugin_id, action_id)?;
         let settings = serde_json::to_string(settings)
             .map_err(|error| ActionError::Invalid(error.to_string()))?;
-        let mut store = self.store(plugin)?;
-        let linker = self.linker(plugin)?;
+        let mut store = self.store(plugin, cancelled)?;
+        let linker = component_linker(&self.engine, plugin.interface)?;
         let result = match plugin.interface {
             PluginInterfaceVersion::V0_1 => {
                 let instance =
@@ -546,6 +578,25 @@ impl PluginManager {
         settings: &Value,
         query: &str,
     ) -> Result<Vec<Choice>, ActionError> {
+        self.options_cancellable(
+            plugin_id,
+            action_id,
+            field,
+            settings,
+            query,
+            &Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    fn options_cancellable(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+        field: &str,
+        settings: &Value,
+        query: &str,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<Choice>, ActionError> {
         let plugin = self.plugin(plugin_id, action_id)?;
         if plugin.interface != PluginInterfaceVersion::V0_2 {
             return Err(ActionError::Invalid(
@@ -554,8 +605,8 @@ impl PluginManager {
         }
         let settings = serde_json::to_string(settings)
             .map_err(|error| ActionError::Invalid(error.to_string()))?;
-        let mut store = self.store(plugin)?;
-        let linker = self.linker(plugin)?;
+        let mut store = self.store(plugin, cancelled)?;
+        let linker = component_linker(&self.engine, plugin.interface)?;
         let instance = bindings_v2::Plugin::instantiate(&mut store, &plugin.component, &linker)
             .map_err(|error| ActionError::Host(error.to_string()))?;
         let result = instance
@@ -576,11 +627,26 @@ impl PluginManager {
         action_id: &str,
         settings: &Value,
     ) -> Result<String, ActionError> {
+        self.status_cancellable(
+            plugin_id,
+            action_id,
+            settings,
+            &Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    fn status_cancellable(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+        settings: &Value,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<String, ActionError> {
         let plugin = self.plugin(plugin_id, action_id)?;
         let settings = serde_json::to_string(settings)
             .map_err(|error| ActionError::Invalid(error.to_string()))?;
-        let mut store = self.store(plugin)?;
-        let linker = self.linker(plugin)?;
+        let mut store = self.store(plugin, cancelled)?;
+        let linker = component_linker(&self.engine, plugin.interface)?;
         let result = match plugin.interface {
             PluginInterfaceVersion::V0_1 => {
                 let instance =
@@ -620,7 +686,11 @@ impl PluginManager {
         Ok(plugin)
     }
 
-    fn store(&self, plugin: &InstalledPlugin) -> Result<Store<PluginState>, ActionError> {
+    fn store(
+        &self,
+        plugin: &InstalledPlugin,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Store<PluginState>, ActionError> {
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY_BYTES)
             .instances(4)
@@ -638,26 +708,27 @@ impl PluginManager {
                 directory: plugin.directory.clone(),
                 capabilities: plugin.capabilities.clone(),
                 bridges: self.bridges.clone(),
-                input_worker: None,
                 client: None,
+                runtime: None,
+                cancelled: cancelled.clone(),
+                deadline: Instant::now() + PLUGIN_CALL_TIMEOUT,
             },
         );
         store.limiter(|state| &mut state.limits);
         store
             .set_fuel(MAX_FUEL)
             .map_err(|error| ActionError::Host(error.to_string()))?;
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(|state| {
+            if state.data().cancelled.load(Ordering::Acquire) {
+                return Err(wasmtime::Error::msg("plugin call cancelled"));
+            }
+            if Instant::now() >= state.data().deadline {
+                return Err(wasmtime::Error::msg("plugin call timed out"));
+            }
+            Ok(UpdateDeadline::Continue(1))
+        });
         Ok(store)
-    }
-
-    fn linker(&self, plugin: &InstalledPlugin) -> Result<Linker<PluginState>, ActionError> {
-        let mut linker = Linker::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
-            .map_err(|error| ActionError::Host(error.to_string()))?;
-        if plugin.interface == PluginInterfaceVersion::V0_2 {
-            bindings_v2::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
-                .map_err(|error| ActionError::Host(error.to_string()))?;
-        }
-        Ok(linker)
     }
 }
 
@@ -675,6 +746,7 @@ impl bindings_v2::wsd::plugin::host_net::Host for PluginState {
         &mut self,
         request: bindings_v2::wsd::plugin::host_net::Request,
     ) -> Result<bindings_v2::wsd::plugin::host_net::Response, String> {
+        self.check_cancelled()?;
         self.require_network(&request.url)?;
         if request.headers.len() > 128 {
             return Err("network request has too many headers".into());
@@ -719,40 +791,82 @@ impl bindings_v2::wsd::plugin::host_net::Host for PluginState {
         if let Some(body) = request.body {
             builder = builder.body(body);
         }
-        let mut response = builder.send().map_err(|error| error.to_string())?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
-        {
-            return Err("network response exceeds 1 MiB".into());
+        let timeout = self.remaining_time()?;
+        let cancelled = self.cancelled.clone();
+        if self.runtime.is_none() {
+            self.runtime = Some(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?,
+            );
         }
-        let status = response.status().as_u16();
-        let headers = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_owned(),
-                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let header_bytes = headers
-            .iter()
-            .map(|(name, value)| name.len() + value.len())
-            .sum::<usize>();
-        if header_bytes > MAX_RESULT_BYTES {
-            return Err("network response headers exceed 64 KiB".into());
-        }
-        let body = read_limited_bytes(&mut response, MAX_RESPONSE_BYTES)
-            .map_err(|error| error.to_string())?;
-        Ok(bindings_v2::wsd::plugin::host_net::Response {
-            status,
-            headers,
-            body: String::from_utf8(body)
-                .map_err(|_| "network response body is not valid UTF-8".to_owned())?,
-        })
+        self.runtime
+            .as_ref()
+            .expect("the network runtime was initialized")
+            .block_on(cancellable_network_request(builder, timeout, cancelled))
     }
+}
+
+async fn cancellable_network_request(
+    request: RequestBuilder,
+    timeout: Duration,
+    cancelled: Arc<AtomicBool>,
+) -> Result<bindings_v2::wsd::plugin::host_net::Response, String> {
+    tokio::select! {
+        biased;
+        () = wait_for_network_cancellation(cancelled) => Err("plugin call cancelled".into()),
+        result = tokio::time::timeout(timeout, network_request(request)) => {
+            result.map_err(|_| "plugin call timed out".to_owned())?
+        }
+    }
+}
+
+async fn wait_for_network_cancellation(cancelled: Arc<AtomicBool>) {
+    while !cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn network_request(
+    request: RequestBuilder,
+) -> Result<bindings_v2::wsd::plugin::host_net::Response, String> {
+    let mut response = request.send().await.map_err(|error| error.to_string())?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err("network response exceeds 1 MiB".into());
+    }
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let header_bytes = headers
+        .iter()
+        .map(|(name, value)| name.len() + value.len())
+        .sum::<usize>();
+    if header_bytes > MAX_RESULT_BYTES {
+        return Err("network response headers exceed 64 KiB".into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        append_limited_bytes(&mut body, &chunk, MAX_RESPONSE_BYTES)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(bindings_v2::wsd::plugin::host_net::Response {
+        status,
+        headers,
+        body: String::from_utf8(body)
+            .map_err(|_| "network response body is not valid UTF-8".to_owned())?,
+    })
 }
 
 impl bindings_v2::wsd::plugin::host_input::Host for PluginState {
@@ -811,6 +925,7 @@ impl bindings_v2::wsd::plugin::host_bridge::Host for PluginState {
         method: String,
         args_json: String,
     ) -> Result<String, String> {
+        self.check_cancelled()?;
         if !self.capabilities.contains(&PluginCapability::AppBridge {
             name: bridge.clone(),
         }) {
@@ -828,6 +943,7 @@ impl bindings_v2::wsd::plugin::host_bridge::Host for PluginState {
         serde_json::from_str::<Value>(&args_json)
             .map_err(|error| format!("application bridge arguments are not JSON: {error}"))?;
         let result = self.bridges.call(&bridge, &method, &args_json)?;
+        self.check_cancelled()?;
         if result.len() > MAX_RESULT_BYTES {
             return Err("application bridge result exceeds 64 KiB".into());
         }
@@ -887,48 +1003,38 @@ impl PluginState {
     }
 
     fn run_input(&mut self, action: Action) -> Result<(), String> {
-        let worker = if let Some(worker) = self.input_worker.as_ref() {
-            worker
-        } else {
-            self.input_worker = Some(ActionWorker::new()?);
-            self.input_worker
-                .as_ref()
-                .expect("the input worker was initialized")
-        };
-        let request_id = uuid::Uuid::new_v4().to_string();
-        worker.execute(ActionJob {
-            request_id: request_id.clone(),
-            requester: self.plugin_id.clone(),
-            action,
-            origin: ActionOrigin::None,
-        })?;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            for finished in worker.poll() {
-                if finished.request_id == request_id {
-                    return finished.result.map(|_| ());
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err("keyboard input timed out".into());
-            }
-            thread::sleep(Duration::from_millis(2));
+        self.check_cancelled()?;
+        let mut executor = ActionExecutor::platform().map_err(|error| error.to_string())?;
+        executor
+            .execute_cancellable(&action, &self.cancelled)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn check_cancelled(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("plugin call cancelled".into());
         }
+        if Instant::now() >= self.deadline {
+            return Err("plugin call timed out".into());
+        }
+        Ok(())
+    }
+
+    fn remaining_time(&self) -> Result<Duration, String> {
+        self.check_cancelled()?;
+        Ok(self.deadline.saturating_duration_since(Instant::now()))
     }
 }
 
-fn read_limited_bytes(reader: &mut impl Read, maximum: usize) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader
-        .by_ref()
-        .take((maximum as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > maximum {
+fn append_limited_bytes(bytes: &mut Vec<u8>, chunk: &[u8], maximum: usize) -> io::Result<()> {
+    if chunk.len() > maximum.saturating_sub(bytes.len()) {
         return Err(io::Error::other(format!(
             "network response exceeds {maximum} bytes"
         )));
     }
-    Ok(bytes)
+    bytes.extend_from_slice(chunk);
+    Ok(())
 }
 
 fn validate_storage_key(key: &str) -> Result<(), String> {
@@ -987,10 +1093,14 @@ fn write_storage(directory: &Path, values: &BTreeMap<String, String>) -> Result<
 }
 
 pub struct PluginWorker {
-    commands: Option<mpsc::Sender<PluginCommand>>,
+    queue: Arc<PluginCommandQueue>,
     finished: mpsc::Receiver<PluginFinished>,
+    finished_sender: mpsc::Sender<PluginFinished>,
     options_finished: mpsc::Receiver<PluginOptionsFinished>,
+    options_finished_sender: mpsc::Sender<PluginOptionsFinished>,
     status_finished: mpsc::Receiver<PluginStatusFinished>,
+    status_finished_sender: mpsc::Sender<PluginStatusFinished>,
+    engine: Engine,
     thread: Option<JoinHandle<()>>,
     descriptors: Vec<PluginDescriptor>,
     rejected: Vec<String>,
@@ -1002,32 +1112,62 @@ impl PluginWorker {
     }
 
     pub fn new_with_bridges(directory: PathBuf, bridges: BridgeRegistry) -> Result<Self, String> {
-        let (command_sender, commands) = mpsc::channel::<PluginCommand>();
+        let engine = plugin_engine()?;
+        let worker_engine = engine.clone();
+        let queue = Arc::new(PluginCommandQueue::default());
+        let worker_queue = queue.clone();
         let (finished_sender, finished) = mpsc::channel();
+        let worker_finished_sender = finished_sender.clone();
         let (options_finished_sender, options_finished) = mpsc::channel();
+        let worker_options_finished_sender = options_finished_sender.clone();
         let (status_finished_sender, status_finished) = mpsc::channel();
+        let worker_status_finished_sender = status_finished_sender.clone();
         let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("wsd-plugin-worker".into())
             .spawn(move || {
-                let manager = match PluginManager::discover_with_bridges(&directory, bridges) {
-                    Ok(manager) => {
-                        let descriptors = manager.descriptors();
-                        let _ = startup_sender.send(Ok((descriptors, manager.rejected().to_vec())));
-                        manager
-                    }
+                let manager = match PluginManager::discover_with_engine(
+                    worker_engine.clone(),
+                    &directory,
+                    bridges,
+                ) {
+                    Ok(manager) => manager,
                     Err(error) => {
                         let _ = startup_sender.send(Err(error));
                         return;
                     }
                 };
-                for command in commands {
-                    match command {
+                let (ticker_stop_sender, ticker_stop_receiver) = mpsc::channel::<()>();
+                let ticker_engine = worker_engine.clone();
+                let ticker = match thread::Builder::new()
+                    .name("wsd-plugin-epoch".into())
+                    .spawn(move || {
+                        while let Err(mpsc::RecvTimeoutError::Timeout) =
+                            ticker_stop_receiver.recv_timeout(PLUGIN_EPOCH_TICK)
+                        {
+                            ticker_engine.increment_epoch();
+                        }
+                    }) {
+                    Ok(ticker) => ticker,
+                    Err(error) => {
+                        let _ = startup_sender.send(Err(error.to_string()));
+                        return;
+                    }
+                };
+                let descriptors = manager.descriptors();
+                let _ = startup_sender.send(Ok((descriptors, manager.rejected().to_vec())));
+                while let Some(queued) = worker_queue.dequeue() {
+                    match queued.command {
                         PluginCommand::Execute(job) => {
                             let result = manager
-                                .execute(&job.plugin_id, &job.action_id, &job.settings)
+                                .execute_cancellable(
+                                    &job.plugin_id,
+                                    &job.action_id,
+                                    &job.settings,
+                                    &queued.cancelled,
+                                )
                                 .map_err(|error| error.to_string());
-                            let _ = finished_sender.send(PluginFinished {
+                            let _ = worker_finished_sender.send(PluginFinished {
                                 request_id: job.request_id,
                                 requester: job.requester,
                                 plugin_id: job.plugin_id,
@@ -1036,15 +1176,16 @@ impl PluginWorker {
                         }
                         PluginCommand::Options(job) => {
                             let result = manager
-                                .options(
+                                .options_cancellable(
                                     &job.plugin_id,
                                     &job.action_id,
                                     &job.field,
                                     &job.settings,
                                     &job.query,
+                                    &queued.cancelled,
                                 )
                                 .map_err(|error| error.to_string());
-                            let _ = options_finished_sender.send(PluginOptionsFinished {
+                            let _ = worker_options_finished_sender.send(PluginOptionsFinished {
                                 request_id: job.request_id,
                                 requester: job.requester,
                                 result,
@@ -1052,26 +1193,47 @@ impl PluginWorker {
                         }
                         PluginCommand::Status(job) => {
                             let result = manager
-                                .status(&job.plugin_id, &job.action_id, &job.settings)
+                                .status_cancellable(
+                                    &job.plugin_id,
+                                    &job.action_id,
+                                    &job.settings,
+                                    &queued.cancelled,
+                                )
                                 .map_err(|error| error.to_string());
-                            let _ = status_finished_sender.send(PluginStatusFinished {
+                            let _ = worker_status_finished_sender.send(PluginStatusFinished {
                                 request_id: job.request_id,
                                 plugin_id: job.plugin_id,
                                 result,
                             });
                         }
                     }
+                    worker_queue.finish(&queued.cancelled);
                 }
+                drop(ticker_stop_sender);
+                let _ = ticker.join();
             })
             .map_err(|error| error.to_string())?;
-        let (descriptors, rejected) = startup_receiver
-            .recv()
-            .map_err(|error| error.to_string())??;
+        let startup = startup_receiver.recv();
+        let (descriptors, rejected) = match startup {
+            Ok(Ok(startup)) => startup,
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                return Err(error);
+            }
+            Err(error) => {
+                let _ = thread.join();
+                return Err(error.to_string());
+            }
+        };
         Ok(Self {
-            commands: Some(command_sender),
+            queue,
             finished,
+            finished_sender,
             options_finished,
+            options_finished_sender,
             status_finished,
+            status_finished_sender,
+            engine,
             thread: Some(thread),
             descriptors,
             rejected,
@@ -1079,27 +1241,27 @@ impl PluginWorker {
     }
 
     pub fn execute(&self, job: PluginJob) -> Result<(), String> {
-        self.commands
-            .as_ref()
-            .ok_or_else(|| "plugin worker stopped".to_owned())?
-            .send(PluginCommand::Execute(job))
-            .map_err(|_| "plugin worker stopped".to_owned())
+        self.queue
+            .enqueue_priority(PluginCommand::Execute(job))
+            .inspect(|()| self.engine.increment_epoch())
     }
 
     pub fn list_options(&self, job: PluginOptionsJob) -> Result<(), String> {
-        self.commands
-            .as_ref()
-            .ok_or_else(|| "plugin worker stopped".to_owned())?
-            .send(PluginCommand::Options(job))
-            .map_err(|_| "plugin worker stopped".to_owned())
+        self.queue
+            .enqueue_priority(PluginCommand::Options(job))
+            .inspect(|()| self.engine.increment_epoch())
     }
 
     pub fn status(&self, job: PluginStatusJob) -> Result<(), String> {
-        self.commands
-            .as_ref()
-            .ok_or_else(|| "plugin worker stopped".to_owned())?
-            .send(PluginCommand::Status(job))
-            .map_err(|_| "plugin worker stopped".to_owned())
+        let superseded = self.queue.enqueue_status(job)?;
+        for superseded in superseded {
+            let _ = self.status_finished_sender.send(PluginStatusFinished {
+                request_id: superseded.request_id,
+                plugin_id: superseded.plugin_id,
+                result: Err("plugin status request superseded".into()),
+            });
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -1127,6 +1289,64 @@ impl PluginWorker {
     pub fn rejected(&self) -> &[String] {
         &self.rejected
     }
+
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        self.request_shutdown();
+        let Some(thread) = self.thread.as_ref() else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + PLUGIN_SHUTDOWN_WAIT;
+        while !thread.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !thread.is_finished() {
+            return Err(format!(
+                "plugin worker is still cancelling its in-flight call after {} seconds",
+                PLUGIN_SHUTDOWN_WAIT.as_secs()
+            ));
+        }
+        let thread = self
+            .thread
+            .take()
+            .expect("the unfinished plugin thread was present");
+        thread
+            .join()
+            .map_err(|_| "plugin worker thread panicked".to_owned())
+    }
+
+    fn request_shutdown(&self) {
+        for command in self.queue.stop() {
+            self.finish_cancelled(command);
+        }
+        self.engine.increment_epoch();
+    }
+
+    fn finish_cancelled(&self, command: PluginCommand) {
+        match command {
+            PluginCommand::Execute(job) => {
+                let _ = self.finished_sender.send(PluginFinished {
+                    request_id: job.request_id,
+                    requester: job.requester,
+                    plugin_id: job.plugin_id,
+                    result: Err("plugin worker stopped".into()),
+                });
+            }
+            PluginCommand::Options(job) => {
+                let _ = self.options_finished_sender.send(PluginOptionsFinished {
+                    request_id: job.request_id,
+                    requester: job.requester,
+                    result: Err("plugin worker stopped".into()),
+                });
+            }
+            PluginCommand::Status(job) => {
+                let _ = self.status_finished_sender.send(PluginStatusFinished {
+                    request_id: job.request_id,
+                    plugin_id: job.plugin_id,
+                    result: Err("plugin worker stopped".into()),
+                });
+            }
+        }
+    }
 }
 
 enum PluginCommand {
@@ -1135,10 +1355,185 @@ enum PluginCommand {
     Status(PluginStatusJob),
 }
 
+struct QueuedPluginCommand {
+    command: PluginCommand,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PluginCommandKind {
+    Execute,
+    Options,
+    Status,
+}
+
+struct ActivePluginCommand {
+    kind: PluginCommandKind,
+    status: Option<PluginStatusJob>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct PluginCommandQueue {
+    state: Mutex<PluginCommandQueueState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct PluginCommandQueueState {
+    stopped: bool,
+    priority: VecDeque<PluginCommand>,
+    status: VecDeque<PluginStatusJob>,
+    active: Option<ActivePluginCommand>,
+}
+
+impl PluginCommandQueue {
+    fn enqueue_priority(&self, command: PluginCommand) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.stopped {
+            return Err("plugin worker stopped".into());
+        }
+        if state.priority.len() >= MAX_QUEUED_PRIORITY_COMMANDS {
+            return Err("plugin command queue is full".into());
+        }
+        if let Some(active) = state.active.as_ref()
+            && active.kind == PluginCommandKind::Status
+        {
+            active.cancelled.store(true, Ordering::Release);
+        }
+        state.priority.push_back(command);
+        drop(state);
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    fn enqueue_status(&self, job: PluginStatusJob) -> Result<Vec<PluginStatusJob>, String> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.stopped {
+            return Err("plugin worker stopped".into());
+        }
+        let mut superseded = Vec::new();
+        if let Some(active) = state.active.as_mut()
+            && active.kind == PluginCommandKind::Status
+            && active
+                .status
+                .as_ref()
+                .is_some_and(|active| same_status_target(active, &job))
+        {
+            active.cancelled.store(true, Ordering::Release);
+        }
+        if let Some(index) = state
+            .status
+            .iter()
+            .position(|queued| same_status_target(queued, &job))
+            && let Some(old) = state.status.remove(index)
+        {
+            superseded.push(old);
+        }
+        if state.status.len() >= MAX_QUEUED_STATUS_COMMANDS
+            && let Some(old) = state.status.pop_front()
+        {
+            superseded.push(old);
+        }
+        state.status.push_back(job);
+        drop(state);
+        self.ready.notify_one();
+        Ok(superseded)
+    }
+
+    fn dequeue(&self) -> Option<QueuedPluginCommand> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if state.stopped {
+                return None;
+            }
+            let cancelled = Arc::new(AtomicBool::new(false));
+            if let Some(command) = state.priority.pop_front() {
+                let kind = match &command {
+                    PluginCommand::Execute(_) => PluginCommandKind::Execute,
+                    PluginCommand::Options(_) => PluginCommandKind::Options,
+                    PluginCommand::Status(_) => unreachable!("status uses its own queue"),
+                };
+                state.active = Some(ActivePluginCommand {
+                    kind,
+                    status: None,
+                    cancelled: cancelled.clone(),
+                });
+                return Some(QueuedPluginCommand { command, cancelled });
+            }
+            if let Some(job) = state.status.pop_front() {
+                state.active = Some(ActivePluginCommand {
+                    kind: PluginCommandKind::Status,
+                    status: Some(job.clone()),
+                    cancelled: cancelled.clone(),
+                });
+                return Some(QueuedPluginCommand {
+                    command: PluginCommand::Status(job),
+                    cancelled,
+                });
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn finish(&self, cancelled: &Arc<AtomicBool>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&active.cancelled, cancelled))
+        {
+            state.active = None;
+        }
+    }
+
+    fn stop(&self) -> Vec<PluginCommand> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.stopped {
+            return Vec::new();
+        }
+        state.stopped = true;
+        if let Some(active) = state.active.as_ref() {
+            active.cancelled.store(true, Ordering::Release);
+        }
+        let mut commands = state.priority.drain(..).collect::<Vec<_>>();
+        commands.extend(state.status.drain(..).map(PluginCommand::Status));
+        drop(state);
+        self.ready.notify_all();
+        commands
+    }
+}
+
+fn same_status_target(left: &PluginStatusJob, right: &PluginStatusJob) -> bool {
+    left.plugin_id == right.plugin_id
+        && left.action_id == right.action_id
+        && left.settings == right.settings
+}
+
 impl Drop for PluginWorker {
     fn drop(&mut self) {
-        drop(self.commands.take());
-        let _ = self.thread.take();
+        self.request_shutdown();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -1245,7 +1640,22 @@ fn plugin_engine() -> Result<Engine, String> {
     let mut config = Config::new();
     config.wasm_component_model(true);
     config.consume_fuel(true);
+    config.epoch_interruption(true);
     Engine::new(&config).map_err(|error| error.to_string())
+}
+
+fn component_linker(
+    engine: &Engine,
+    interface: PluginInterfaceVersion,
+) -> Result<Linker<PluginState>, ActionError> {
+    let mut linker = Linker::new(engine);
+    wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
+        .map_err(|error| ActionError::Host(error.to_string()))?;
+    if interface == PluginInterfaceVersion::V0_2 {
+        bindings_v2::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            .map_err(|error| ActionError::Host(error.to_string()))?;
+    }
+    Ok(linker)
 }
 
 fn load_plugin(
@@ -1323,33 +1733,42 @@ fn detect_interface_version(
     engine: &Engine,
     component: &Component,
 ) -> Result<PluginInterfaceVersion, String> {
-    let component_type = component.component_type();
-    let execute = export_arity(engine, &component_type, "execute")
-        .ok_or_else(|| "component is missing export execute".to_owned())?;
-    let status = export_arity(engine, &component_type, "status")
-        .ok_or_else(|| "component is missing export status".to_owned())?;
-    match (
-        execute,
-        status,
-        export_arity(engine, &component_type, "options"),
-    ) {
-        (2, 0, None) => Ok(PluginInterfaceVersion::V0_1),
-        (2, 2, Some(4)) => Ok(PluginInterfaceVersion::V0_2),
-        _ => Err("component does not match wsd:plugin@0.1.0 or wsd:plugin@0.2.0".to_owned()),
+    let v1 = component_linker(engine, PluginInterfaceVersion::V0_1)
+        .and_then(|linker| {
+            linker
+                .instantiate_pre(component)
+                .map_err(|error| ActionError::Host(error.to_string()))
+                .and_then(|pre| {
+                    bindings_v1::PluginPre::new(pre)
+                        .map_err(|error| ActionError::Host(error.to_string()))
+                })
+                .map(|_| ())
+        })
+        .map_err(|error| error.to_string());
+    if v1.is_ok() {
+        return Ok(PluginInterfaceVersion::V0_1);
     }
-}
 
-fn export_arity(
-    engine: &Engine,
-    component: &wasmtime::component::types::Component,
-    name: &str,
-) -> Option<usize> {
-    match component.get_export(engine, name)?.ty {
-        wasmtime::component::types::ComponentItem::ComponentFunc(function) => {
-            Some(function.params().len())
-        }
-        _ => None,
+    let v2 = component_linker(engine, PluginInterfaceVersion::V0_2)
+        .and_then(|linker| {
+            linker
+                .instantiate_pre(component)
+                .map_err(|error| ActionError::Host(error.to_string()))
+                .and_then(|pre| {
+                    bindings_v2::PluginPre::new(pre)
+                        .map_err(|error| ActionError::Host(error.to_string()))
+                })
+                .map(|_| ())
+        })
+        .map_err(|error| error.to_string());
+    if v2.is_ok() {
+        return Ok(PluginInterfaceVersion::V0_2);
     }
+    Err(format!(
+        "component does not match wsd:plugin@0.1.0 or wsd:plugin@0.2.0 (0.1: {}; 0.2: {})",
+        v1.expect_err("v1 validation failed"),
+        v2.expect_err("v2 validation failed")
+    ))
 }
 
 fn descriptor(plugin: &InstalledPlugin) -> PluginDescriptor {
@@ -1402,8 +1821,6 @@ fn canonical_component_path(directory: &Path, component: &str) -> Result<PathBuf
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-
     use super::*;
 
     fn sample_source() -> PathBuf {
@@ -1435,9 +1852,106 @@ mod tests {
             directory: directory.to_path_buf(),
             capabilities,
             bridges: BridgeRegistry::default(),
-            input_worker: None,
             client: None,
+            runtime: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            deadline: Instant::now() + PLUGIN_CALL_TIMEOUT,
         }
+    }
+
+    fn wrong_v1_wat() -> &'static str {
+        r#"
+                (component
+                    (core module $implementation
+                        (type $two (func (param i32 i32) (result i32)))
+                        (func $execute (type $two) (i32.const 0))
+                        (func $status (result i32) (i32.const 0))
+                        (export "execute" (func $execute))
+                        (export "status" (func $status))
+                    )
+                    (core instance $instance (instantiate $implementation))
+                    (type $execute-type
+                        (func
+                            (param "action-id" u32)
+                            (param "settings-json" u32)
+                            (result u32)
+                        )
+                    )
+                    (type $status-type (func (result u32)))
+                    (alias core export $instance "execute" (core func $execute-core))
+                    (alias core export $instance "status" (core func $status-core))
+                    (func $execute-export
+                        (type $execute-type)
+                        (canon lift (core func $execute-core))
+                    )
+                    (func $status-export
+                        (type $status-type)
+                        (canon lift (core func $status-core))
+                    )
+                    (export "execute" (func $execute-export))
+                    (export "status" (func $status-export))
+                )
+            "#
+    }
+
+    fn wrong_v1_component(engine: &Engine) -> Component {
+        Component::new(engine, wrong_v1_wat()).unwrap()
+    }
+
+    fn wrong_v2_wat() -> &'static str {
+        r#"
+                (component
+                    (core module $implementation
+                        (type $two (func (param i32 i32) (result i32)))
+                        (type $four (func (param i32 i32 i32 i32) (result i32)))
+                        (func $execute (type $two) (i32.const 0))
+                        (func $status (type $two) (i32.const 0))
+                        (func $options (type $four) (i32.const 0))
+                        (export "execute" (func $execute))
+                        (export "status" (func $status))
+                        (export "options" (func $options))
+                    )
+                    (core instance $instance (instantiate $implementation))
+                    (type $two-args
+                        (func
+                            (param "action-id" u32)
+                            (param "settings-json" u32)
+                            (result u32)
+                        )
+                    )
+                    (type $four-args
+                        (func
+                            (param "action-id" u32)
+                            (param "field" u32)
+                            (param "settings-json" u32)
+                            (param "query" u32)
+                            (result u32)
+                        )
+                    )
+                    (alias core export $instance "execute" (core func $execute-core))
+                    (alias core export $instance "status" (core func $status-core))
+                    (alias core export $instance "options" (core func $options-core))
+                    (func $execute-export
+                        (type $two-args)
+                        (canon lift (core func $execute-core))
+                    )
+                    (func $status-export
+                        (type $two-args)
+                        (canon lift (core func $status-core))
+                    )
+                    (func $options-export
+                        (type $four-args)
+                        (canon lift (core func $options-core))
+                    )
+                    (export "execute" (func $execute-export))
+                    (export "status" (func $status-export))
+                    (export "options" (func $options-export))
+                )
+            "#
+    }
+
+    fn wrong_v2_component(engine: &Engine) -> Component {
+        Component::new(engine, wrong_v2_wat()).unwrap()
     }
 
     #[test]
@@ -1450,6 +1964,172 @@ mod tests {
             ..PluginManifest::default()
         };
         assert!(validate_manifest(&manifest, Path::new("plugin")).is_err());
+    }
+
+    #[test]
+    fn component_signatures_are_validated_beyond_export_arity() {
+        let engine = plugin_engine().unwrap();
+        for component in [wrong_v1_component(&engine), wrong_v2_component(&engine)] {
+            let error = detect_interface_version(&engine, &component)
+                .expect_err("component with scalar signatures must be rejected");
+            assert!(error.contains("does not match wsd:plugin"));
+        }
+    }
+
+    #[test]
+    fn package_inspection_rejects_incompatible_component_signatures() {
+        let source = tempfile::tempdir().unwrap();
+        fs::write(
+            source.path().join("plugin.toml"),
+            br#"id = "wrong"
+name = "Wrong"
+version = "0.1.0"
+component = "plugin.wasm"
+capabilities = []
+
+[[actions]]
+id = "echo"
+name = "Echo"
+description = "wrong signature"
+settings_schema = {}
+"#,
+        )
+        .unwrap();
+        fs::write(source.path().join("plugin.wasm"), wrong_v1_wat()).unwrap();
+        let package = source.path().join("wrong.wsd");
+        wsd_plugin_format::package_directory(source.path(), &package, None).unwrap();
+
+        let error = PluginManager::inspect_package(&package).unwrap_err();
+        assert!(error.contains("does not match wsd:plugin"), "{error}");
+    }
+
+    #[test]
+    fn status_queue_is_bounded_and_coalesces_old_requests() {
+        let queue = PluginCommandQueue::default();
+        let mut superseded = Vec::new();
+        for index in 0..(MAX_QUEUED_STATUS_COMMANDS + 5) {
+            superseded.extend(
+                queue
+                    .enqueue_status(PluginStatusJob {
+                        request_id: format!("request-{index}"),
+                        plugin_id: "plugin".into(),
+                        action_id: format!("action-{index}"),
+                        settings: Value::Null,
+                    })
+                    .unwrap(),
+            );
+        }
+        assert_eq!(superseded.len(), 5);
+        assert_eq!(superseded[0].request_id, "request-0");
+        assert_eq!(superseded[4].request_id, "request-4");
+
+        let duplicate = queue
+            .enqueue_status(PluginStatusJob {
+                request_id: "replacement".into(),
+                plugin_id: "plugin".into(),
+                action_id: format!("action-{}", MAX_QUEUED_STATUS_COMMANDS + 4),
+                settings: Value::Null,
+            })
+            .unwrap();
+        assert_eq!(duplicate.len(), 1);
+        assert_eq!(
+            duplicate[0].request_id,
+            format!("request-{}", MAX_QUEUED_STATUS_COMMANDS + 4)
+        );
+        let state = queue
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(state.status.len(), MAX_QUEUED_STATUS_COMMANDS);
+    }
+
+    #[test]
+    fn priority_work_interrupts_and_overtakes_queued_status() {
+        let queue = Arc::new(PluginCommandQueue::default());
+        for index in 0..MAX_QUEUED_STATUS_COMMANDS {
+            queue
+                .enqueue_status(PluginStatusJob {
+                    request_id: format!("status-{index}"),
+                    plugin_id: "plugin".into(),
+                    action_id: format!("action-{index}"),
+                    settings: Value::Null,
+                })
+                .unwrap();
+        }
+        let (started_sender, started_receiver) = mpsc::channel();
+        let (finished_sender, finished_receiver) = mpsc::channel();
+        let worker_queue = queue.clone();
+        let worker = thread::spawn(move || {
+            while let Some(queued) = worker_queue.dequeue() {
+                match &queued.command {
+                    PluginCommand::Status(_) => {
+                        let _ = started_sender.send(());
+                        while !queued.cancelled.load(Ordering::Acquire) {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                    PluginCommand::Execute(job) => {
+                        let _ = finished_sender.send(job.request_id.clone());
+                    }
+                    PluginCommand::Options(_) => {}
+                }
+                worker_queue.finish(&queued.cancelled);
+            }
+        });
+        started_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+
+        queue
+            .enqueue_priority(PluginCommand::Execute(PluginJob {
+                request_id: "execute".into(),
+                requester: "test".into(),
+                plugin_id: "plugin".into(),
+                action_id: "action".into(),
+                settings: Value::Null,
+            }))
+            .unwrap();
+        assert_eq!(
+            finished_receiver
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap(),
+            "execute"
+        );
+        queue.stop();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn worker_shutdown_joins_and_delivers_queued_failures() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut worker = PluginWorker::new(directory.path().to_path_buf()).unwrap();
+        for index in 0..2 {
+            worker
+                .execute(PluginJob {
+                    request_id: format!("request-{index}"),
+                    requester: "test".into(),
+                    plugin_id: "missing".into(),
+                    action_id: "action".into(),
+                    settings: Value::Null,
+                })
+                .unwrap();
+        }
+        worker.shutdown().unwrap();
+        assert!(worker.thread.is_none());
+        assert!(
+            worker
+                .execute(PluginJob {
+                    request_id: "after-stop".into(),
+                    requester: "test".into(),
+                    plugin_id: "missing".into(),
+                    action_id: "action".into(),
+                    settings: Value::Null,
+                })
+                .is_err()
+        );
+        let finished = worker.poll();
+        assert_eq!(finished.len(), 2);
+        assert!(finished.iter().all(|result| result.result.is_err()));
     }
 
     #[test]
@@ -1600,8 +2280,56 @@ mod tests {
         ] {
             assert!(state.require_network(url).is_err(), "accepted {url}");
         }
-        let mut oversized = Cursor::new(vec![b'x'; MAX_RESPONSE_BYTES + 1]);
-        assert!(read_limited_bytes(&mut oversized, MAX_RESPONSE_BYTES).is_err());
+        let mut response = Vec::new();
+        assert!(
+            append_limited_bytes(
+                &mut response,
+                &vec![b'x'; MAX_RESPONSE_BYTES + 1],
+                MAX_RESPONSE_BYTES
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn network_requests_are_aborted_when_the_call_is_cancelled() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            thread::sleep(Duration::from_millis(100));
+        });
+        let request = Client::new().get(format!("http://{address}/slow"));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel = cancelled.clone();
+        let interrupter = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(25));
+            cancel.store(true, Ordering::Release);
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let started = Instant::now();
+        let error = runtime
+            .block_on(cancellable_network_request(
+                request,
+                Duration::from_secs(5),
+                cancelled,
+            ))
+            .unwrap_err();
+        assert!(error.contains("cancelled"));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        interrupter.join().unwrap();
+        server.join().unwrap();
     }
 
     #[test]

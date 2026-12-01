@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,6 +10,8 @@ use reqwest::blocking::Client;
 use wsd_core::{HttpMethod, MediaCommand, Shell, SystemCommand};
 
 use crate::executor::{ActionBackend, ActionError};
+
+static KEYBOARD_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct PlatformBackend {
     enigo: Option<Enigo>,
@@ -40,9 +44,36 @@ impl PlatformBackend {
     }
 }
 
+fn keyboard_lock(cancelled: &AtomicBool) -> Result<MutexGuard<'static, ()>, ActionError> {
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ActionError::Cancelled);
+        }
+        match KEYBOARD_LOCK.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                return Ok(poisoned.into_inner());
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
 impl ActionBackend for PlatformBackend {
     fn hotkey(&mut self, keys: &[String], hold: bool) -> Result<String, ActionError> {
+        self.hotkey_cancellable(keys, hold, &AtomicBool::new(false))
+    }
+
+    fn hotkey_cancellable(
+        &mut self,
+        keys: &[String],
+        hold: bool,
+        cancelled: &AtomicBool,
+    ) -> Result<String, ActionError> {
         let keys = crate::executor::validate_hotkey(keys)?;
+        let _keyboard_guard = keyboard_lock(cancelled)?;
         let (final_key, modifiers) = keys
             .split_last()
             .ok_or_else(|| ActionError::Invalid("hotkey has no keys".into()))?;
@@ -78,6 +109,7 @@ impl ActionBackend for PlatformBackend {
 
     fn release_hotkey(&mut self, keys: &[String]) -> Result<String, ActionError> {
         let keys = crate::executor::validate_hotkey(keys)?;
+        let _keyboard_guard = keyboard_lock(&AtomicBool::new(false))?;
         let keyboard = self.keyboard()?;
         for key in keys.iter().rev() {
             keyboard
@@ -93,16 +125,39 @@ impl ActionBackend for PlatformBackend {
         delay_ms: u16,
         press_enter: bool,
     ) -> Result<String, ActionError> {
+        self.type_text_cancellable(text, delay_ms, press_enter, &AtomicBool::new(false))
+    }
+
+    fn type_text_cancellable(
+        &mut self,
+        text: &str,
+        delay_ms: u16,
+        press_enter: bool,
+        cancelled: &AtomicBool,
+    ) -> Result<String, ActionError> {
         let delay = Duration::from_millis(u64::from(delay_ms));
+        let _keyboard_guard = keyboard_lock(cancelled)?;
         let keyboard = self.keyboard()?;
         for character in text.chars() {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(ActionError::Cancelled);
+            }
             let character = character.to_string();
             keyboard
                 .text(&character)
                 .map_err(|error| ActionError::Host(error.to_string()))?;
-            if !delay.is_zero() {
-                thread::sleep(delay);
+            let mut remaining = delay;
+            while !remaining.is_zero() {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(ActionError::Cancelled);
+                }
+                let slice = remaining.min(Duration::from_millis(25));
+                thread::sleep(slice);
+                remaining -= slice;
             }
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ActionError::Cancelled);
         }
         if press_enter {
             keyboard
@@ -544,6 +599,8 @@ fn powershell(script: &str, arguments: &[&str]) -> Command {
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
@@ -555,6 +612,33 @@ mod tests {
             platform_key("not-a-key"),
             Err(ActionError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn keyboard_sequences_are_serialized_process_wide() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let threads = (0..2)
+            .map(|_| {
+                let active = active.clone();
+                let maximum = maximum.clone();
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    let _guard = keyboard_lock(&AtomicBool::new(false)).unwrap();
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    maximum.fetch_max(current, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(30));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect::<Vec<_>>();
+        barrier.wait();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(maximum.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -91,6 +91,14 @@ pub enum ActionError {
 
 pub trait ActionBackend {
     fn hotkey(&mut self, keys: &[String], hold: bool) -> Result<String, ActionError>;
+    fn hotkey_cancellable(
+        &mut self,
+        keys: &[String],
+        hold: bool,
+        _cancelled: &AtomicBool,
+    ) -> Result<String, ActionError> {
+        self.hotkey(keys, hold)
+    }
     fn release_hotkey(&mut self, keys: &[String]) -> Result<String, ActionError>;
     fn type_text(
         &mut self,
@@ -98,6 +106,15 @@ pub trait ActionBackend {
         delay_ms: u16,
         press_enter: bool,
     ) -> Result<String, ActionError>;
+    fn type_text_cancellable(
+        &mut self,
+        text: &str,
+        delay_ms: u16,
+        press_enter: bool,
+        _cancelled: &AtomicBool,
+    ) -> Result<String, ActionError> {
+        self.type_text(text, delay_ms, press_enter)
+    }
     fn open_url(&mut self, url: &str, browser: Option<&str>) -> Result<String, ActionError>;
     fn launch(
         &mut self,
@@ -149,7 +166,7 @@ where
             Action::None => Ok(ActionReport::completed("no action configured")),
             Action::Hotkey { keys, hold } => self
                 .backend
-                .hotkey(keys, *hold)
+                .hotkey_cancellable(keys, *hold, cancelled)
                 .map(ActionReport::completed),
             Action::Launch {
                 path,
@@ -169,7 +186,7 @@ where
                 press_enter,
             } => self
                 .backend
-                .type_text(text, *character_delay_ms, *press_enter)
+                .type_text_cancellable(text, *character_delay_ms, *press_enter, cancelled)
                 .map(ActionReport::completed),
             Action::Media { command } => self.backend.media(*command).map(ActionReport::completed),
             Action::Multi { steps } => {
