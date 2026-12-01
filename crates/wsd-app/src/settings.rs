@@ -246,6 +246,12 @@ impl AppPaths {
         self.dirs.config.join("plugins")
     }
 
+    #[cfg(feature = "gui")]
+    #[must_use]
+    pub fn plugin_downloads_dir(&self) -> PathBuf {
+        self.dirs.state.join("plugin-downloads")
+    }
+
     #[must_use]
     pub fn log_file(&self) -> PathBuf {
         self.dirs.state.join("wireless-stream-deck.log")

@@ -13,6 +13,8 @@ mod i18n;
 #[cfg(feature = "gui")]
 mod icons;
 mod network;
+#[cfg(feature = "gui")]
+mod plugin_gallery;
 mod settings;
 #[cfg(feature = "gui")]
 #[allow(

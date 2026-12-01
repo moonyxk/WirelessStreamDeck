@@ -167,17 +167,41 @@ impl WirelessStreamDeckApp {
                 .filter(|status| super::integration_needs_attention(status))
                 .count(),
             Screen::Plugins => {
-                usize::from(self.plugin_error.is_some())
+                let problems = usize::from(self.plugin_error.is_some())
                     + self
                         .plugin_worker
                         .as_ref()
-                        .map_or(0, |worker| worker.rejected().len())
+                        .map_or(0, |worker| worker.rejected().len());
+                let updates = self
+                    .plugin_worker
+                    .as_ref()
+                    .map(|worker| worker.descriptors())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|installed| {
+                        self.plugin_gallery.iter().any(|gallery| {
+                            gallery.id == installed.id
+                                && crate::plugin_gallery::availability(
+                                    gallery,
+                                    Some(&installed.version),
+                                ) == crate::plugin_gallery::PluginAvailability::Update
+                        })
+                    })
+                    .count();
+                problems + updates
             }
             _ => 0,
         };
         (count > 0).then(|| NavBadge {
             label: count.min(99).to_string(),
-            tone: if matches!(screen, Screen::Integrations | Screen::Plugins) {
+            tone: if matches!(screen, Screen::Integrations)
+                || (screen == Screen::Plugins
+                    && (self.plugin_error.is_some()
+                        || self
+                            .plugin_worker
+                            .as_ref()
+                            .is_some_and(|worker| !worker.rejected().is_empty())))
+            {
                 Tone::Danger
             } else {
                 Tone::Warning

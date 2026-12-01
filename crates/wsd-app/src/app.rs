@@ -63,6 +63,15 @@ fn plugin_install_allowed(role: Option<AppRole>) -> bool {
     }
 }
 
+fn remove_temporary_plugin(path: &std::path::Path, temporary: bool) {
+    if temporary
+        && let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove temporary plugin package: {error}");
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum AppSignal {
     Wake,
@@ -182,6 +191,13 @@ pub struct WirelessStreamDeckApp {
     plugin_install_busy: bool,
     plugin_status: Option<(Tone, String)>,
     plugin_error: Option<String>,
+    plugin_gallery: Vec<crate::plugin_gallery::GalleryPlugin>,
+    plugin_gallery_loaded: bool,
+    plugin_gallery_loading: bool,
+    plugin_gallery_error: Option<String>,
+    plugin_gallery_installing: Option<String>,
+    plugin_gallery_sender: Sender<PluginGalleryEvent>,
+    plugin_gallery_results: Receiver<PluginGalleryEvent>,
     plugin_install_sender: Sender<Result<PluginDescriptor, String>>,
     plugin_install_results: Receiver<Result<PluginDescriptor, String>>,
     debug: debug_window::DebugUi,
@@ -295,6 +311,7 @@ impl WirelessStreamDeckApp {
             }
         };
         let (plugin_install_sender, plugin_install_results) = std::sync::mpsc::channel();
+        let (plugin_gallery_sender, plugin_gallery_results) = std::sync::mpsc::channel();
         if let Some(tray) = startup.tray.as_mut() {
             tray.attach();
         }
@@ -423,6 +440,13 @@ impl WirelessStreamDeckApp {
             plugin_install_busy: false,
             plugin_status: None,
             plugin_error,
+            plugin_gallery: Vec::new(),
+            plugin_gallery_loaded: false,
+            plugin_gallery_loading: false,
+            plugin_gallery_error: None,
+            plugin_gallery_installing: None,
+            plugin_gallery_sender,
+            plugin_gallery_results,
             plugin_install_sender,
             plugin_install_results,
             debug: debug_window::DebugUi::default(),
@@ -777,10 +801,19 @@ impl WirelessStreamDeckApp {
     }
 
     fn open_plugin_package(&mut self, path: PathBuf) {
+        self.review_plugin_package(path, false);
+    }
+
+    fn review_downloaded_plugin_package(&mut self, path: PathBuf) {
+        self.review_plugin_package(path, true);
+    }
+
+    fn review_plugin_package(&mut self, path: PathBuf, temporary: bool) {
         if !plugin_install_allowed(self.settings.role) {
             let message = self.t("Plugin packages can only be installed on the host.");
             self.plugin_status = Some((Tone::Warning, message.clone()));
             self.startup_warning = Some(message);
+            remove_temporary_plugin(&path, temporary);
             return;
         }
         if self.plugin_install_busy {
@@ -788,6 +821,7 @@ impl WirelessStreamDeckApp {
                 Tone::Warning,
                 self.t("Wait for the current plugin installation to finish."),
             ));
+            remove_temporary_plugin(&path, temporary);
             return;
         }
         if path
@@ -797,6 +831,7 @@ impl WirelessStreamDeckApp {
             let message = self.t("Choose a .wsd plugin package");
             self.plugin_status = Some((Tone::Danger, message.clone()));
             self.startup_warning = Some(message);
+            remove_temporary_plugin(&path, temporary);
             return;
         }
         let path = path.canonicalize().unwrap_or(path);
@@ -815,7 +850,14 @@ impl WirelessStreamDeckApp {
         match PluginManager::inspect_package_with_keys(&path, &keys) {
             Ok(info) => {
                 self.plugin_status = None;
-                self.admin.pending_plugin = Some(admin::PendingPluginInstall { path, info });
+                if let Some(previous) = self.admin.pending_plugin.take() {
+                    remove_temporary_plugin(&previous.path, previous.temporary);
+                }
+                self.admin.pending_plugin = Some(admin::PendingPluginInstall {
+                    path,
+                    info,
+                    temporary,
+                });
             }
             Err(error) => {
                 let message = format!(
@@ -825,11 +867,17 @@ impl WirelessStreamDeckApp {
                 self.plugin_status = Some((Tone::Danger, message.clone()));
                 self.startup_warning = Some(message.clone());
                 self.notify(Tone::Danger, message);
+                remove_temporary_plugin(&path, temporary);
             }
         }
     }
 
-    fn install_plugin_package(&mut self, source: PathBuf, expected_archive_sha256: String) {
+    fn install_plugin_package(
+        &mut self,
+        source: PathBuf,
+        expected_archive_sha256: String,
+        temporary: bool,
+    ) {
         if self.plugin_install_busy || !plugin_install_allowed(self.settings.role) {
             return;
         }
@@ -837,17 +885,89 @@ impl WirelessStreamDeckApp {
         self.plugin_status = Some((Tone::Neutral, self.t("Installing plugin")));
         let destination = self.paths.plugins_dir();
         let sender = self.plugin_install_sender.clone();
+        let cleanup_source = source.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("wsd-plugin-install".into())
             .spawn(move || {
-                let _ = sender.send(PluginManager::install_package_approved(
+                let result = PluginManager::install_package_approved(
                     &source,
                     &destination,
                     Some(&expected_archive_sha256),
-                ));
+                );
+                remove_temporary_plugin(&source, temporary);
+                let _ = sender.send(result);
             })
         {
             self.plugin_install_busy = false;
+            self.plugin_status = Some((Tone::Danger, error.to_string()));
+            remove_temporary_plugin(&cleanup_source, temporary);
+        }
+    }
+
+    fn load_plugin_gallery(&mut self) {
+        if self.plugin_gallery_loading {
+            return;
+        }
+        self.plugin_gallery_loading = true;
+        self.plugin_gallery_error = None;
+        let base_url = self.settings.network.api_base_url.clone();
+        let sender = self.plugin_gallery_sender.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("wsd-plugin-gallery-index".into())
+            .spawn(move || {
+                let result =
+                    crate::plugin_gallery::fetch(&base_url).map_err(|error| error.to_string());
+                let _ = sender.send(PluginGalleryEvent::Index(result));
+            })
+        {
+            self.plugin_gallery_loading = false;
+            self.plugin_gallery_error = Some(error.to_string());
+        }
+    }
+
+    fn install_gallery_plugin(&mut self, plugin: crate::plugin_gallery::GalleryPlugin) {
+        if !plugin_install_allowed(self.settings.role) {
+            self.plugin_status = Some((
+                Tone::Warning,
+                self.t("Plugin packages can only be installed on the host."),
+            ));
+            return;
+        }
+        if self.plugin_gallery_installing.is_some() || self.plugin_install_busy {
+            return;
+        }
+        let keys =
+            match crate::plugin_gallery::embedded_public_keys() {
+                Ok(keys) => keys,
+                Err(error) => {
+                    self.plugin_status = Some((Tone::Danger, self.t(
+                    "The official plugin publisher key is not configured for this app build.",
+                )));
+                    self.notify(Tone::Danger, error.to_string());
+                    return;
+                }
+            };
+        self.plugin_gallery_installing = Some(plugin.id.clone());
+        self.plugin_status = Some((
+            Tone::Neutral,
+            format!(
+                "{}: {}",
+                self.t("Downloading and verifying plugin"),
+                plugin.name
+            ),
+        ));
+        let sender = self.plugin_gallery_sender.clone();
+        let directory = self.paths.plugin_downloads_dir();
+        if let Err(error) = std::thread::Builder::new()
+            .name("wsd-plugin-gallery-download".into())
+            .spawn(move || {
+                let id = plugin.id.clone();
+                let result = crate::plugin_gallery::download(&plugin, &directory, &keys)
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(PluginGalleryEvent::Download { id, result });
+            })
+        {
+            self.plugin_gallery_installing = None;
             self.plugin_status = Some((Tone::Danger, error.to_string()));
         }
     }
@@ -3142,6 +3262,42 @@ impl WirelessStreamDeckApp {
                 Err(error) => self.plugin_status = Some((Tone::Danger, error)),
             }
         }
+        let gallery_events = self.plugin_gallery_results.try_iter().collect::<Vec<_>>();
+        for event in gallery_events {
+            match event {
+                PluginGalleryEvent::Index(result) => {
+                    self.plugin_gallery_loading = false;
+                    self.plugin_gallery_loaded = true;
+                    match result {
+                        Ok(plugins) => {
+                            self.plugin_gallery = plugins;
+                            self.plugin_gallery_error = None;
+                        }
+                        Err(error) => {
+                            self.plugin_gallery_error = Some(error);
+                        }
+                    }
+                }
+                PluginGalleryEvent::Download { id, result } => {
+                    if self.plugin_gallery_installing.as_deref() == Some(&id) {
+                        self.plugin_gallery_installing = None;
+                    }
+                    match result {
+                        Ok(path) => self.review_downloaded_plugin_package(path),
+                        Err(error) => {
+                            self.plugin_status = Some((
+                                Tone::Danger,
+                                format!(
+                                    "{}: {error}",
+                                    self.t("Plugin package could not be verified")
+                                ),
+                            ))
+                        }
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
         let update_events = self
             .update_worker
             .as_ref()
@@ -3897,8 +4053,19 @@ impl eframe::App for WirelessStreamDeckApp {
     }
 
     fn on_exit(&mut self) {
+        if let Some(pending) = self.admin.pending_plugin.take() {
+            remove_temporary_plugin(&pending.path, pending.temporary);
+        }
         self.flush();
     }
+}
+
+enum PluginGalleryEvent {
+    Index(Result<Vec<crate::plugin_gallery::GalleryPlugin>, String>),
+    Download {
+        id: String,
+        result: Result<PathBuf, String>,
+    },
 }
 
 #[derive(Clone, Debug)]

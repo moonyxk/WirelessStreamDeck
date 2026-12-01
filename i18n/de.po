@@ -1307,11 +1307,44 @@ msgstr "Versteckt im Infobereich"
 msgid "How this computer reaches the encrypted relay."
 msgstr "Wie dieser Computer das verschlüsselte Relay erreicht."
 
+msgid "Gallery"
+msgstr "Galerie"
+
+msgid "Installed"
+msgstr "Installiert"
+
 msgid "Install a plugin"
 msgstr "Plugin installieren"
 
 msgid "Install a plugin folder to add its actions to keys."
 msgstr "Installiere einen Plugin-Ordner, um seine Aktionen auf Tasten zu legen."
+
+msgid "Install again"
+msgstr "Erneut installieren"
+
+msgid "The official plugin publisher key is not configured for this app build."
+msgstr "Der offizielle Plugin-Herausgeberschlüssel ist in diesem App-Build nicht konfiguriert."
+
+msgid "Loading plugin gallery"
+msgstr "Plugin-Galerie wird geladen"
+
+msgid "Downloading and verifying plugin"
+msgstr "Plugin wird heruntergeladen und geprüft"
+
+msgid "No official plugins published yet"
+msgstr "Noch keine offiziellen Plugins veröffentlicht"
+
+msgid "The gallery index is valid and empty. Published plugins appear here after the next refresh."
+msgstr "Der Galerie-Index ist gültig und leer. Veröffentlichte Plugins erscheinen nach der nächsten Aktualisierung hier."
+
+msgid "Not installed"
+msgstr "Nicht installiert"
+
+msgid "Plugin gallery could not be loaded"
+msgstr "Plugin-Galerie konnte nicht geladen werden"
+
+msgid "Update plugin"
+msgstr "Plugin aktualisieren"
 
 msgid "Install this update with your package manager"
 msgstr "Installiere dieses Update mit deinem Paketmanager"

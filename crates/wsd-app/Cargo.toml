@@ -34,6 +34,7 @@ gui = [
     "dep:reqwest",
     "dep:resvg",
     "dep:sha2",
+    "dep:semver",
     "dep:url",
     "dep:wsd-actions",
     "dep:wsd-plugin-format",
@@ -70,6 +71,7 @@ reqwest = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+semver = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 time.workspace = true
 tokio.workspace = true

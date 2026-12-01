@@ -22,6 +22,7 @@ use super::{
 use crate::debug::grants::Unlock;
 use crate::icons::{self, Icon};
 use crate::network::PAIRING_TTL_SECONDS;
+use crate::plugin_gallery::PluginAvailability;
 use crate::theme::{self, Tone, size, space, text};
 use crate::widgets::{
     self, Btn, Decision, Field, IconBtn, Status, meta, mono, status_badge, tone_badge,
@@ -36,6 +37,14 @@ const PROVIDERS: [IntegrationProvider; 4] = [
 const AUDIT_VISIBLE: usize = 200;
 const ROW_HEIGHT: f32 = 44.0;
 const CONNECTOR: f32 = 44.0;
+
+fn format_plugin_size(bytes: u64) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{} KB", (bytes.saturating_add(1023) / 1024).max(1))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SettingsCategory {
@@ -119,12 +128,21 @@ pub(super) struct AdminUi {
     pub(super) audit_filter: String,
     pub(super) audit_problems_only: bool,
     pub(super) pending_plugin: Option<PendingPluginInstall>,
+    pub(super) plugin_tab: PluginTab,
 }
 
 #[derive(Clone)]
 pub(super) struct PendingPluginInstall {
     pub(super) path: PathBuf,
     pub(super) info: PackageInfo,
+    pub(super) temporary: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PluginTab {
+    #[default]
+    Gallery,
+    Installed,
 }
 
 /// What the integration status string means for the card.
@@ -562,7 +580,10 @@ impl WirelessStreamDeckApp {
         if reload {
             match screen {
                 Screen::Integrations => self.restart_integration_worker(),
-                Screen::Plugins => self.restart_plugin_worker(),
+                Screen::Plugins => {
+                    self.restart_plugin_worker();
+                    self.load_plugin_gallery();
+                }
                 _ => {}
             }
         }
@@ -685,6 +706,7 @@ impl WirelessStreamDeckApp {
             return;
         };
         if !super::plugin_install_allowed(self.settings.role) {
+            super::remove_temporary_plugin(&pending.path, pending.temporary);
             self.admin.pending_plugin = None;
             self.notify(
                 Tone::Warning,
@@ -786,9 +808,16 @@ impl WirelessStreamDeckApp {
         match decision {
             Some(true) => {
                 self.admin.pending_plugin = None;
-                self.install_plugin_package(pending.path, pending.info.archive_sha256);
+                self.install_plugin_package(
+                    pending.path,
+                    pending.info.archive_sha256,
+                    pending.temporary,
+                );
             }
-            Some(false) => self.admin.pending_plugin = None,
+            Some(false) => {
+                super::remove_temporary_plugin(&pending.path, pending.temporary);
+                self.admin.pending_plugin = None;
+            }
             None => {}
         }
     }
@@ -907,7 +936,10 @@ impl WirelessStreamDeckApp {
         if reload_clicked {
             match category {
                 SettingsCategory::Integrations => self.restart_integration_worker(),
-                SettingsCategory::Plugins => self.restart_plugin_worker(),
+                SettingsCategory::Plugins => {
+                    self.restart_plugin_worker();
+                    self.load_plugin_gallery();
+                }
                 _ => {}
             }
         }
@@ -1856,6 +1888,191 @@ impl WirelessStreamDeckApp {
     // ----------------------------------------------------------------- plugins
 
     fn plugins_body(&mut self, ui: &mut egui::Ui) {
+        let gallery_label = self.t("Gallery");
+        let installed_label = self.t("Installed");
+        ui.horizontal(|ui| {
+            if self.admin.plugin_tab == PluginTab::Gallery {
+                ui.add(Btn::primary(&gallery_label));
+            } else if ui.add(Btn::secondary(&gallery_label)).clicked() {
+                self.admin.plugin_tab = PluginTab::Gallery;
+            }
+            if self.admin.plugin_tab == PluginTab::Installed {
+                ui.add(Btn::primary(&installed_label));
+            } else if ui.add(Btn::secondary(&installed_label)).clicked() {
+                self.admin.plugin_tab = PluginTab::Installed;
+            }
+        });
+        ui.add_space(space::XL);
+        match self.admin.plugin_tab {
+            PluginTab::Gallery => self.plugins_gallery_body(ui),
+            PluginTab::Installed => self.plugins_installed_body(ui),
+        }
+    }
+
+    fn plugins_gallery_body(&mut self, ui: &mut egui::Ui) {
+        if !self.plugin_gallery_loaded && !self.plugin_gallery_loading {
+            self.load_plugin_gallery();
+        }
+        if let Some(error) = self.plugin_gallery_error.clone() {
+            let retry = self.t("Retry");
+            let title = self.t("Plugin gallery could not be loaded");
+            if widgets::notice(ui, Tone::Danger, &title, &error, Some(&retry)) {
+                self.load_plugin_gallery();
+            }
+            ui.add_space(space::M);
+        }
+        if self.plugin_gallery_loading && self.plugin_gallery.is_empty() {
+            let title = self.t("Loading plugin gallery");
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(widgets::strong(&title));
+                });
+            });
+            return;
+        }
+        if let Some((tone, status)) = self.plugin_status.clone() {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.plugin_gallery_installing.is_some() || self.plugin_install_busy {
+                        ui.add(egui::Spinner::new());
+                    }
+                    tone_badge(ui, tone, Some(super::shell::tone_icon(tone)), &status);
+                });
+            });
+            ui.add_space(space::M);
+        }
+        if self.plugin_gallery.is_empty() {
+            if self.plugin_gallery_loaded && self.plugin_gallery_error.is_none() {
+                let title = self.t("No official plugins published yet");
+                let body = self.t(
+                    "The gallery index is valid and empty. Published plugins appear here after the next refresh.",
+                );
+                card(ui, |ui| {
+                    widgets::empty_state(ui, Icon::Plugins, &title, &body, None);
+                });
+            }
+            return;
+        }
+
+        let installed = self
+            .plugin_worker
+            .as_ref()
+            .map(|worker| worker.descriptors().to_vec())
+            .unwrap_or_default();
+        let plugins = self.plugin_gallery.clone();
+        for plugin in plugins {
+            let installed_version = installed
+                .iter()
+                .find(|installed| installed.id == plugin.id)
+                .map(|installed| installed.version.as_str());
+            let availability = crate::plugin_gallery::availability(&plugin, installed_version);
+            let mut install = false;
+            card(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = space::M;
+                ui.horizontal(|ui| {
+                    icon_tile(ui, Icon::Plugins, Tone::Accent);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(meta(ui, format!("v{}", plugin.version)));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add(egui::Label::new(widgets::strong(&plugin.name)).truncate());
+                                ui.add(
+                                    egui::Label::new(mono(&plugin.id).size(text::META)).truncate(),
+                                );
+                            });
+                        });
+                    });
+                });
+                if !plugin.description.is_empty() {
+                    ui.add(egui::Label::new(&plugin.description).wrap());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    match availability {
+                        PluginAvailability::Available => {
+                            tone_badge(
+                                ui,
+                                Tone::Neutral,
+                                Some(Icon::Download),
+                                &self.t("Not installed"),
+                            );
+                        }
+                        PluginAvailability::Installed => {
+                            tone_badge(
+                                ui,
+                                Tone::Connected,
+                                Some(Icon::Check),
+                                &self.t("Installed"),
+                            );
+                        }
+                        PluginAvailability::Update => {
+                            tone_badge(
+                                ui,
+                                Tone::Warning,
+                                Some(Icon::Download),
+                                &self.t("Update available"),
+                            );
+                        }
+                    }
+                    if plugin.capabilities.is_empty()
+                        || plugin.capabilities.iter().any(|item| item == "none")
+                    {
+                        tone_badge(
+                            ui,
+                            Tone::Connected,
+                            Some(Icon::Lock),
+                            &self.t("Sandboxed, no host access"),
+                        );
+                    } else {
+                        for capability in &plugin.capabilities {
+                            tone_badge(
+                                ui,
+                                Tone::Warning,
+                                Some(Icon::Key),
+                                &self.plugin_capability_description(capability),
+                            );
+                        }
+                    }
+                });
+                item_row(ui, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let downloading =
+                            self.plugin_gallery_installing.as_deref() == Some(&plugin.id);
+                        let label = if downloading {
+                            self.t("Downloading and verifying plugin")
+                        } else {
+                            match availability {
+                                PluginAvailability::Available => self.t("Install plugin"),
+                                PluginAvailability::Installed => self.t("Install again"),
+                                PluginAvailability::Update => self.t("Update plugin"),
+                            }
+                        };
+                        install = ui
+                            .add_enabled(
+                                self.plugin_gallery_installing.is_none()
+                                    && !self.plugin_install_busy,
+                                Btn::primary(&label).icon(if downloading {
+                                    Icon::Refresh
+                                } else {
+                                    Icon::Download
+                                }),
+                            )
+                            .clicked();
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(meta(ui, format_plugin_size(plugin.size)));
+                        });
+                    });
+                });
+            });
+            ui.add_space(space::M);
+            if install {
+                self.install_gallery_plugin(plugin);
+            }
+        }
+    }
+
+    fn plugins_installed_body(&mut self, ui: &mut egui::Ui) {
         let retry = self.t("Retry");
         if let Some(error) = self.plugin_error.clone() {
             let title = self.t("Plugins could not be loaded");
@@ -1973,6 +2190,18 @@ impl WirelessStreamDeckApp {
                 icon_tile(ui, Icon::Plugins, Tone::Accent);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(meta(ui, format!("v{}", plugin.version)));
+                    if self.plugin_gallery.iter().any(|gallery| {
+                        gallery.id == plugin.id
+                            && crate::plugin_gallery::availability(gallery, Some(&plugin.version))
+                                == PluginAvailability::Update
+                    }) {
+                        tone_badge(
+                            ui,
+                            Tone::Warning,
+                            Some(Icon::Download),
+                            &self.t("Update available"),
+                        );
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
