@@ -114,6 +114,7 @@ pub struct PluginManifest {
     pub version: String,
     pub component: String,
     pub capabilities: Vec<String>,
+    pub status_interval_ms: Option<u64>,
     pub actions: Vec<PluginAction>,
 }
 
@@ -125,9 +126,18 @@ impl Default for PluginManifest {
             version: "0.0.0".into(),
             component: COMPONENT.into(),
             capabilities: Vec::new(),
+            status_interval_ms: None,
             actions: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PluginCapability {
+    Input,
+    Storage,
+    Network { host: String },
+    AppBridge { name: String },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -170,6 +180,8 @@ pub struct PackageInfo {
     pub name: String,
     pub version: String,
     pub capabilities: Vec<String>,
+    pub capability_hash: String,
+    pub status_interval_ms: Option<u64>,
     pub signature: SignatureStatus,
     pub has_icon: bool,
     pub archive_sha256: String,
@@ -354,6 +366,9 @@ pub fn verify_bytes(
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             capabilities: manifest.capabilities.clone(),
+            capability_hash: capability_hash(&manifest.capabilities)
+                .map_err(PackageError::InvalidPluginManifest)?,
+            status_interval_ms: manifest.status_interval_ms,
             signature,
             has_icon: icon.is_some(),
             archive_sha256: sha256_hex(bytes),
@@ -477,8 +492,12 @@ pub fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), String>
     if manifest.component != COMPONENT {
         return Err(format!("component must be {COMPONENT}"));
     }
-    if manifest.capabilities.iter().any(String::is_empty) {
-        return Err("capability names must not be empty".into());
+    parse_capabilities(&manifest.capabilities)?;
+    if manifest
+        .status_interval_ms
+        .is_some_and(|interval| interval < 500)
+    {
+        return Err("status_interval_ms must be at least 500".into());
     }
     let mut action_ids = BTreeSet::new();
     for action in &manifest.actions {
@@ -493,6 +512,120 @@ pub fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// Parses the supported capability syntax. `"none"` is accepted only on its
+/// own and is canonicalized to the same empty set as `capabilities = []`.
+pub fn parse_capabilities(capabilities: &[String]) -> Result<BTreeSet<PluginCapability>, String> {
+    if capabilities.iter().any(|capability| capability == "none") {
+        if capabilities.len() != 1 {
+            return Err("\"none\" cannot be combined with other capabilities".into());
+        }
+        return Ok(BTreeSet::new());
+    }
+    let mut parsed = BTreeSet::new();
+    for capability in capabilities {
+        let value = match capability.as_str() {
+            "input" => PluginCapability::Input,
+            "storage" => PluginCapability::Storage,
+            value if value.starts_with("net:") => PluginCapability::Network {
+                host: parse_network_host(
+                    value
+                        .strip_prefix("net:")
+                        .expect("the prefix was checked above"),
+                )?,
+            },
+            value if value.starts_with("app-bridge:") => PluginCapability::AppBridge {
+                name: parse_bridge_name(
+                    value
+                        .strip_prefix("app-bridge:")
+                        .expect("the prefix was checked above"),
+                )?,
+            },
+            _ => return Err(format!("unsupported capability {capability:?}")),
+        };
+        if !parsed.insert(value) {
+            return Err(format!("duplicated capability {capability:?}"));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Stable digest of the canonical capability set used for installation grants.
+pub fn capability_hash(capabilities: &[String]) -> Result<String, String> {
+    let parsed = parse_capabilities(capabilities)?;
+    let canonical = parsed
+        .into_iter()
+        .map(|capability| match capability {
+            PluginCapability::Input => "input".to_owned(),
+            PluginCapability::Storage => "storage".to_owned(),
+            PluginCapability::Network { host } => format!("net:{host}"),
+            PluginCapability::AppBridge { name } => format!("app-bridge:{name}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\0");
+    Ok(sha256_hex(canonical.as_bytes()))
+}
+
+fn parse_network_host(host: &str) -> Result<String, String> {
+    if host.is_empty()
+        || host == "*"
+        || host.contains('*')
+        || host.contains(':')
+        || host.contains('/')
+        || host.contains('\\')
+        || host.contains('@')
+        || host.contains('?')
+        || host.contains('#')
+        || host.trim() != host
+        || host != host.to_ascii_lowercase()
+        || host.ends_with('.')
+    {
+        return Err(format!(
+            "net capability {host:?} must be one lowercase host without a scheme, port, path or wildcard"
+        ));
+    }
+    let parsed =
+        url::Host::parse(host).map_err(|_| format!("net capability host {host:?} is invalid"))?;
+    match parsed {
+        url::Host::Domain(domain) if !valid_domain(&domain) => {
+            return Err(format!("net capability host {host:?} is invalid"));
+        }
+        url::Host::Ipv6(_) => {
+            return Err(format!("net capability host {host:?} is invalid"));
+        }
+        _ => {}
+    }
+    Ok(host.to_owned())
+}
+
+fn parse_bridge_name(name: &str) -> Result<String, String> {
+    if !valid_identifier(name)
+        || name != name.to_ascii_lowercase()
+        || name
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_digit())
+    {
+        return Err(format!(
+            "app bridge name {name:?} must be a lowercase identifier"
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn valid_domain(domain: &str) -> bool {
+    domain.len() <= 253
+        && !domain.is_empty()
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
 }
 
 pub fn validate_package_id(id: &str) -> bool {
@@ -978,5 +1111,51 @@ mod tests {
         .unwrap();
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[0], base64_key);
+    }
+
+    #[test]
+    fn validates_explicit_capabilities_and_rejects_wildcards_and_ports() {
+        let accepted = [
+            "input".to_owned(),
+            "storage".to_owned(),
+            "net:api.example.com".to_owned(),
+            "app-bridge:powerpoint".to_owned(),
+        ];
+        assert_eq!(parse_capabilities(&accepted).unwrap().len(), 4);
+
+        for rejected in [
+            "process",
+            "fs-read",
+            "net",
+            "net:*",
+            "net:*.example.com",
+            "net:https://example.com",
+            "net:example.com:443",
+            "app-bridge:PowerPoint",
+            "unknown",
+            "",
+        ] {
+            assert!(
+                parse_capabilities(&[rejected.into()]).is_err(),
+                "accepted {rejected:?}"
+            );
+        }
+        assert!(parse_capabilities(&["none".into(), "input".into()]).is_err());
+    }
+
+    #[test]
+    fn capability_hash_is_order_independent_and_status_interval_is_bounded() {
+        let first = vec!["input".into(), "net:api.example.com".into()];
+        let second = vec!["net:api.example.com".into(), "input".into()];
+        assert_eq!(
+            capability_hash(&first).unwrap(),
+            capability_hash(&second).unwrap()
+        );
+
+        let manifest = PluginManifest {
+            status_interval_ms: Some(499),
+            ..PluginManifest::default()
+        };
+        assert!(validate_plugin_manifest(&manifest).is_err());
     }
 }

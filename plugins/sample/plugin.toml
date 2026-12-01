@@ -3,12 +3,13 @@ name = "Sample Plugin"
 version = "0.1.0"
 component = "plugin.wasm"
 capabilities = []
+status_interval_ms = 1000
 
 [[actions]]
 id = "echo"
 name = "Echo"
 description = "Returns the supplied settings JSON from the WASM sandbox."
-settings_schema = { type = "object", additionalProperties = true }
+settings_schema = { type = "object", additionalProperties = true, properties = { choice = { type = "string", title = "Choice", "x-wsd-options" = "dynamic" } } }
 
 [[actions]]
 id = "status"

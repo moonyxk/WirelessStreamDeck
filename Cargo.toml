@@ -7,6 +7,7 @@ members = [
     "crates/wsd-net",
     "crates/wsd-plugin",
     "crates/wsd-plugin-format",
+    "crates/wsd-plugin-sdk",
     "xtask",
 ]
 resolver = "3"
@@ -77,3 +78,4 @@ wsd-core = { path = "crates/wsd-core" }
 wsd-deck = { path = "crates/wsd-deck" }
 wsd-net = { path = "crates/wsd-net" }
 wsd-plugin-format = { path = "crates/wsd-plugin-format" }
+wsd-plugin-sdk = { path = "crates/wsd-plugin-sdk" }

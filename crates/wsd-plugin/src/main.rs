@@ -116,10 +116,15 @@ fn new_project(id: &str, name: Option<&str>, output: Option<&Path>) -> Result<()
     let crate_name = format!("wsd-{id}");
     fs::write(
         destination.join("Cargo.toml"),
-        SAMPLE_CARGO.replace(
-            r#"name = "wsd-sample-plugin""#,
-            &format!(r#"name = "{crate_name}""#),
-        ),
+        SAMPLE_CARGO
+            .replace(
+                r#"name = "wsd-sample-plugin""#,
+                &format!(r#"name = "{crate_name}""#),
+            )
+            .replace(
+                r#"wsd-plugin-sdk = { path = "../../crates/wsd-plugin-sdk" }"#,
+                r#"wsd-plugin-sdk = { git = "https://github.com/moonyxk/WirelessStreamDeck" }"#,
+            ),
     )?;
     fs::write(
         destination.join("plugin.toml"),
@@ -334,7 +339,7 @@ mod tests {
         .unwrap();
         assert!(temporary.path().join("demo/wit/plugin.wit").is_file());
         let source = fs::read_to_string(temporary.path().join("demo/src/lib.rs")).unwrap();
-        assert!(source.contains("path: \"wit/plugin.wit\""));
+        assert!(source.contains("wsd_plugin_sdk::export_plugin!"));
         let manifest = fs::read_to_string(temporary.path().join("demo/plugin.toml")).unwrap();
         assert!(manifest.contains("id = \"demo\""));
         assert!(manifest.contains("name = \"Demo Plugin\""));

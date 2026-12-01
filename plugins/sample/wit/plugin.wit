@@ -1,6 +1,44 @@
-package wsd:plugin;
+package wsd:plugin@0.2.0;
+
+interface host-net {
+    record request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<string>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: string,
+    }
+
+    fetch: func(req: request) -> result<response, string>;
+}
+
+interface host-input {
+    send-keys: func(combo: string) -> result<_, string>;
+    type-text: func(text: string) -> result<_, string>;
+}
+
+interface host-storage {
+    get: func(key: string) -> option<string>;
+    set: func(key: string, value: string) -> result<_, string>;
+}
+
+interface host-bridge {
+    call: func(bridge: string, method: string, args-json: string) -> result<string, string>;
+}
 
 world plugin {
+    import host-net;
+    import host-input;
+    import host-storage;
+    import host-bridge;
+
     export execute: func(action-id: string, settings-json: string) -> result<string, string>;
-    export status: func() -> string;
+    export status: func(action-id: string, settings-json: string) -> result<string, string>;
+    export options: func(action-id: string, field: string, settings-json: string, query: string)
+        -> result<list<tuple<string, string>>, string>;
 }

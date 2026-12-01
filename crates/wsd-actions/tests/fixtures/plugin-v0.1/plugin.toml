@@ -1,0 +1,17 @@
+id = "sample"
+name = "Sample Plugin"
+version = "0.1.0"
+component = "plugin.wasm"
+capabilities = []
+
+[[actions]]
+id = "echo"
+name = "Echo"
+description = "Returns the supplied settings JSON from the WASM sandbox."
+settings_schema = { type = "object", additionalProperties = true }
+
+[[actions]]
+id = "status"
+name = "Status"
+description = "Returns a readiness status."
+settings_schema = { type = "object", additionalProperties = false }

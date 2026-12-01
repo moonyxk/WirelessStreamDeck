@@ -8,6 +8,6 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.63.0"
+wsd-plugin-sdk = { path = "../../crates/wsd-plugin-sdk" }
 
 [workspace]
