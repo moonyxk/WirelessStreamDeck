@@ -261,8 +261,10 @@ Leeres Array und allein `"none"` sind identisch.
 - `host-input` läuft über denselben `ActionWorker`/`enigo`-Pfad wie normale
   Tastaturaktionen. Abkürzung und Text sind auf je 64 KiB begrenzt.
 - `host-storage` liegt pro Plugin in `plugins/<id>/storage.json`, wird als
-  begrenztes JSON-Objekt atomar geschrieben und überlebt Plugin-Updates.
-  Dateigröße inklusive JSON höchstens 64 KiB.
+  begrenztes JSON-Objekt mit Staging-, Backup- und Wiederherstellungsmarker
+  ersetzt und überlebt Plugin-Updates. Verwaiste `.tmp`/`.bak`-Dateien werden
+  beim Start deterministisch bereinigt; ungültiger Speicher wird nicht
+  zurückgesetzt. Dateigröße inklusive JSON höchstens 64 KiB.
 - `host-bridge.call` prüft `app-bridge:<name>` und leitet an die
   `BridgeRegistry` weiter. Nicht registrierte Bridges antworten als
   `unsupported`; #11 registriert selbst noch keine plattformspezifische App.
@@ -300,13 +302,28 @@ Bestätigung wird die Installation durchgeführt. Die App erlaubt dies nur in
 der Host-Rolle; die spätere Rolle Lokal aus #7 wird über denselben Rollen-Check
 ergänzt.
 
-Bei einem Paket mit Host-Capabilities speichert der Host nach
-Bestätigung eine Freigabe für Plugin-ID, Version und SHA-256 über die
-kanonische Capability-Menge. Andere Version oder geänderte Capabilities
-erzwingen erneut den Dialog und eine Freigabe. Bestehende Plugin-Verzeichnisse
-mit Host-Capabilities, deren Manifest keine passende Freigabe hat, werden beim
-Laden als unbestätigt abgelehnt. Bereits installierte isolierte
-Plugin-Verzeichnisse bleiben beim Laden kompatibel.
+Bei einem Paket mit Host-Capabilities speichert der Host nach Bestätigung eine
+Freigabe für Plugin-ID, Version und SHA-256 über die kanonische
+Capability-Menge. Andere Version oder geänderte Capabilities erzwingen erneut
+den Dialog und eine Freigabe. Eine gültige `grants.json` ist vor jedem
+Schreibzugriff Pflicht; beschädigtes JSON wird nicht neu erzeugt oder
+überschrieben.
+
+Plugin und neue Freigabe werden gemeinsam vorbereitet. Ein Journal im
+Plugin-Hauptverzeichnis beschreibt Generation, Pfade, Phasen und Hashes. Erst
+danach wird das alte Pluginverzeichnis auf demselben Dateisystem als Backup
+umbenannt, die validierte Stufe sichtbar gemacht und anschließend die
+Freigabe ersetzt. Normale Fehler rollen Plugin und Freigabe auf die alten
+Bytes zurück. Beim nächsten `PluginManager`-/Worker-Start validiert die
+Wiederherstellung beide Stufen: vollständig gültige neue Daten werden
+abgeschlossen, andernfalls wird das alte Plugin samt Freigabe
+wiederhergestellt und der Vorgang als `rejected` gemeldet. Die Freigabe wird
+erst beim Commitpunkt sichtbar; `storage.json` bleibt separat und wird bei
+Updates bytegenau übernommen.
+
+Bestehende Plugin-Verzeichnisse mit Host-Capabilities, deren Manifest keine
+passende Freigabe hat, werden beim Laden als unbestätigt abgelehnt. Bereits
+installierte isolierte Plugin-Verzeichnisse bleiben beim Laden kompatibel.
 Die frühere Ordnerinstallation ist im normalen UI entfernt; Entwickler können
 die bestehende `PluginManager::install`-API weiterhin verwenden.
 

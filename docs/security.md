@@ -74,7 +74,13 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
 - Die Installation speichert eine hostlokale Freigabe für Plugin-ID, Version
   und Capability-Hash. Geänderte Capabilities erzwingen erneut den
   Bestätigungsdialog. Die Zustimmung selbst enthält keine Tokens und wird
-  nicht synchronisiert.
+  nicht synchronisiert. Pluginverzeichnis und `grants.json` werden aus
+  validierten Stufen als eine journalisierte Transaktion ersetzt. Fehler oder
+  ein Crash stellen den früheren Zustand wieder her oder schließen nur
+  vollständig geprüfte neue Stufen ab. Beschädigte Freigaben werden nie
+  stillschweigend zurückgesetzt. Plugin-Speicher verwendet eine eigene,
+  recovery-fähige `tmp`/`bak`-Ersetzung, bleibt außerhalb der Freigabe und
+  wird bei Plugin-Updates beibehalten.
 - Komponenten sind auf 16 MiB, Store-Speicher auf 32 MiB und Ausführung auf
   20 Mio. Fuel-Einheiten begrenzt. Manifest-IDs und die Component-Referenz
   werden validiert; Symlinks dürfen die Plugin-Wurzel nicht verlassen. Die

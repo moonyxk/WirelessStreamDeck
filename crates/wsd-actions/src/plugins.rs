@@ -1,9 +1,11 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -37,6 +39,11 @@ mod bindings_v2 {
 }
 
 use crate::executor::{ActionError, ActionExecutor};
+use crate::plugin_transactions::{
+    FileReplacementFault, TransactionError, path_exists, recover_file_replacement,
+    remove_regular_file_if_present, replace_file_recoverably, sha256_bytes, sha256_directory,
+    sha256_file, sync_directory, sync_file, write_new_synced_file,
+};
 use wsd_core::Action;
 
 const MAX_COMPONENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -55,6 +62,18 @@ const PLUGIN_EPOCH_TICK: Duration = Duration::from_millis(25);
 const PLUGIN_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const PLUGIN_APPROVALS_FILE: &str = "grants.json";
 const PLUGIN_APPROVALS_VERSION: u8 = 1;
+const PLUGIN_TRANSACTION_FILE: &str = ".plugin-transaction.json";
+const PLUGIN_TRANSACTION_FORMAT: u8 = 1;
+const MAX_PLUGIN_TRANSACTION_BYTES: u64 = 64 * 1024;
+const MAX_PLUGIN_TREE_BYTES: u64 = 64 * 1024 * 1024;
+
+static PLUGIN_STATE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+fn lock_plugin_state() -> std::sync::MutexGuard<'static, ()> {
+    PLUGIN_STATE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginDescriptor {
@@ -224,7 +243,7 @@ struct PluginApprovalRecord {
     capability_hash: String,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct PluginApprovalStore {
     format: u8,
@@ -232,41 +251,47 @@ struct PluginApprovalStore {
 }
 
 impl PluginApprovalStore {
+    #[cfg(test)]
     fn load(directory: &Path) -> Result<Self, String> {
-        let path = directory.join(PLUGIN_APPROVALS_FILE);
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => {
-                return Err(format!(
-                    "could not read plugin approvals {}: {error}",
-                    path.display()
-                ));
-            }
-        };
-        if metadata.len() > MAX_MANIFEST_BYTES {
-            return Err(format!("plugin approvals {} exceed 1 MiB", path.display()));
+        let _state = lock_plugin_state();
+        let engine = plugin_engine()?;
+        let reports = recover_plugin_transactions(&engine, directory)?;
+        let (store, grant_reports) = Self::load_recovered(directory)?;
+        let reports = reports.into_iter().chain(grant_reports).collect::<Vec<_>>();
+        if reports.is_empty() {
+            Ok(store)
+        } else {
+            Err(format!(
+                "plugin state recovery completed; retry after reinitialization ({})",
+                reports.join("; ")
+            ))
         }
-        let contents = fs::read_to_string(&path).map_err(|error| {
-            format!(
+    }
+
+    fn load_recovered(directory: &Path) -> Result<(Self, Vec<String>), String> {
+        let mut reports = recover_file_replacement(directory, PLUGIN_APPROVALS_FILE, |path| {
+            parse_plugin_approvals(path).map(|_| ())
+        })?;
+        reports.extend(recover_legacy_file_replacements(
+            directory,
+            PLUGIN_APPROVALS_FILE,
+            ".grants-",
+            |path| parse_plugin_approvals(path).map(|_| ()),
+        )?);
+        let store = Self::load_current(directory)?;
+        Ok((store, reports))
+    }
+
+    fn load_current(directory: &Path) -> Result<Self, String> {
+        let path = directory.join(PLUGIN_APPROVALS_FILE);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Ok(parse_plugin_approvals(&path)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!(
                 "could not read plugin approvals {}: {error}",
                 path.display()
-            )
-        })?;
-        let store: Self = serde_json::from_str(&contents)
-            .map_err(|error| format!("invalid plugin approvals {}: {error}", path.display()))?;
-        if store.format != PLUGIN_APPROVALS_VERSION {
-            return Err(format!(
-                "unsupported plugin approval format {}",
-                store.format
-            ));
+            )),
         }
-        for (key, grant) in &store.grants {
-            if *key != approval_key(grant) {
-                return Err("plugin approval key does not match its record".into());
-            }
-        }
-        Ok(store)
     }
 
     fn is_approved(&self, manifest: &PluginManifest) -> Result<bool, String> {
@@ -274,14 +299,12 @@ impl PluginApprovalStore {
         Ok(self.grants.get(&approval_key(&record)) == Some(&record))
     }
 
-    fn grant_and_save(directory: &Path, manifest: &PluginManifest) -> Result<(), String> {
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("could not create plugin directory: {error}"))?;
-        let mut store = Self::load(directory)?;
+    fn with_grant(&self, manifest: &PluginManifest) -> Result<Self, String> {
+        let mut store = self.clone();
         store.format = PLUGIN_APPROVALS_VERSION;
         let record = approval_record(manifest)?;
         store.grants.insert(approval_key(&record), record);
-        save_plugin_approvals(directory, &store)
+        Ok(store)
     }
 }
 
@@ -300,30 +323,53 @@ fn approval_key(grant: &PluginApprovalRecord) -> String {
     )
 }
 
-fn save_plugin_approvals(directory: &Path, approvals: &PluginApprovalStore) -> Result<(), String> {
+fn serialize_plugin_approvals(approvals: &PluginApprovalStore) -> Result<Vec<u8>, String> {
     let mut bytes = serde_json::to_vec_pretty(approvals)
         .map_err(|error| format!("could not encode plugin approvals: {error}"))?;
     bytes.push(b'\n');
-    let token = uuid::Uuid::new_v4();
-    let temporary = directory.join(format!(".grants-{token}.json"));
-    let destination = directory.join(PLUGIN_APPROVALS_FILE);
-    fs::write(&temporary, bytes)
-        .map_err(|error| format!("could not stage plugin approvals: {error}"))?;
-    if destination.exists() {
-        let backup = directory.join(format!(".grants-{token}.backup"));
-        fs::rename(&destination, &backup)
-            .map_err(|error| format!("could not back up plugin approvals: {error}"))?;
-        if let Err(error) = fs::rename(&temporary, &destination) {
-            let _ = fs::rename(&backup, &destination);
-            return Err(format!("could not replace plugin approvals: {error}"));
-        }
-        fs::remove_file(&backup)
-            .map_err(|error| format!("could not remove plugin approval backup: {error}"))?;
-    } else {
-        fs::rename(&temporary, &destination)
-            .map_err(|error| format!("could not save plugin approvals: {error}"))?;
+    let parsed = parse_plugin_approvals_bytes(&bytes, Path::new(PLUGIN_APPROVALS_FILE))?;
+    if &parsed != approvals {
+        return Err("plugin approvals changed while serializing".into());
     }
-    Ok(())
+    Ok(bytes)
+}
+
+fn parse_plugin_approvals(path: &Path) -> Result<PluginApprovalStore, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "could not read plugin approvals {}: {error}",
+            path.display()
+        )
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!(
+            "plugin approvals {} are not a regular file",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(format!("plugin approvals {} exceed 1 MiB", path.display()));
+    }
+    let bytes =
+        fs::read(path).map_err(|error| format!("could not read plugin approvals: {error}"))?;
+    parse_plugin_approvals_bytes(&bytes, path)
+}
+
+fn parse_plugin_approvals_bytes(bytes: &[u8], path: &Path) -> Result<PluginApprovalStore, String> {
+    let store: PluginApprovalStore = serde_json::from_slice(bytes)
+        .map_err(|error| format!("invalid plugin approvals {}: {error}", path.display()))?;
+    if store.format != PLUGIN_APPROVALS_VERSION {
+        return Err(format!(
+            "unsupported plugin approval format {}",
+            store.format
+        ));
+    }
+    for (key, grant) in &store.grants {
+        if *key != approval_key(grant) {
+            return Err("plugin approval key does not match its record".into());
+        }
+    }
+    Ok(store)
 }
 
 pub struct PluginManager {
@@ -353,9 +399,11 @@ impl PluginManager {
         directory: &Path,
         bridges: BridgeRegistry,
     ) -> Result<Self, String> {
-        let approvals = PluginApprovalStore::load(directory)?;
+        let _state = lock_plugin_state();
+        let mut rejected = recover_plugin_transactions(&engine, directory)?;
+        let (approvals, approval_recovery) = PluginApprovalStore::load_recovered(directory)?;
+        rejected.extend(approval_recovery);
         let mut plugins = BTreeMap::new();
-        let mut rejected = Vec::new();
         let mut duplicates = BTreeSet::new();
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
@@ -382,6 +430,16 @@ impl PluginManager {
                 continue;
             }
             let directory = entry.path();
+            let storage_recovery = recover_storage_replacement(&directory)?;
+            rejected.extend(
+                storage_recovery
+                    .into_iter()
+                    .map(|message| format!("plugin {}: {message}", directory.display())),
+            );
+            if let Err(error) = read_storage_unrecovered(&directory) {
+                rejected.push(error);
+                continue;
+            }
             let plugin = match load_plugin(&engine, &directory, Some(&approvals)) {
                 Ok(plugin) => plugin,
                 Err(error) => {
@@ -414,7 +472,6 @@ impl PluginManager {
     pub fn install(source: &Path, directory: &Path) -> Result<PluginDescriptor, String> {
         let engine = plugin_engine()?;
         let plugin = load_plugin(&engine, source, None)?;
-        ensure_unprivileged_install(directory, &plugin.manifest)?;
         let canonical_source = fs::canonicalize(source)
             .map_err(|error| format!("could not resolve {}: {error}", source.display()))?;
         let component_path =
@@ -426,11 +483,14 @@ impl PluginManager {
         install_validated(
             &engine,
             directory,
-            &plugin.manifest,
-            &manifest_bytes,
-            &plugin.manifest.component,
-            &component_bytes,
-            None,
+            ValidatedPluginInstall {
+                manifest: &plugin.manifest,
+                manifest_bytes: &manifest_bytes,
+                component_name: &plugin.manifest.component,
+                component_bytes: &component_bytes,
+                icon: None,
+                approve_capabilities: false,
+            },
         )
     }
 
@@ -455,15 +515,17 @@ impl PluginManager {
             return Err("plugin package changed after verification; review it again".into());
         }
         validate_manifest(&verified.manifest, package)?;
-        ensure_unprivileged_install(directory, &verified.manifest)?;
         install_validated(
             &engine,
             directory,
-            &verified.manifest,
-            &verified.plugin_toml,
-            &verified.manifest.component,
-            &verified.component,
-            verified.icon.as_deref(),
+            ValidatedPluginInstall {
+                manifest: &verified.manifest,
+                manifest_bytes: &verified.plugin_toml,
+                component_name: &verified.manifest.component,
+                component_bytes: &verified.component,
+                icon: verified.icon.as_deref(),
+                approve_capabilities: false,
+            },
         )
     }
 
@@ -482,17 +544,18 @@ impl PluginManager {
             return Err("plugin package changed after verification; review it again".into());
         }
         validate_manifest(&verified.manifest, package)?;
-        let descriptor = install_validated(
+        install_validated(
             &engine,
             directory,
-            &verified.manifest,
-            &verified.plugin_toml,
-            &verified.manifest.component,
-            &verified.component,
-            verified.icon.as_deref(),
-        )?;
-        PluginApprovalStore::grant_and_save(directory, &verified.manifest)?;
-        Ok(descriptor)
+            ValidatedPluginInstall {
+                manifest: &verified.manifest,
+                manifest_bytes: &verified.plugin_toml,
+                component_name: &verified.manifest.component,
+                component_bytes: &verified.component,
+                icon: verified.icon.as_deref(),
+                approve_capabilities: true,
+            },
+        )
     }
 
     /// Reads a `.wsd` package for the installation confirmation without
@@ -912,9 +975,7 @@ impl bindings_v2::wsd::plugin::host_storage::Host for PluginState {
     fn set(&mut self, key: String, value: String) -> Result<(), String> {
         self.require_capability("storage")?;
         validate_storage_key(&key)?;
-        let mut values = read_storage(&self.directory)?;
-        values.insert(key, value);
-        write_storage(&self.directory, &values)
+        update_storage(&self.directory, key, value)
     }
 }
 
@@ -1044,7 +1105,121 @@ fn validate_storage_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn recover_storage_replacement(directory: &Path) -> Result<Vec<String>, String> {
+    let mut reports = recover_file_replacement(directory, "storage.json", validate_storage_file)?;
+    reports.extend(recover_legacy_file_replacements(
+        directory,
+        "storage.json",
+        ".storage-",
+        validate_storage_file,
+    )?);
+    Ok(reports)
+}
+
+fn recover_legacy_file_replacements<V>(
+    directory: &Path,
+    destination_name: &str,
+    prefix: &str,
+    validate: V,
+) -> Result<Vec<String>, String>
+where
+    V: Fn(&Path) -> Result<(), String>,
+{
+    if !path_exists(directory)? {
+        return Ok(Vec::new());
+    }
+    let destination = directory.join(destination_name);
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| format!("could not scan {}: {error}", directory.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("could not scan {}: {error}", directory.display()))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut backups = Vec::new();
+    let mut temporary = Vec::new();
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(prefix) {
+            continue;
+        }
+        if name.ends_with(".backup") {
+            backups.push(entry.path());
+        } else if name.ends_with(".json") {
+            temporary.push(entry.path());
+        }
+    }
+
+    let mut reports = Vec::new();
+    for backup in backups {
+        if path_exists(&destination)? && validate(&destination).is_ok() {
+            remove_regular_file_if_present(&backup)?;
+            reports.push(format!("removed stale legacy backup {}", backup.display()));
+            continue;
+        }
+        validate(&backup)?;
+        if path_exists(&destination)? {
+            remove_regular_file_if_present(&destination)?;
+        }
+        fs::rename(&backup, &destination).map_err(|error| {
+            format!(
+                "could not restore {} from legacy backup {}: {error}",
+                destination.display(),
+                backup.display()
+            )
+        })?;
+        reports.push(format!(
+            "restored {} from legacy backup {}",
+            destination.display(),
+            backup.display()
+        ));
+    }
+    for path in temporary {
+        if path_exists(&path)? {
+            remove_regular_file_if_present(&path)?;
+            reports.push(format!(
+                "removed stale legacy staged file {}",
+                path.display()
+            ));
+        }
+    }
+    if !reports.is_empty() {
+        sync_directory(directory)?;
+    }
+    Ok(reports)
+}
+
+fn validate_storage_file(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not read plugin storage {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!(
+            "plugin storage {} is not a regular file",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_STORAGE_BYTES as u64 {
+        return Err(format!("plugin storage {} exceeds 64 KiB", path.display()));
+    }
+    let bytes =
+        fs::read(path).map_err(|error| format!("could not read plugin storage: {error}"))?;
+    parse_storage_bytes(&bytes)
+        .map(|_| ())
+        .map_err(|error| format!("plugin storage {} is invalid: {error}", path.display()))
+}
+
 fn read_storage(directory: &Path) -> Result<BTreeMap<String, String>, String> {
+    let _state = lock_plugin_state();
+    let reports = recover_storage_replacement(directory)?;
+    if !reports.is_empty() {
+        return Err(format!(
+            "plugin storage recovery completed; retry the read ({})",
+            reports.join("; ")
+        ));
+    }
+    read_storage_unrecovered(directory)
+}
+
+fn read_storage_unrecovered(directory: &Path) -> Result<BTreeMap<String, String>, String> {
     let path = directory.join("storage.json");
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
@@ -1059,37 +1234,42 @@ fn read_storage(directory: &Path) -> Result<BTreeMap<String, String>, String> {
     }
     let bytes =
         fs::read(&path).map_err(|error| format!("could not read plugin storage: {error}"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("plugin storage JSON is invalid: {error}"))
+    parse_storage_bytes(&bytes).map_err(|error| format!("plugin storage JSON is invalid: {error}"))
 }
 
-fn write_storage(directory: &Path, values: &BTreeMap<String, String>) -> Result<(), String> {
+fn parse_storage_bytes(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
+    serde_json::from_slice(bytes).map_err(|error| error.to_string())
+}
+
+fn update_storage(directory: &Path, key: String, value: String) -> Result<(), String> {
+    let _state = lock_plugin_state();
+    let reports = recover_storage_replacement(directory)?;
+    if !reports.is_empty() {
+        return Err(format!(
+            "plugin storage recovery completed; retry the write ({})",
+            reports.join("; ")
+        ));
+    }
+    let mut values = read_storage_unrecovered(directory)?;
+    values.insert(key, value);
+    write_storage_locked(directory, &values)
+}
+
+fn write_storage_locked(directory: &Path, values: &BTreeMap<String, String>) -> Result<(), String> {
     let mut bytes =
         serde_json::to_vec(values).map_err(|error| format!("could not encode storage: {error}"))?;
     bytes.push(b'\n');
     if bytes.len() > MAX_STORAGE_BYTES {
         return Err("plugin storage exceeds 64 KiB".into());
     }
-    let token = uuid::Uuid::new_v4();
-    let temporary = directory.join(format!(".storage-{token}.json"));
-    let destination = directory.join("storage.json");
-    fs::write(&temporary, &bytes)
-        .map_err(|error| format!("could not stage plugin storage: {error}"))?;
-    if destination.exists() {
-        let backup = directory.join(format!(".storage-{token}.backup"));
-        fs::rename(&destination, &backup)
-            .map_err(|error| format!("could not back up plugin storage: {error}"))?;
-        if let Err(error) = fs::rename(&temporary, &destination) {
-            let _ = fs::rename(&backup, &destination);
-            return Err(format!("could not replace plugin storage: {error}"));
-        }
-        fs::remove_file(&backup)
-            .map_err(|error| format!("could not remove plugin storage backup: {error}"))?;
-    } else {
-        fs::rename(&temporary, &destination)
-            .map_err(|error| format!("could not save plugin storage: {error}"))?;
-    }
-    Ok(())
+    let replacement = replace_file_recoverably(
+        directory,
+        "storage.json",
+        &bytes,
+        validate_storage_file,
+        inject_file_replacement_fault,
+    );
+    replacement.map_err(|error| error.into_message().0)
 }
 
 pub struct PluginWorker {
@@ -1537,80 +1717,1288 @@ impl Drop for PluginWorker {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PluginTransactionPhase {
+    Prepared,
+    PluginBackedUp,
+    PluginInstalled,
+    GrantBackedUp,
+    GrantInstalled,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PluginTransactionJournal {
+    format: u8,
+    operation: String,
+    generation: String,
+    phase: PluginTransactionPhase,
+    plugin_id: String,
+    transaction_directory: String,
+    plugin_destination: String,
+    plugin_stage: String,
+    plugin_backup: String,
+    previous_plugin_sha256: Option<String>,
+    staged_plugin_sha256: String,
+    grant_destination: Option<String>,
+    grant_stage: Option<String>,
+    grant_backup: Option<String>,
+    previous_grant_sha256: Option<String>,
+    staged_grant_sha256: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PluginTransactionFault {
+    PluginBackup,
+    PluginStage,
+    GrantBackup,
+    GrantStage,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileTransactionFault {
+    AfterBackupRename,
+    AfterStageRename,
+}
+
+struct ValidatedPluginInstall<'a> {
+    manifest: &'a PluginManifest,
+    manifest_bytes: &'a [u8],
+    component_name: &'a str,
+    component_bytes: &'a [u8],
+    icon: Option<&'a [u8]>,
+    approve_capabilities: bool,
+}
+
 fn install_validated(
     engine: &Engine,
     directory: &Path,
-    manifest: &PluginManifest,
-    manifest_bytes: &[u8],
-    component_name: &str,
-    component_bytes: &[u8],
-    icon: Option<&[u8]>,
+    install: ValidatedPluginInstall<'_>,
 ) -> Result<PluginDescriptor, String> {
+    let ValidatedPluginInstall {
+        manifest,
+        manifest_bytes,
+        component_name,
+        component_bytes,
+        icon,
+        approve_capabilities,
+    } = install;
+    let _state = lock_plugin_state();
+    let mut startup_reports = recover_plugin_transactions(engine, directory)?;
+    let (approvals, grant_reports) = PluginApprovalStore::load_recovered(directory)?;
+    startup_reports.extend(grant_reports);
     fs::create_dir_all(directory)
         .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-    let token = uuid::Uuid::new_v4();
-    let staging = directory.join(format!(".{}-install-{token}", manifest.id));
-    let backup = directory.join(format!(".{}-backup-{token}", manifest.id));
-    fs::create_dir_all(&staging).map_err(|error| format!("could not stage plugin: {error}"))?;
-    let mut installed_descriptor = None;
-    let install_result = (|| {
-        fs::write(staging.join("plugin.toml"), manifest_bytes)
+    let transaction_destination = directory.join(&manifest.id);
+    let destination_storage_reports = if path_exists(&transaction_destination)? {
+        recover_storage_replacement(&transaction_destination)?
+    } else {
+        Vec::new()
+    };
+    if !startup_reports.is_empty() || !destination_storage_reports.is_empty() {
+        let reports = startup_reports
+            .into_iter()
+            .chain(destination_storage_reports)
+            .collect::<Vec<_>>();
+        return Err(format!(
+            "plugin state recovery completed; retry the installation ({})",
+            reports.join("; ")
+        ));
+    }
+    if !approve_capabilities
+        && !wsd_plugin_format::parse_capabilities(&manifest.capabilities)?.is_empty()
+        && !approvals.is_approved(manifest)?
+    {
+        return Err(format!(
+            "plugin {} requires explicit capability approval",
+            manifest.id
+        ));
+    }
+    let staged_grants = if approve_capabilities {
+        Some(approvals.with_grant(manifest)?)
+    } else {
+        None
+    };
+    let serialized_grants = staged_grants
+        .as_ref()
+        .map(serialize_plugin_approvals)
+        .transpose()?;
+
+    let generation = uuid::Uuid::new_v4().to_string();
+    let transaction_name = format!(".plugin-transaction-{generation}");
+    let transaction_directory = directory.join(&transaction_name);
+    fs::create_dir(&transaction_directory)
+        .map_err(|error| format!("could not create plugin transaction directory: {error}"))?;
+    let prepare_result = (|| -> Result<(PluginTransactionJournal, PluginDescriptor), String> {
+        let staging = transaction_directory.join("plugin.stage");
+        fs::create_dir(&staging)
+            .map_err(|error| format!("could not create staged plugin directory: {error}"))?;
+        let destination = directory.join(&manifest.id);
+        let previous_plugin_sha256 = if path_exists(&destination)? {
+            let metadata = fs::symlink_metadata(&destination).map_err(|error| {
+                format!(
+                    "could not inspect installed plugin {}: {error}",
+                    destination.display()
+                )
+            })?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(format!(
+                    "installed plugin {} is not a directory",
+                    destination.display()
+                ));
+            }
+            let storage = destination.join("storage.json");
+            if path_exists(&storage)? {
+                validate_storage_file(&storage)?;
+                fs::copy(&storage, staging.join("storage.json"))
+                    .map_err(|error| format!("could not preserve plugin storage: {error}"))?;
+                sync_file(&staging.join("storage.json"))?;
+            }
+            Some(sha256_directory(&destination, MAX_PLUGIN_TREE_BYTES)?)
+        } else {
+            None
+        };
+
+        write_new_synced_file(&staging.join("plugin.toml"), manifest_bytes)
             .map_err(|error| format!("could not stage plugin manifest: {error}"))?;
         let staged_component = safe_component_path(&staging, component_name)?;
         if let Some(parent) = staged_component.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("could not stage component directory: {error}"))?;
         }
-        fs::write(&staged_component, component_bytes)
+        write_new_synced_file(&staged_component, component_bytes)
             .map_err(|error| format!("could not stage plugin component: {error}"))?;
         if let Some(icon) = icon {
-            fs::write(staging.join("icon.png"), icon)
+            write_new_synced_file(&staging.join("icon.png"), icon)
                 .map_err(|error| format!("could not stage plugin icon: {error}"))?;
         }
         let staged_plugin = load_plugin(engine, &staging, None)?;
-        let destination = directory.join(&manifest.id);
-        let had_previous = destination.exists();
-        if had_previous {
-            let old_storage = destination.join("storage.json");
-            match fs::symlink_metadata(&old_storage) {
-                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                    fs::copy(&old_storage, staging.join("storage.json"))
-                        .map_err(|error| format!("could not preserve plugin storage: {error}"))?;
-                }
-                Ok(_) => return Err("installed plugin storage is not a regular file".into()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("could not inspect plugin storage: {error}")),
-            }
+        if path_exists(&staging.join("storage.json"))? {
+            read_storage_unrecovered(&staging)?;
         }
-        installed_descriptor = Some(descriptor(&staged_plugin));
-        if had_previous {
-            fs::rename(&destination, &backup)
-                .map_err(|error| format!("could not back up installed plugin: {error}"))?;
-        }
-        if let Err(error) = fs::rename(&staging, &destination) {
-            if had_previous && let Err(rollback) = fs::rename(&backup, &destination) {
+        let staged_plugin_sha256 = sha256_directory(&staging, MAX_PLUGIN_TREE_BYTES)?;
+        sync_directory(&staging)?;
+
+        let grant_destination = directory.join(PLUGIN_APPROVALS_FILE);
+        let previous_grant_sha256 =
+            if serialized_grants.is_some() && path_exists(&grant_destination)? {
+                Some(sha256_file(&grant_destination)?)
+            } else {
+                None
+            };
+        let (grant_stage, staged_grant_sha256) =
+            if let Some(grant_bytes) = serialized_grants.as_deref() {
+                let grant_stage = transaction_directory.join("grants.stage");
+                write_new_synced_file(&grant_stage, grant_bytes)
+                    .map_err(|error| format!("could not stage plugin approvals: {error}"))?;
+                parse_plugin_approvals(&grant_stage)?;
+                (Some(grant_stage), Some(sha256_bytes(grant_bytes)))
+            } else {
+                (None, None)
+            };
+        sync_directory(&transaction_directory)?;
+
+        Ok((
+            PluginTransactionJournal {
+                format: PLUGIN_TRANSACTION_FORMAT,
+                operation: "plugin-install".into(),
+                generation,
+                phase: PluginTransactionPhase::Prepared,
+                plugin_id: manifest.id.clone(),
+                transaction_directory: transaction_name,
+                plugin_destination: manifest.id.clone(),
+                plugin_stage: format!(
+                    "{}/plugin.stage",
+                    transaction_directory.file_name().unwrap().to_string_lossy()
+                ),
+                plugin_backup: format!(
+                    "{}/plugin.backup",
+                    transaction_directory.file_name().unwrap().to_string_lossy()
+                ),
+                previous_plugin_sha256,
+                staged_plugin_sha256,
+                grant_destination: staged_grants.as_ref().map(|_| PLUGIN_APPROVALS_FILE.into()),
+                grant_stage: grant_stage.as_ref().map(|_| {
+                    format!(
+                        "{}/grants.stage",
+                        transaction_directory.file_name().unwrap().to_string_lossy()
+                    )
+                }),
+                grant_backup: staged_grants.as_ref().map(|_| {
+                    format!(
+                        "{}/grants.backup",
+                        transaction_directory.file_name().unwrap().to_string_lossy()
+                    )
+                }),
+                previous_grant_sha256,
+                staged_grant_sha256,
+            },
+            descriptor(&staged_plugin),
+        ))
+    })();
+    let (journal, installed_descriptor) = match prepare_result {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if let Err(cleanup) = fs::remove_dir_all(&transaction_directory) {
                 return Err(format!(
-                    "could not install plugin: {error}; rollback also failed: {rollback}"
+                    "{error}; transaction cleanup also failed: {cleanup}"
                 ));
             }
-            return Err(format!("could not install plugin: {error}"));
+            return Err(error);
         }
-        if had_previous {
-            fs::remove_dir_all(&backup)
-                .map_err(|error| format!("could not remove old plugin backup: {error}"))?;
+    };
+    if let Err(error) = write_plugin_transaction_journal(directory, &journal) {
+        let _ = fs::remove_dir_all(&transaction_directory);
+        return Err(error);
+    }
+    let commit_result = commit_plugin_transaction(directory, journal.clone());
+    if let Err(commit_error) = commit_result {
+        let (message, simulated_crash) = commit_error.into_message();
+        if simulated_crash {
+            return Err(format!(
+                "simulated crash during plugin transaction: {message}"
+            ));
         }
-        Ok(())
-    })();
-    if let Err(install_error) = &install_result
-        && let Err(cleanup) = fs::remove_dir_all(&staging)
-        && staging.exists()
+        return match rollback_plugin_transaction(directory, &journal) {
+            Ok(()) => Err(message),
+            Err(rollback) => Err(format!("{message}; rollback also failed: {rollback}")),
+        };
+    }
+    if let Err(error) = finalize_plugin_transaction(directory, &journal) {
+        return match rollback_plugin_transaction(directory, &journal) {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(format!("{error}; rollback also failed: {rollback}")),
+        };
+    }
+    Ok(installed_descriptor)
+}
+
+#[derive(Clone)]
+struct ResolvedPluginTransaction {
+    plugin_destination: PathBuf,
+    plugin_stage: PathBuf,
+    plugin_backup: PathBuf,
+    transaction_directory: PathBuf,
+    grant_destination: Option<PathBuf>,
+    grant_stage: Option<PathBuf>,
+    grant_backup: Option<PathBuf>,
+}
+
+fn commit_plugin_transaction(
+    directory: &Path,
+    mut journal: PluginTransactionJournal,
+) -> Result<(), TransactionError> {
+    let paths =
+        resolve_plugin_transaction(directory, &journal).map_err(TransactionError::Failure)?;
+    if let Some(previous) = journal.previous_plugin_sha256.as_deref() {
+        ensure_directory_hash(
+            &paths.plugin_destination,
+            previous,
+            "installed plugin destination",
+        )
+        .map_err(TransactionError::Failure)?;
+        fs::rename(&paths.plugin_destination, &paths.plugin_backup).map_err(|error| {
+            TransactionError::Failure(format!(
+                "could not back up installed plugin {}: {error}",
+                paths.plugin_destination.display()
+            ))
+        })?;
+        sync_plugin_rename(directory, &paths.transaction_directory)
+            .map_err(TransactionError::Failure)?;
+        inject_plugin_transaction_fault(PluginTransactionFault::PluginBackup)?;
+        journal.phase = PluginTransactionPhase::PluginBackedUp;
+        write_plugin_transaction_journal(directory, &journal).map_err(TransactionError::Failure)?;
+    }
+    fs::rename(&paths.plugin_stage, &paths.plugin_destination).map_err(|error| {
+        TransactionError::Failure(format!(
+            "could not publish staged plugin {}: {error}",
+            paths.plugin_destination.display()
+        ))
+    })?;
+    sync_plugin_rename(directory, &paths.transaction_directory)
+        .map_err(TransactionError::Failure)?;
+    inject_plugin_transaction_fault(PluginTransactionFault::PluginStage)?;
+    journal.phase = PluginTransactionPhase::PluginInstalled;
+    write_plugin_transaction_journal(directory, &journal).map_err(TransactionError::Failure)?;
+
+    if let (Some(grant_destination), Some(grant_stage)) =
+        (&paths.grant_destination, &paths.grant_stage)
+    {
+        if let Some(previous) = journal.previous_grant_sha256.as_deref() {
+            ensure_file_hash(grant_destination, previous, "plugin approval destination")
+                .map_err(TransactionError::Failure)?;
+            let grant_backup = paths
+                .grant_backup
+                .as_ref()
+                .expect("grant replacement has a backup path");
+            fs::rename(grant_destination, grant_backup).map_err(|error| {
+                TransactionError::Failure(format!(
+                    "could not back up plugin approvals {}: {error}",
+                    grant_destination.display()
+                ))
+            })?;
+            sync_plugin_rename(directory, &paths.transaction_directory)
+                .map_err(TransactionError::Failure)?;
+            inject_plugin_transaction_fault(PluginTransactionFault::GrantBackup)?;
+            journal.phase = PluginTransactionPhase::GrantBackedUp;
+            write_plugin_transaction_journal(directory, &journal)
+                .map_err(TransactionError::Failure)?;
+        }
+        fs::rename(grant_stage, grant_destination).map_err(|error| {
+            TransactionError::Failure(format!(
+                "could not publish staged plugin approvals {}: {error}",
+                grant_destination.display()
+            ))
+        })?;
+        sync_plugin_rename(directory, &paths.transaction_directory)
+            .map_err(TransactionError::Failure)?;
+        inject_plugin_transaction_fault(PluginTransactionFault::GrantStage)?;
+        journal.phase = PluginTransactionPhase::GrantInstalled;
+        write_plugin_transaction_journal(directory, &journal).map_err(TransactionError::Failure)?;
+    }
+    Ok(())
+}
+
+fn finalize_plugin_transaction(
+    directory: &Path,
+    journal: &PluginTransactionJournal,
+) -> Result<(), String> {
+    let paths = resolve_plugin_transaction(directory, journal)?;
+    ensure_directory_hash(
+        &paths.plugin_destination,
+        &journal.staged_plugin_sha256,
+        "published plugin",
+    )?;
+    if let (Some(grant_destination), Some(expected)) = (
+        &paths.grant_destination,
+        journal.staged_grant_sha256.as_deref(),
+    ) {
+        ensure_file_hash(grant_destination, expected, "published plugin approvals")?;
+        parse_plugin_approvals(grant_destination)?;
+    }
+    let completed_directory = completed_transaction_directory(directory, journal)?;
+    if path_exists(&paths.transaction_directory)? {
+        if path_exists(&completed_directory)? {
+            return Err(format!(
+                "completed transaction path {} already exists",
+                completed_directory.display()
+            ));
+        }
+        fs::rename(&paths.transaction_directory, &completed_directory).map_err(|error| {
+            format!(
+                "could not mark plugin transaction {} committed: {error}",
+                journal.generation
+            )
+        })?;
+        sync_directory(directory)?;
+    }
+    if let Err(error) = clear_plugin_transaction_journal(directory) {
+        if path_exists(&completed_directory)? {
+            fs::rename(&completed_directory, &paths.transaction_directory).map_err(|restore| {
+                format!(
+                    "{error}; could not restore transaction journal data for rollback: {restore}"
+                )
+            })?;
+            sync_directory(directory)?;
+        }
+        return Err(error);
+    }
+    // The cleared journal is the commit point. Cleanup failures can only leave
+    // a hidden orphan; startup removes it and reports the recovery.
+    if path_exists(&completed_directory)? {
+        let _ = fs::remove_dir_all(&completed_directory);
+    }
+    let _ = sync_directory(directory);
+    Ok(())
+}
+
+fn rollback_plugin_transaction(
+    directory: &Path,
+    journal: &PluginTransactionJournal,
+) -> Result<(), String> {
+    let paths = resolve_plugin_transaction(directory, journal)?;
+    let completed_directory = completed_transaction_directory(directory, journal)?;
+    if !path_exists(&paths.transaction_directory)? && path_exists(&completed_directory)? {
+        fs::rename(&completed_directory, &paths.transaction_directory).map_err(|error| {
+            format!("could not restore plugin transaction data for rollback: {error}")
+        })?;
+        sync_directory(directory)?;
+    }
+    restore_plugin_from_transaction(&paths, journal)?;
+    if let Some(grant_destination) = &paths.grant_destination {
+        restore_file_from_transaction(
+            grant_destination,
+            paths
+                .grant_stage
+                .as_deref()
+                .expect("grant replacement has a staged path"),
+            paths
+                .grant_backup
+                .as_deref()
+                .expect("grant replacement has a backup path"),
+            journal.previous_grant_sha256.as_deref(),
+            journal
+                .staged_grant_sha256
+                .as_deref()
+                .expect("grant replacement has a staged digest"),
+        )?;
+        parse_plugin_approvals(grant_destination).or_else(|error| {
+            if journal.previous_grant_sha256.is_none() && !path_exists(grant_destination)? {
+                Ok(PluginApprovalStore::default())
+            } else {
+                Err(error)
+            }
+        })?;
+    }
+    if path_exists(&paths.transaction_directory)? {
+        fs::remove_dir_all(&paths.transaction_directory).map_err(|error| {
+            format!(
+                "could not remove rolled back plugin transaction {}: {error}",
+                paths.transaction_directory.display()
+            )
+        })?;
+    }
+    clear_plugin_transaction_journal(directory)?;
+    sync_directory(directory)
+}
+
+fn recover_plugin_transactions(engine: &Engine, directory: &Path) -> Result<Vec<String>, String> {
+    if !path_exists(directory)? {
+        return Ok(Vec::new());
+    }
+    let (journal, mut reports) = match read_plugin_transaction_journal(directory)? {
+        Some(journal) => journal,
+        None => {
+            let reports = cleanup_orphan_plugin_transactions(directory)?;
+            return cleanup_legacy_plugin_replacements(directory, reports);
+        }
+    };
+    validate_plugin_transaction_journal(&journal)?;
+    let paths = resolve_plugin_transaction(directory, &journal)?;
+
+    let plugin_destination_state = classify_directory_state(
+        &paths.plugin_destination,
+        journal.previous_plugin_sha256.as_deref(),
+        &journal.staged_plugin_sha256,
+    )?;
+    let plugin_stage_state =
+        classify_directory_state(&paths.plugin_stage, None, &journal.staged_plugin_sha256)?;
+    let recovered_manifest = validate_recovery_plugin(engine, &paths, &journal);
+    let mut invalid_reason = recovered_manifest.as_ref().err().cloned();
+
+    let mut grant_valid = Ok(());
+    if let (Some(grant_destination), Some(grant_stage), Some(staged_grant_sha256)) = (
+        paths.grant_destination.as_deref(),
+        paths.grant_stage.as_deref(),
+        journal.staged_grant_sha256.as_deref(),
+    ) {
+        let grant_destination_state = classify_file_state(
+            grant_destination,
+            journal.previous_grant_sha256.as_deref(),
+            staged_grant_sha256,
+        )?;
+        let grant_stage_state = classify_file_state(grant_stage, None, staged_grant_sha256)?;
+        if !matches!(
+            grant_destination_state,
+            TransactionPathState::New
+                | TransactionPathState::Previous
+                | TransactionPathState::Missing
+        ) || !matches!(
+            grant_stage_state,
+            TransactionPathState::New | TransactionPathState::Missing
+        ) || (!matches!(grant_destination_state, TransactionPathState::New)
+            && !matches!(grant_stage_state, TransactionPathState::New))
+        {
+            grant_valid = Err(format!(
+                "staged plugin approvals for {} are missing or invalid",
+                journal.plugin_id
+            ));
+        } else if validate_grant_transaction_file(
+            if matches!(grant_destination_state, TransactionPathState::New) {
+                grant_destination
+            } else {
+                grant_stage
+            },
+            staged_grant_sha256,
+            recovered_manifest.as_ref().ok(),
+        )
+        .is_err()
+        {
+            grant_valid = Err(format!(
+                "staged plugin approvals for {} failed validation",
+                journal.plugin_id
+            ));
+        }
+    }
+    if invalid_reason.is_none() && grant_valid.is_err() {
+        invalid_reason = grant_valid.err();
+    }
+    if invalid_reason.is_none()
+        && !matches!(
+            plugin_destination_state,
+            TransactionPathState::New
+                | TransactionPathState::Previous
+                | TransactionPathState::Missing
+        )
+    {
+        invalid_reason = Some("installed plugin destination is invalid".into());
+    }
+    if invalid_reason.is_none()
+        && !matches!(
+            plugin_stage_state,
+            TransactionPathState::New | TransactionPathState::Missing
+        )
+    {
+        invalid_reason = Some("staged plugin is invalid".into());
+    }
+    if invalid_reason.is_none()
+        && !matches!(plugin_destination_state, TransactionPathState::New)
+        && !matches!(plugin_stage_state, TransactionPathState::New)
+    {
+        invalid_reason = Some("new plugin state is missing".into());
+    }
+
+    if let Some(reason) = invalid_reason {
+        rollback_plugin_transaction(directory, &journal).map_err(|rollback| {
+            format!(
+                "could not recover plugin transaction {}: {reason}; rollback failed: {rollback}",
+                journal.generation
+            )
+        })?;
+        reports.push(format!(
+            "rolled back interrupted plugin transaction {}: {reason}",
+            journal.generation
+        ));
+        return Ok(reports);
+    }
+
+    finish_plugin_transaction_recovery(directory, &journal)?;
+    reports.push(format!(
+        "completed interrupted plugin transaction {}",
+        journal.generation
+    ));
+    Ok(reports)
+}
+
+fn finish_plugin_transaction_recovery(
+    directory: &Path,
+    journal: &PluginTransactionJournal,
+) -> Result<(), String> {
+    let paths = resolve_plugin_transaction(directory, journal)?;
+    let plugin_destination_state = classify_directory_state(
+        &paths.plugin_destination,
+        journal.previous_plugin_sha256.as_deref(),
+        &journal.staged_plugin_sha256,
+    )?;
+    if !matches!(plugin_destination_state, TransactionPathState::New) {
+        if path_exists(&paths.plugin_destination)? {
+            if path_exists(&paths.plugin_backup)? {
+                remove_directory_path(&paths.plugin_destination)?;
+            } else {
+                fs::rename(&paths.plugin_destination, &paths.plugin_backup).map_err(|error| {
+                    format!("could not preserve plugin while finishing recovery: {error}")
+                })?;
+                sync_plugin_rename(directory, &paths.transaction_directory)?;
+            }
+        }
+        fs::rename(&paths.plugin_stage, &paths.plugin_destination)
+            .map_err(|error| format!("could not finish plugin transaction recovery: {error}"))?;
+        sync_plugin_rename(directory, &paths.transaction_directory)?;
+    } else if path_exists(&paths.plugin_stage)? {
+        remove_directory_path(&paths.plugin_stage)?;
+    }
+
+    if let (
+        Some(grant_destination),
+        Some(grant_stage),
+        Some(grant_backup),
+        Some(staged_grant_sha256),
+    ) = (
+        paths.grant_destination.as_deref(),
+        paths.grant_stage.as_deref(),
+        paths.grant_backup.as_deref(),
+        journal.staged_grant_sha256.as_deref(),
+    ) {
+        let grant_destination_state = classify_file_state(
+            grant_destination,
+            journal.previous_grant_sha256.as_deref(),
+            staged_grant_sha256,
+        )?;
+        if !matches!(grant_destination_state, TransactionPathState::New) {
+            if path_exists(grant_destination)? {
+                if path_exists(grant_backup)? {
+                    remove_regular_file_if_present(grant_destination)?;
+                } else {
+                    fs::rename(grant_destination, grant_backup).map_err(|error| {
+                        format!("could not preserve approvals while finishing recovery: {error}")
+                    })?;
+                    sync_plugin_rename(directory, &paths.transaction_directory)?;
+                }
+            }
+            fs::rename(grant_stage, grant_destination)
+                .map_err(|error| format!("could not finish approval recovery: {error}"))?;
+            sync_plugin_rename(directory, &paths.transaction_directory)?;
+        } else if path_exists(grant_stage)? {
+            remove_regular_file_if_present(grant_stage)?;
+        }
+    }
+    finalize_plugin_transaction(directory, journal)
+}
+
+fn sync_plugin_rename(directory: &Path, transaction_directory: &Path) -> Result<(), String> {
+    sync_directory(directory)?;
+    if path_exists(transaction_directory)? {
+        sync_directory(transaction_directory)?;
+    }
+    Ok(())
+}
+
+fn completed_transaction_directory(
+    directory: &Path,
+    journal: &PluginTransactionJournal,
+) -> Result<PathBuf, String> {
+    validate_plugin_transaction_journal(journal)?;
+    Ok(directory.join(format!(
+        ".plugin-transaction-complete-{}",
+        journal.generation
+    )))
+}
+
+fn validate_recovery_plugin(
+    engine: &Engine,
+    paths: &ResolvedPluginTransaction,
+    journal: &PluginTransactionJournal,
+) -> Result<PluginManifest, String> {
+    let destination_state = classify_directory_state(
+        &paths.plugin_destination,
+        journal.previous_plugin_sha256.as_deref(),
+        &journal.staged_plugin_sha256,
+    )?;
+    let stage_state =
+        classify_directory_state(&paths.plugin_stage, None, &journal.staged_plugin_sha256)?;
+    let candidate = if matches!(destination_state, TransactionPathState::New) {
+        Some(&paths.plugin_destination)
+    } else if matches!(stage_state, TransactionPathState::New) {
+        Some(&paths.plugin_stage)
+    } else {
+        None
+    };
+    let Some(candidate) = candidate else {
+        return Err("no valid new plugin state is recoverable".into());
+    };
+    let plugin = load_plugin(engine, candidate, None)?;
+    if plugin.manifest.id != journal.plugin_id {
+        return Err("recovered plugin ID does not match the transaction".into());
+    }
+    read_storage_unrecovered(candidate)?;
+    Ok(plugin.manifest)
+}
+
+fn validate_grant_transaction_file(
+    path: &Path,
+    expected_sha256: &str,
+    manifest: Option<&PluginManifest>,
+) -> Result<(), String> {
+    ensure_file_hash(path, expected_sha256, "staged plugin approvals")?;
+    let approvals = parse_plugin_approvals(path)?;
+    if let Some(manifest) = manifest
+        && !approvals.is_approved(manifest)?
     {
         return Err(format!(
-            "{install_error}; staging cleanup also failed: {cleanup}"
+            "staged plugin approvals do not authorize {}@{}",
+            manifest.id, manifest.version
         ));
     }
-    install_result?;
-    installed_descriptor.ok_or_else(|| "plugin installation produced no descriptor".into())
+    Ok(())
+}
+
+fn restore_plugin_from_transaction(
+    paths: &ResolvedPluginTransaction,
+    journal: &PluginTransactionJournal,
+) -> Result<(), String> {
+    if let Some(previous) = journal.previous_plugin_sha256.as_deref() {
+        if path_exists(&paths.plugin_backup)? {
+            ensure_directory_hash(&paths.plugin_backup, previous, "plugin backup")?;
+            if path_exists(&paths.plugin_destination)? {
+                if directory_matches_hash(&paths.plugin_destination, previous)? {
+                    remove_directory_path(&paths.plugin_backup)?;
+                } else {
+                    remove_directory_path(&paths.plugin_destination)?;
+                }
+            }
+            if path_exists(&paths.plugin_backup)? {
+                fs::rename(&paths.plugin_backup, &paths.plugin_destination)
+                    .map_err(|error| format!("could not restore installed plugin: {error}"))?;
+            }
+        } else {
+            ensure_directory_hash(
+                &paths.plugin_destination,
+                previous,
+                "original installed plugin",
+            )?;
+        }
+    } else if path_exists(&paths.plugin_destination)? {
+        ensure_directory_hash(
+            &paths.plugin_destination,
+            &journal.staged_plugin_sha256,
+            "new installed plugin",
+        )?;
+        remove_directory_path(&paths.plugin_destination)?;
+    }
+    if path_exists(&paths.plugin_stage)? {
+        remove_directory_path(&paths.plugin_stage)?;
+    }
+    Ok(())
+}
+
+fn restore_file_from_transaction(
+    destination: &Path,
+    stage: &Path,
+    backup: &Path,
+    previous_sha256: Option<&str>,
+    staged_sha256: &str,
+) -> Result<(), String> {
+    if let Some(previous) = previous_sha256 {
+        if path_exists(backup)? {
+            ensure_file_hash(backup, previous, "plugin approval backup")?;
+            if path_exists(destination)? {
+                if file_matches_hash(destination, previous)? {
+                    remove_regular_file_if_present(backup)?;
+                } else {
+                    remove_regular_file_if_present(destination)?;
+                }
+            }
+            if path_exists(backup)? {
+                fs::rename(backup, destination)
+                    .map_err(|error| format!("could not restore plugin approvals: {error}"))?;
+            }
+        } else {
+            ensure_file_hash(destination, previous, "original plugin approvals")?;
+        }
+    } else if path_exists(destination)? {
+        ensure_file_hash(destination, staged_sha256, "new plugin approvals")?;
+        remove_regular_file_if_present(destination)?;
+    }
+    remove_regular_file_if_present(stage)
+}
+
+fn write_plugin_transaction_journal(
+    directory: &Path,
+    journal: &PluginTransactionJournal,
+) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec_pretty(journal)
+        .map_err(|error| format!("could not encode plugin transaction journal: {error}"))?;
+    bytes.push(b'\n');
+    let destination = directory.join(PLUGIN_TRANSACTION_FILE);
+    let temporary = directory.join(format!("{PLUGIN_TRANSACTION_FILE}.tmp"));
+    let backup = directory.join(format!("{PLUGIN_TRANSACTION_FILE}.bak"));
+    remove_regular_file_if_present(&temporary)?;
+    if path_exists(&backup)? {
+        remove_regular_file_if_present(&backup)?;
+    }
+    if let Err(error) = write_new_synced_file(&temporary, &bytes) {
+        let cleanup = remove_regular_file_if_present(&temporary);
+        return Err(match cleanup {
+            Ok(()) => format!("could not stage plugin transaction journal: {error}"),
+            Err(cleanup) => format!(
+                "could not stage plugin transaction journal: {error}; cleanup also failed: {cleanup}"
+            ),
+        });
+    }
+    let had_destination = path_exists(&destination)?;
+    if had_destination {
+        fs::rename(&destination, &backup)
+            .map_err(|error| format!("could not back up plugin transaction journal: {error}"))?;
+    }
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        if had_destination && path_exists(&backup)? && !path_exists(&destination)? {
+            let _ = fs::rename(&backup, &destination);
+        }
+        let _ = remove_regular_file_if_present(&temporary);
+        return Err(format!(
+            "could not publish plugin transaction journal: {error}"
+        ));
+    }
+    sync_directory(directory)?;
+    if had_destination {
+        remove_regular_file_if_present(&backup)?;
+        sync_directory(directory)?;
+    }
+    Ok(())
+}
+
+fn read_plugin_transaction_journal(
+    directory: &Path,
+) -> Result<Option<(PluginTransactionJournal, Vec<String>)>, String> {
+    let candidates = [
+        directory.join(PLUGIN_TRANSACTION_FILE),
+        directory.join(format!("{PLUGIN_TRANSACTION_FILE}.tmp")),
+        directory.join(format!("{PLUGIN_TRANSACTION_FILE}.bak")),
+    ];
+    let mut selected: Option<PluginTransactionJournal> = None;
+    let mut reports = Vec::new();
+    for path in candidates {
+        if !path_exists(&path)? {
+            continue;
+        }
+        match read_plugin_transaction_journal_file(&path) {
+            Ok(journal) => {
+                if selected
+                    .as_ref()
+                    .is_none_or(|current| same_plugin_transaction(current, &journal))
+                {
+                    if selected.is_none() {
+                        selected = Some(journal);
+                    }
+                } else {
+                    return Err(format!(
+                        "conflicting plugin transaction journals were found at {}",
+                        path.display()
+                    ));
+                }
+            }
+            Err(error) => reports.push(error),
+        }
+    }
+    match selected {
+        Some(journal) => Ok(Some((journal, reports))),
+        None if reports.is_empty() => Ok(None),
+        None => Err(reports.join("; ")),
+    }
+}
+
+fn read_plugin_transaction_journal_file(path: &Path) -> Result<PluginTransactionJournal, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect plugin transaction journal: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!(
+            "plugin transaction journal {} is not a regular file",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_PLUGIN_TRANSACTION_BYTES {
+        return Err(format!(
+            "plugin transaction journal {} exceeds 64 KiB",
+            path.display()
+        ));
+    }
+    serde_json::from_slice(
+        &fs::read(path)
+            .map_err(|error| format!("could not read plugin transaction journal: {error}"))?,
+    )
+    .map_err(|error| {
+        format!(
+            "plugin transaction journal {} is invalid: {error}",
+            path.display()
+        )
+    })
+}
+
+fn clear_plugin_transaction_journal(directory: &Path) -> Result<(), String> {
+    for name in [
+        PLUGIN_TRANSACTION_FILE.to_owned(),
+        format!("{PLUGIN_TRANSACTION_FILE}.tmp"),
+        format!("{PLUGIN_TRANSACTION_FILE}.bak"),
+    ] {
+        remove_regular_file_if_present(&directory.join(name))?;
+    }
+    sync_directory(directory)
+}
+
+fn validate_plugin_transaction_journal(journal: &PluginTransactionJournal) -> Result<(), String> {
+    let generation = uuid::Uuid::parse_str(&journal.generation)
+        .map_err(|_| "plugin transaction generation is invalid".to_owned())?
+        .to_string();
+    let transaction_directory = format!(".plugin-transaction-{generation}");
+    let expected_prefix = format!("{transaction_directory}/");
+    let grant_paths_present = [
+        journal.grant_destination.as_ref(),
+        journal.grant_stage.as_ref(),
+        journal.grant_backup.as_ref(),
+        journal.staged_grant_sha256.as_ref(),
+    ]
+    .into_iter()
+    .all(|value| value.is_some());
+    let grant_paths_absent = [
+        journal.grant_destination.as_ref(),
+        journal.grant_stage.as_ref(),
+        journal.grant_backup.as_ref(),
+        journal.staged_grant_sha256.as_ref(),
+    ]
+    .into_iter()
+    .all(|value| value.is_none());
+    if journal.format != PLUGIN_TRANSACTION_FORMAT
+        || journal.operation != "plugin-install"
+        || journal.transaction_directory != transaction_directory
+        || journal.plugin_destination != journal.plugin_id
+        || journal.plugin_stage != format!("{expected_prefix}plugin.stage")
+        || journal.plugin_backup != format!("{expected_prefix}plugin.backup")
+        || !valid_digest(&journal.staged_plugin_sha256)
+        || journal
+            .previous_plugin_sha256
+            .as_deref()
+            .is_some_and(|digest| !valid_digest(digest))
+        || journal
+            .previous_grant_sha256
+            .as_deref()
+            .is_some_and(|digest| !valid_digest(digest))
+        || (grant_paths_absent && journal.previous_grant_sha256.is_some())
+        || (grant_paths_present
+            && journal.previous_grant_sha256.is_none()
+            && journal.phase == PluginTransactionPhase::GrantBackedUp)
+        || (!grant_paths_present && !grant_paths_absent)
+        || journal
+            .staged_grant_sha256
+            .as_deref()
+            .is_some_and(|digest| !valid_digest(digest))
+        || journal
+            .grant_destination
+            .as_deref()
+            .is_some_and(|path| path != PLUGIN_APPROVALS_FILE)
+        || journal
+            .grant_stage
+            .as_deref()
+            .is_some_and(|path| path != format!("{expected_prefix}grants.stage"))
+        || journal
+            .grant_backup
+            .as_deref()
+            .is_some_and(|path| path != format!("{expected_prefix}grants.backup"))
+        || journal.plugin_id.is_empty()
+        || !matches!(
+            Path::new(&journal.plugin_id)
+                .components()
+                .collect::<Vec<_>>()
+                .as_slice(),
+            [std::path::Component::Normal(_)]
+        )
+    {
+        return Err("plugin transaction journal is inconsistent".into());
+    }
+    Ok(())
+}
+
+fn resolve_plugin_transaction(
+    directory: &Path,
+    journal: &PluginTransactionJournal,
+) -> Result<ResolvedPluginTransaction, String> {
+    validate_plugin_transaction_journal(journal)?;
+    Ok(ResolvedPluginTransaction {
+        plugin_destination: directory.join(&journal.plugin_destination),
+        plugin_stage: directory.join(&journal.plugin_stage),
+        plugin_backup: directory.join(&journal.plugin_backup),
+        transaction_directory: directory.join(&journal.transaction_directory),
+        grant_destination: journal
+            .grant_destination
+            .as_deref()
+            .map(|path| directory.join(path)),
+        grant_stage: journal
+            .grant_stage
+            .as_deref()
+            .map(|path| directory.join(path)),
+        grant_backup: journal
+            .grant_backup
+            .as_deref()
+            .map(|path| directory.join(path)),
+    })
+}
+
+fn same_plugin_transaction(
+    left: &PluginTransactionJournal,
+    right: &PluginTransactionJournal,
+) -> bool {
+    left.format == right.format
+        && left.operation == right.operation
+        && left.generation == right.generation
+        && left.plugin_id == right.plugin_id
+        && left.transaction_directory == right.transaction_directory
+        && left.plugin_destination == right.plugin_destination
+        && left.plugin_stage == right.plugin_stage
+        && left.plugin_backup == right.plugin_backup
+        && left.previous_plugin_sha256 == right.previous_plugin_sha256
+        && left.staged_plugin_sha256 == right.staged_plugin_sha256
+        && left.grant_destination == right.grant_destination
+        && left.grant_stage == right.grant_stage
+        && left.grant_backup == right.grant_backup
+        && left.previous_grant_sha256 == right.previous_grant_sha256
+        && left.staged_grant_sha256 == right.staged_grant_sha256
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransactionPathState {
+    Missing,
+    Previous,
+    New,
+    Invalid,
+}
+
+fn classify_directory_state(
+    path: &Path,
+    previous_sha256: Option<&str>,
+    staged_sha256: &str,
+) -> Result<TransactionPathState, String> {
+    let Some(metadata) = path_metadata(path)? else {
+        return Ok(TransactionPathState::Missing);
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Ok(TransactionPathState::Invalid);
+    }
+    let digest = sha256_directory(path, MAX_PLUGIN_TREE_BYTES)?;
+    if digest == staged_sha256 {
+        Ok(TransactionPathState::New)
+    } else if previous_sha256 == Some(digest.as_str()) {
+        Ok(TransactionPathState::Previous)
+    } else {
+        Ok(TransactionPathState::Invalid)
+    }
+}
+
+fn classify_file_state(
+    path: &Path,
+    previous_sha256: Option<&str>,
+    staged_sha256: &str,
+) -> Result<TransactionPathState, String> {
+    let Some(metadata) = path_metadata(path)? else {
+        return Ok(TransactionPathState::Missing);
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(TransactionPathState::Invalid);
+    }
+    let digest = sha256_file(path)?;
+    if digest == staged_sha256 {
+        Ok(TransactionPathState::New)
+    } else if previous_sha256 == Some(digest.as_str()) {
+        Ok(TransactionPathState::Previous)
+    } else {
+        Ok(TransactionPathState::Invalid)
+    }
+}
+
+fn path_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+    }
+}
+
+fn ensure_directory_hash(path: &Path, expected: &str, label: &str) -> Result<(), String> {
+    if !directory_matches_hash(path, expected)? {
+        return Err(format!(
+            "{label} {} does not match the transaction journal",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn directory_matches_hash(path: &Path, expected: &str) -> Result<bool, String> {
+    let metadata = path_metadata(path)?;
+    if metadata.is_none_or(|metadata| metadata.file_type().is_symlink() || !metadata.is_dir()) {
+        return Ok(false);
+    }
+    Ok(sha256_directory(path, MAX_PLUGIN_TREE_BYTES)? == expected)
+}
+
+fn ensure_file_hash(path: &Path, expected: &str, label: &str) -> Result<(), String> {
+    if !file_matches_hash(path, expected)? {
+        return Err(format!(
+            "{label} {} does not match the transaction journal",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn file_matches_hash(path: &Path, expected: &str) -> Result<bool, String> {
+    let metadata = path_metadata(path)?;
+    if metadata.is_none_or(|metadata| metadata.file_type().is_symlink() || !metadata.is_file()) {
+        return Ok(false);
+    }
+    Ok(sha256_file(path)? == expected)
+}
+
+fn remove_directory_path(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("{} is not a directory", path.display()));
+    }
+    fs::remove_dir_all(path)
+        .map_err(|error| format!("could not remove {}: {error}", path.display()))
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+}
+
+fn cleanup_orphan_plugin_transactions(directory: &Path) -> Result<Vec<String>, String> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| {
+            format!(
+                "could not scan plugin directory {}: {error}",
+                directory.display()
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("could not scan plugin directory: {error}"))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut reports = Vec::new();
+    for entry in entries {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(".plugin-transaction-") {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = entry
+            .file_type()
+            .map_err(|error| format!("could not inspect {}: {error}", path.display()))?;
+        if !metadata.is_dir() || metadata.is_symlink() {
+            return Err(format!(
+                "orphaned plugin transaction path {} is not a directory",
+                path.display()
+            ));
+        }
+        remove_directory_path(&path)?;
+        reports.push(format!(
+            "removed orphaned plugin transaction {}",
+            path.display()
+        ));
+    }
+    if !reports.is_empty() {
+        sync_directory(directory)?;
+    }
+    Ok(reports)
+}
+
+fn cleanup_legacy_plugin_replacements(
+    directory: &Path,
+    mut reports: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| {
+            format!(
+                "could not scan plugin directory {}: {error}",
+                directory.display()
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("could not scan plugin directory: {error}"))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let (plugin_id, is_backup) = if let Some((plugin_id, _)) = name
+            .strip_prefix('.')
+            .and_then(|name| name.rsplit_once("-backup-"))
+        {
+            (plugin_id.to_owned(), true)
+        } else if let Some((plugin_id, _)) = name
+            .strip_prefix('.')
+            .and_then(|name| name.rsplit_once("-install-"))
+        {
+            (plugin_id.to_owned(), false)
+        } else {
+            continue;
+        };
+        let path = entry.path();
+        let metadata = entry
+            .file_type()
+            .map_err(|error| format!("could not inspect {}: {error}", path.display()))?;
+        if !metadata.is_dir() || metadata.is_symlink() {
+            return Err(format!(
+                "legacy plugin recovery path {} is not a directory",
+                path.display()
+            ));
+        }
+        let destination = directory.join(&plugin_id);
+        if is_backup && !path_exists(&destination)? {
+            fs::rename(&path, &destination).map_err(|error| {
+                format!(
+                    "could not restore legacy plugin backup {}: {error}",
+                    path.display()
+                )
+            })?;
+            reports.push(format!(
+                "restored legacy plugin backup {} to {}",
+                path.display(),
+                destination.display()
+            ));
+        } else {
+            remove_directory_path(&path)?;
+            reports.push(format!(
+                "removed obsolete plugin recovery path {}",
+                path.display()
+            ));
+        }
+    }
+    if !reports.is_empty() {
+        sync_directory(directory)?;
+    }
+    Ok(reports)
+}
+
+fn inject_plugin_transaction_fault(point: PluginTransactionFault) -> Result<(), TransactionError> {
+    #[cfg(not(test))]
+    {
+        let _ = point;
+        Ok(())
+    }
+    #[cfg(test)]
+    {
+        consume_test_fault(TestFault::Plugin(point))
+    }
+}
+
+fn inject_file_replacement_fault(point: FileReplacementFault) -> Result<(), TransactionError> {
+    #[cfg(not(test))]
+    {
+        let _ = point;
+        Ok(())
+    }
+    #[cfg(test)]
+    {
+        let point = match point {
+            FileReplacementFault::AfterBackupRename => FileTransactionFault::AfterBackupRename,
+            FileReplacementFault::AfterStageRename => FileTransactionFault::AfterStageRename,
+        };
+        consume_test_fault(TestFault::File(point))
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestFault {
+    Plugin(PluginTransactionFault),
+    File(FileTransactionFault),
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TRANSACTION_FAULT: Cell<Option<(TestFault, bool)>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+fn consume_test_fault(fault: TestFault) -> Result<(), TransactionError> {
+    TEST_TRANSACTION_FAULT.with(|configured| {
+        let Some((expected, simulated_crash)) = configured.get() else {
+            return Ok(());
+        };
+        if expected != fault {
+            return Ok(());
+        }
+        configured.set(None);
+        let message = format!("fault injected at {fault:?}");
+        if simulated_crash {
+            Err(TransactionError::SimulatedCrash(message))
+        } else {
+            Err(TransactionError::Failure(message))
+        }
+    })
 }
 
 fn validate_manifest(manifest: &PluginManifest, directory: &Path) -> Result<(), String> {
@@ -1621,19 +3009,6 @@ fn validate_manifest(manifest: &PluginManifest, directory: &Path) -> Result<(), 
         )
     })?;
     Ok(())
-}
-
-fn ensure_unprivileged_install(directory: &Path, manifest: &PluginManifest) -> Result<(), String> {
-    if wsd_plugin_format::parse_capabilities(&manifest.capabilities)?.is_empty() {
-        return Ok(());
-    }
-    if PluginApprovalStore::load(directory)?.is_approved(manifest)? {
-        return Ok(());
-    }
-    Err(format!(
-        "plugin {} requires explicit capability approval",
-        manifest.id
-    ))
 }
 
 fn plugin_engine() -> Result<Engine, String> {
@@ -1834,6 +3209,59 @@ mod tests {
         let package = directory.join("sample-0.1.0.wsd");
         wsd_plugin_format::package_directory(&sample_source(), &package, None).unwrap();
         package
+    }
+
+    fn sample_package_version(directory: &Path, version: &str, capabilities: &[&str]) -> PathBuf {
+        let source = directory.join(format!("sample-source-{version}"));
+        fs::create_dir(&source).unwrap();
+        fs::copy(
+            sample_source().join("plugin.wasm"),
+            source.join("plugin.wasm"),
+        )
+        .unwrap();
+        let capabilities = capabilities
+            .iter()
+            .map(|capability| format!(r#""{capability}""#))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let manifest = fs::read_to_string(sample_source().join("plugin.toml"))
+            .unwrap()
+            .replace("version = \"0.1.0\"", &format!("version = \"{version}\""))
+            .replace(
+                "capabilities = []",
+                &format!("capabilities = [{capabilities}]"),
+            );
+        fs::write(source.join("plugin.toml"), manifest).unwrap();
+        let package = directory.join(format!("sample-{version}.wsd"));
+        wsd_plugin_format::package_directory(&source, &package, None).unwrap();
+        package
+    }
+
+    fn set_test_transaction_fault(fault: TestFault, simulated_crash: bool) {
+        TEST_TRANSACTION_FAULT.with(|configured| {
+            assert!(configured.replace(Some((fault, simulated_crash))).is_none());
+        });
+    }
+
+    fn assert_no_plugin_transaction_artifacts(directory: &Path) {
+        assert!(!directory.join(PLUGIN_TRANSACTION_FILE).exists());
+        assert!(
+            !directory
+                .join(format!("{PLUGIN_TRANSACTION_FILE}.tmp"))
+                .exists()
+        );
+        assert!(
+            !directory
+                .join(format!("{PLUGIN_TRANSACTION_FILE}.bak"))
+                .exists()
+        );
+        assert!(fs::read_dir(directory).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".plugin-transaction-")
+        }));
     }
 
     fn install_sample(directory: &Path) -> PluginManager {
@@ -2507,5 +3935,304 @@ settings_schema = {}
             PluginManager::install_package_if_unchanged(&original, fixture.path(), Some(&digest))
                 .unwrap_err();
         assert!(error.contains("changed after verification"));
+    }
+
+    #[test]
+    fn corrupt_grants_reject_approved_update_without_touching_plugin() {
+        let packages = tempfile::tempdir().unwrap();
+        let old_package = sample_package_version(packages.path(), "0.1.0", &["input", "storage"]);
+        let new_package = sample_package_version(packages.path(), "0.2.0", &["input", "storage"]);
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package_approved(&old_package, destination.path(), None).unwrap();
+        let plugin_manifest = destination.path().join("sample").join("plugin.toml");
+        let old_plugin = fs::read(&plugin_manifest).unwrap();
+        let grants_path = destination.path().join(PLUGIN_APPROVALS_FILE);
+        fs::write(&grants_path, b"{invalid grants\n").unwrap();
+        let corrupt_grants = fs::read(&grants_path).unwrap();
+        let corrupt_hash = sha256_bytes(&corrupt_grants);
+
+        let error = PluginManager::install_package_approved(&new_package, destination.path(), None)
+            .unwrap_err();
+        assert!(error.contains("invalid plugin approvals"), "{error}");
+        assert_eq!(fs::read(plugin_manifest).unwrap(), old_plugin);
+        assert_eq!(fs::read(&grants_path).unwrap(), corrupt_grants);
+        assert_eq!(sha256_file(&grants_path).unwrap(), corrupt_hash);
+        assert_no_plugin_transaction_artifacts(destination.path());
+        assert!(
+            PluginManager::discover(destination.path())
+                .err()
+                .expect("corrupt approvals must reject manager initialization")
+                .contains("invalid plugin approvals")
+        );
+    }
+
+    #[test]
+    fn failed_transaction_rolls_back_plugin_and_grant_bytes() {
+        let packages = tempfile::tempdir().unwrap();
+        let old_package = sample_package_version(packages.path(), "0.1.0", &["input", "storage"]);
+        let new_package = sample_package_version(packages.path(), "0.2.0", &["input", "storage"]);
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package_approved(&old_package, destination.path(), None).unwrap();
+        update_storage(
+            &destination.path().join("sample"),
+            "deck".into(),
+            "preserved".into(),
+        )
+        .unwrap();
+        let plugin_manifest = destination.path().join("sample").join("plugin.toml");
+        let old_plugin = fs::read(&plugin_manifest).unwrap();
+        let grants_path = destination.path().join(PLUGIN_APPROVALS_FILE);
+        let old_grants = fs::read(&grants_path).unwrap();
+        let old_grant_hash = sha256_bytes(&old_grants);
+        set_test_transaction_fault(TestFault::Plugin(PluginTransactionFault::GrantStage), false);
+
+        let error = PluginManager::install_package_approved(&new_package, destination.path(), None)
+            .unwrap_err();
+        assert!(error.contains("fault injected"), "{error}");
+        assert_eq!(fs::read(plugin_manifest).unwrap(), old_plugin);
+        assert_eq!(fs::read(&grants_path).unwrap(), old_grants);
+        assert_eq!(sha256_file(&grants_path).unwrap(), old_grant_hash);
+        assert_eq!(
+            read_storage(&destination.path().join("sample"))
+                .unwrap()
+                .get("deck")
+                .map(String::as_str),
+            Some("preserved")
+        );
+        let manager = PluginManager::discover(destination.path()).unwrap();
+        assert_eq!(manager.descriptors()[0].version, "0.1.0");
+        assert_no_plugin_transaction_artifacts(destination.path());
+    }
+
+    #[test]
+    fn interrupted_plugin_replacement_finishes_only_valid_new_state() {
+        for fault in [
+            PluginTransactionFault::PluginBackup,
+            PluginTransactionFault::PluginStage,
+            PluginTransactionFault::GrantBackup,
+            PluginTransactionFault::GrantStage,
+        ] {
+            let packages = tempfile::tempdir().unwrap();
+            let old_package =
+                sample_package_version(packages.path(), "0.1.0", &["input", "storage"]);
+            let new_package =
+                sample_package_version(packages.path(), "0.2.0", &["input", "storage"]);
+            let destination = tempfile::tempdir().unwrap();
+            PluginManager::install_package_approved(&old_package, destination.path(), None)
+                .unwrap();
+            update_storage(
+                &destination.path().join("sample"),
+                "deck".into(),
+                "preserved".into(),
+            )
+            .unwrap();
+            set_test_transaction_fault(TestFault::Plugin(fault), true);
+
+            let error =
+                PluginManager::install_package_approved(&new_package, destination.path(), None)
+                    .unwrap_err();
+            assert!(error.contains("simulated crash"), "{error}");
+            let manager = PluginManager::discover(destination.path()).unwrap();
+            assert_eq!(manager.descriptors()[0].version, "0.2.0");
+            assert!(
+                manager
+                    .rejected()
+                    .iter()
+                    .any(|message| message.contains("completed interrupted plugin transaction"))
+            );
+            assert_eq!(
+                read_storage(&destination.path().join("sample"))
+                    .unwrap()
+                    .get("deck")
+                    .map(String::as_str),
+                Some("preserved")
+            );
+            let manifest: PluginManifest = toml::from_str(
+                &fs::read_to_string(destination.path().join("sample").join("plugin.toml")).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                PluginApprovalStore::load(destination.path())
+                    .unwrap()
+                    .is_approved(&manifest)
+                    .unwrap()
+            );
+            assert_no_plugin_transaction_artifacts(destination.path());
+        }
+    }
+
+    #[test]
+    fn invalid_staged_grant_reverts_interrupted_plugin_transaction() {
+        let packages = tempfile::tempdir().unwrap();
+        let old_package = sample_package_version(packages.path(), "0.1.0", &["input", "storage"]);
+        let new_package = sample_package_version(packages.path(), "0.2.0", &["input", "storage"]);
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package_approved(&old_package, destination.path(), None).unwrap();
+        let old_grants = fs::read(destination.path().join(PLUGIN_APPROVALS_FILE)).unwrap();
+        set_test_transaction_fault(TestFault::Plugin(PluginTransactionFault::PluginStage), true);
+        assert!(
+            PluginManager::install_package_approved(&new_package, destination.path(), None)
+                .unwrap_err()
+                .contains("simulated crash")
+        );
+        let (journal, _) = read_plugin_transaction_journal(destination.path())
+            .unwrap()
+            .unwrap();
+        let paths = resolve_plugin_transaction(destination.path(), &journal).unwrap();
+        fs::write(paths.grant_stage.as_ref().unwrap(), b"{broken").unwrap();
+
+        let manager = PluginManager::discover(destination.path()).unwrap();
+        assert_eq!(manager.descriptors()[0].version, "0.1.0");
+        assert!(
+            manager
+                .rejected()
+                .iter()
+                .any(|message| message.contains("rolled back interrupted plugin transaction"))
+        );
+        assert_eq!(
+            fs::read(destination.path().join(PLUGIN_APPROVALS_FILE)).unwrap(),
+            old_grants
+        );
+        assert_no_plugin_transaction_artifacts(destination.path());
+    }
+
+    #[test]
+    fn storage_replacement_recovers_and_rolls_back_corrupt_stage() {
+        let directory = tempfile::tempdir().unwrap();
+        let package = sample_package(directory.path());
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package(&package, destination.path()).unwrap();
+        let plugin_directory = destination.path().join("sample");
+        update_storage(&plugin_directory, "value".into(), "old".into()).unwrap();
+        set_test_transaction_fault(
+            TestFault::File(FileTransactionFault::AfterBackupRename),
+            true,
+        );
+        assert!(
+            update_storage(&plugin_directory, "value".into(), "new".into())
+                .unwrap_err()
+                .contains("fault injected")
+        );
+
+        let manager = PluginManager::discover(destination.path()).unwrap();
+        assert_eq!(manager.rejected().len(), 1);
+        assert_eq!(
+            read_storage(&plugin_directory).unwrap().get("value"),
+            Some(&"new".to_owned())
+        );
+
+        set_test_transaction_fault(
+            TestFault::File(FileTransactionFault::AfterBackupRename),
+            true,
+        );
+        assert!(
+            update_storage(&plugin_directory, "value".into(), "broken".into())
+                .unwrap_err()
+                .contains("fault injected")
+        );
+        fs::write(plugin_directory.join("storage.json.tmp"), b"{broken").unwrap();
+        let manager = PluginManager::discover(destination.path()).unwrap();
+        assert_eq!(manager.rejected().len(), 1);
+        assert!(manager.rejected()[0].contains("rolled back incomplete replacement"));
+        assert_eq!(
+            read_storage(&plugin_directory).unwrap().get("value"),
+            Some(&"new".to_owned())
+        );
+        assert!(!plugin_directory.join("storage.json.bak").exists());
+        assert!(!plugin_directory.join("storage.json.tmp").exists());
+        assert!(!plugin_directory.join(".storage.json.replace.json").exists());
+
+        set_test_transaction_fault(
+            TestFault::File(FileTransactionFault::AfterStageRename),
+            false,
+        );
+        assert!(
+            update_storage(&plugin_directory, "value".into(), "failed".into())
+                .unwrap_err()
+                .contains("fault injected")
+        );
+        assert_eq!(
+            read_storage(&plugin_directory).unwrap().get("value"),
+            Some(&"new".to_owned())
+        );
+        assert!(!plugin_directory.join("storage.json.bak").exists());
+        assert!(!plugin_directory.join("storage.json.tmp").exists());
+        assert!(!plugin_directory.join(".storage.json.replace.json").exists());
+    }
+
+    #[test]
+    fn stale_grant_and_storage_files_are_cleaned_and_reported() {
+        let packages = tempfile::tempdir().unwrap();
+        let package = sample_package_version(packages.path(), "0.1.0", &["input", "storage"]);
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package_approved(&package, destination.path(), None).unwrap();
+        let grant_path = destination.path().join(PLUGIN_APPROVALS_FILE);
+        fs::copy(&grant_path, destination.path().join(".grants-old.backup")).unwrap();
+        fs::write(destination.path().join(".grants-old.json"), b"{broken").unwrap();
+        let plugin_directory = destination.path().join("sample");
+        update_storage(&plugin_directory, "key".into(), "value".into()).unwrap();
+        fs::copy(
+            plugin_directory.join("storage.json"),
+            plugin_directory.join("storage.json.bak"),
+        )
+        .unwrap();
+        fs::write(plugin_directory.join("storage.json.tmp"), b"{broken").unwrap();
+
+        let manager = PluginManager::discover(destination.path()).unwrap();
+        assert_eq!(manager.descriptors().len(), 1);
+        assert!(
+            manager
+                .rejected()
+                .iter()
+                .any(|message| message.contains("stale legacy backup"))
+        );
+        assert!(
+            manager
+                .rejected()
+                .iter()
+                .any(|message| message.contains("orphaned staged file"))
+        );
+        assert!(!destination.path().join(".grants-old.backup").exists());
+        assert!(!destination.path().join(".grants-old.json").exists());
+        assert!(!plugin_directory.join("storage.json.bak").exists());
+        assert!(!plugin_directory.join("storage.json.tmp").exists());
+    }
+
+    #[test]
+    fn repeated_approved_install_is_idempotent_and_preserves_storage() {
+        let packages = tempfile::tempdir().unwrap();
+        let initial_package =
+            sample_package_version(packages.path(), "0.1.0", &["input", "storage"]);
+        let update_package =
+            sample_package_version(packages.path(), "0.2.0", &["input", "storage"]);
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package_approved(&initial_package, destination.path(), None)
+            .unwrap();
+        update_storage(
+            &destination.path().join("sample"),
+            "deck".into(),
+            "42".into(),
+        )
+        .unwrap();
+        let grant_path = destination.path().join(PLUGIN_APPROVALS_FILE);
+        PluginManager::install_package_approved(&update_package, destination.path(), None).unwrap();
+        let grant_after_update = sha256_file(&grant_path).unwrap();
+
+        for _ in 0..2 {
+            PluginManager::install_package_approved(&update_package, destination.path(), None)
+                .unwrap();
+        }
+        assert_eq!(sha256_file(&grant_path).unwrap(), grant_after_update);
+        assert_eq!(
+            read_storage(&destination.path().join("sample"))
+                .unwrap()
+                .get("deck"),
+            Some(&"42".to_owned())
+        );
+        let manager = PluginManager::discover(destination.path()).unwrap();
+        assert_eq!(manager.descriptors().len(), 1);
+        assert_eq!(manager.descriptors()[0].version, "0.2.0");
+        assert!(manager.rejected().is_empty());
+        assert_no_plugin_transaction_artifacts(destination.path());
     }
 }

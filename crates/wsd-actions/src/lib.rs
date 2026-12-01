@@ -4,6 +4,7 @@ pub mod executor;
 pub mod integrations;
 pub mod permissions;
 pub mod platform;
+mod plugin_transactions;
 pub mod plugins;
 pub mod worker;
 
