@@ -81,9 +81,10 @@ case "$format" in
             exit 2
         fi
         app_dir="$(mktemp -d "$output_directory/AppDir.XXXXXX")"
-        mkdir -p "$app_dir/usr/bin" "$app_dir/usr/share/applications" "$app_dir/usr/share/icons/hicolor/scalable/apps"
+        mkdir -p "$app_dir/usr/bin" "$app_dir/usr/share/applications" "$app_dir/usr/share/icons/hicolor/scalable/apps" "$app_dir/usr/share/mime/packages"
         cp "$binary" "$app_dir/usr/bin/wireless-stream-deck"
         cp "$repository_root/packaging/linux/wireless-stream-deck.desktop" "$app_dir/usr/share/applications/"
+        cp "$repository_root/packaging/linux/io.github.moonyxk.WirelessStreamDeck.mime.xml" "$app_dir/usr/share/mime/packages/"
         cp "$repository_root/assets/icon.svg" "$app_dir/usr/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg"
         cp -R "$repository_root/licenses" "$app_dir/usr/share/licenses"
         cp "$repository_root/assets/icon.svg" "$app_dir/io.github.moonyxk.WirelessStreamDeck.svg"

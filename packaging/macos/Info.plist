@@ -22,5 +22,42 @@
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Wireless Stream Deck Plugin Package</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>io.github.moonyxk.WirelessStreamDeck.plugin</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.moonyxk.WirelessStreamDeck.plugin</string>
+      <key>UTTypeDescription</key>
+      <string>Wireless Stream Deck Plugin Package</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>wsd</string>
+        </array>
+        <key>public.mime-type</key>
+        <string>application/x-wireless-stream-deck-plugin</string>
+      </dict>
+    </dict>
+  </array>
 </dict>
 </plist>

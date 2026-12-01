@@ -1,5 +1,6 @@
 //! Settings, connections, integrations, plugins and permissions (DESIGN-PLAN §5.4–5.8).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -7,7 +8,9 @@ use eframe::egui::{
 };
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use wsd_actions::{IntegrationProvider, PluginDescriptor, SIGN_IN_AGAIN};
+use wsd_actions::{
+    IntegrationProvider, PackageInfo, PluginDescriptor, SIGN_IN_AGAIN, SignatureStatus,
+};
 use wsd_core::{AclGrant, DeckModel};
 use wsd_net::{PermissionDecision, Role};
 
@@ -115,6 +118,13 @@ pub(super) struct AdminUi {
     pub(super) pending_permanent: Option<String>,
     pub(super) audit_filter: String,
     pub(super) audit_problems_only: bool,
+    pub(super) pending_plugin: Option<PendingPluginInstall>,
+}
+
+#[derive(Clone)]
+pub(super) struct PendingPluginInstall {
+    pub(super) path: PathBuf,
+    pub(super) info: PackageInfo,
 }
 
 /// What the integration status string means for the card.
@@ -592,6 +602,7 @@ impl WirelessStreamDeckApp {
                 self.kick_peer(&device, true);
             }
         }
+
         if let Some(role) = self.admin.pending_role {
             let title = format!(
                 "{} {}?",
@@ -666,6 +677,119 @@ impl WirelessStreamDeckApp {
                 Some(Decision::Cancel) => self.admin.pending_permanent = None,
                 None => {}
             }
+        }
+    }
+
+    pub(super) fn show_plugin_install_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.admin.pending_plugin.clone() else {
+            return;
+        };
+        if !super::plugin_install_allowed(self.settings.role) {
+            self.admin.pending_plugin = None;
+            self.notify(
+                Tone::Warning,
+                self.t("Plugin packages can only be installed on the host."),
+            );
+            return;
+        }
+
+        let (signature_label, signature_tone, signature_icon) = match &pending.info.signature {
+            SignatureStatus::Official => ("Official signature", Tone::Connected, Icon::Permissions),
+            SignatureStatus::Foreign { .. } => {
+                ("Signed by an unknown publisher", Tone::Warning, Icon::Key)
+            }
+            SignatureStatus::Unsigned => ("Unsigned package", Tone::Warning, Icon::Alert),
+        };
+        let no_host_access = self.t("Sandboxed, no host access");
+        let mut decision = None;
+        let palette = theme::palette(ctx);
+        let frame = egui::Frame::new()
+            .fill(palette.shell)
+            .stroke(Stroke::new(theme::stroke::HAIRLINE, palette.border))
+            .corner_radius(CornerRadius::same(theme::radius::SURFACE))
+            .shadow(palette.soft_shadow())
+            .inner_margin(egui::Margin::same(space::XL as i8));
+        let modal = egui::Modal::new(egui::Id::NULL.with("wsd-plugin-install"))
+            .frame(frame)
+            .backdrop_color(palette.overlay)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(widgets::section_title(self.t("Install plugin package?")));
+                ui.add_space(space::S);
+                ui.label(widgets::strong(&pending.info.name));
+                ui.label(meta(
+                    ui,
+                    format!("{} · v{}", pending.info.id, pending.info.version),
+                ));
+                ui.add_space(space::M);
+                tone_badge(
+                    ui,
+                    signature_tone,
+                    Some(signature_icon),
+                    &self.t(signature_label),
+                );
+                if pending.info.signature != SignatureStatus::Official {
+                    ui.add_space(space::S);
+                    ui.add(
+                        egui::Label::new(meta(
+                            ui,
+                            self.t("This package is not signed by a publisher configured for this build."),
+                        ))
+                        .wrap(),
+                    );
+                }
+                ui.add_space(space::L);
+                ui.label(widgets::strong(self.t("Capabilities")));
+                let capabilities = pending
+                    .info
+                    .capabilities
+                    .iter()
+                    .filter(|capability| capability.as_str() != "none")
+                    .collect::<Vec<_>>();
+                if capabilities.is_empty() {
+                    tone_badge(
+                        ui,
+                        Tone::Connected,
+                        Some(Icon::Lock),
+                        &no_host_access,
+                    );
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for capability in capabilities {
+                            tone_badge(
+                                ui,
+                                Tone::Warning,
+                                Some(Icon::Key),
+                                capability,
+                            );
+                        }
+                    });
+                }
+                ui.add_space(space::L);
+                ui.add(egui::Label::new(mono(pending.path.display().to_string())).wrap());
+                ui.add_space(space::XL);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(Btn::primary(&self.t("Install plugin")).icon(Icon::Download))
+                        .clicked()
+                    {
+                        decision = Some(true);
+                    }
+                    if ui.add(Btn::secondary(&self.t("Cancel"))).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if modal.should_close() {
+            decision = Some(false);
+        }
+        match decision {
+            Some(true) => {
+                self.admin.pending_plugin = None;
+                self.install_plugin_package(pending.path, pending.info.archive_sha256);
+            }
+            Some(false) => self.admin.pending_plugin = None,
+            None => {}
         }
     }
 
@@ -1737,9 +1861,9 @@ impl WirelessStreamDeckApp {
         }
 
         let install_title = self.t("Install a plugin");
-        let folder = self.t("Plugin folder");
-        let folder_hint = self.t("A folder with plugin.toml and its WebAssembly component. It is validated before it is copied.");
-        let install = self.t("Install plugin");
+        let folder = self.t("Plugin package");
+        let folder_hint = self.t("A signed or unsigned .wsd package. It is fully verified before the installation dialog opens.");
+        let install = self.t("Review package");
         let installing = self.t("Installing plugin");
         widgets::section(ui, &install_title, |ui| {
             card(ui, |ui| {
@@ -1751,7 +1875,7 @@ impl WirelessStreamDeckApp {
                         let response = ui.add_enabled(
                             !self.plugin_install_busy,
                             egui::TextEdit::singleline(&mut self.plugin_install_path)
-                                .hint_text("C:\\plugins\\my-plugin")
+                                .hint_text("C:\\plugins\\my-plugin.wsd")
                                 .desired_width(ui.available_width() - button_width - space::S),
                         );
                         submit |= response.lost_focus()
@@ -1796,7 +1920,7 @@ impl WirelessStreamDeckApp {
         widgets::section(ui, &installed, |ui| {
             if plugins.is_empty() {
                 let title = self.t("No plugins installed");
-                let body = self.t("Install a plugin folder to add its actions to keys.");
+                let body = self.t("Install a .wsd package to add its actions to keys.");
                 card(ui, |ui| {
                     widgets::empty_state(ui, Icon::Plugins, &title, &body, None);
                 });

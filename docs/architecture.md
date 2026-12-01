@@ -35,8 +35,11 @@ crates/
   wsd-net/                   # Supabase Realtime/REST, Pairing, Presence, Sync
   wsd-actions/               # Aktions-Executor, Integrationen, Plugin-Host
   wsd-app/                   # Binary `wireless-stream-deck`: GUI, Headless, TUI
+  wsd-plugin-format/         # sicheres ZIP-/Signaturformat für .wsd
+  wsd-plugin/                # Binary `wsd-plugin`: Build-/Paket-CLI
 xtask/                       # cargo xtask sync-version | package <format>
 npm/wireless-stream-deck/    # JS-Launcher + optionale native Plattformpakete
+npm/wsd-plugin/              # JS-Launcher + optionale native Plattformpakete
 web/                         # Vercel-Projekt (Landing, Downloads, /api/pair)
 supabase/migrations/         # SQL-Migrationen
 packaging/
@@ -59,6 +62,8 @@ docs/                        # diese Dokumentation
 | `wsd-net` | tokio, tokio-tungstenite, reqwest (rustls), serde_json | Realtime-Channel, REST, Pairing, Reconnect |
 | `wsd-actions` | enigo (Eingaben), open, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
 | `wsd-app` | eframe/egui, ratatui/crossterm, fastframe-*, clap, reqwest, notify-rust | GUI, Headless-/TUI-Client, Update/Autostart, Verknüpfung aller Crates |
+| `wsd-plugin-format` | zip, ed25519-dalek, sha2, serde/toml | ZIP-Leser/Schreiber, Hash- und Signaturprüfung für `.wsd` |
+| `wsd-plugin` | clap, wsd-plugin-format | eigenständige Build-/Paket-/Signatur-CLI für Plugin-Autoren |
 
 ## Laufzeitmodell
 - **Tokio-Runtime** im Hintergrund für Netzwerk, Deck-I/O und Aktionen. Die egui-UI läuft im Haupt-Thread.
@@ -77,6 +82,10 @@ docs/                        # diese Dokumentation
   fastframe-Tray. Speichern wird über `fastframe-file::Writer` vom UI-Thread
   an einen eigenen Schreib-Thread gegeben; Fehler laufen über einen Kanal
   zurück in die Statusleiste.
+- Plugin-Pakete werden vor dem Installationsdialog durch
+  `wsd-plugin-format` geprüft und danach atomar von `wsd-actions` in das
+  Plugin-Verzeichnis übernommen. Die Startargument-/Drag&Drop-Pfade laufen
+  durch `fastframe-instance` bzw. egui zur selben Bestätigungsoberfläche.
 - `Locale` und `ThemePreference` werden in `settings.json` gehalten.
   `fastframe-i18n` kompiliert DE/EN-PO-Kataloge in `build.rs`,
   `fastframe-theme` liefert die Palette. Tray, Einzellauf und Logs kommen

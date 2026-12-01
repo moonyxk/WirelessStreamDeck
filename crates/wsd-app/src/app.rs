@@ -55,10 +55,18 @@ const MAX_EVENTS: usize = 80;
 /// How long a permission request waits for a decision.
 const PERMISSION_REQUEST_TTL: Duration = Duration::from_secs(120);
 
+fn plugin_install_allowed(role: Option<AppRole>) -> bool {
+    match role {
+        Some(AppRole::Host) => true,
+        Some(AppRole::Client | AppRole::User) | None => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum AppSignal {
     Wake,
     Show,
+    OpenPackage(PathBuf),
 }
 
 pub struct AppStartup {
@@ -70,6 +78,7 @@ pub struct AppStartup {
     pub repaint: Arc<Mutex<Option<egui::Context>>>,
     pub system_dark: bool,
     pub update_receipt: Option<fastframe_update::Receipt>,
+    pub initial_package: Option<PathBuf>,
 }
 
 fn initial_network_revision() -> u64 {
@@ -175,6 +184,7 @@ pub struct WirelessStreamDeckApp {
 
 impl WirelessStreamDeckApp {
     pub fn new(mut startup: AppStartup) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let initial_package = startup.initial_package.take();
         let identity = DeviceIdentity::load_or_create(&startup.paths.identity_file())
             .map_err(|error| error.to_string())?;
         let local_device_id = identity.device_id();
@@ -307,7 +317,7 @@ impl WirelessStreamDeckApp {
         let automatic_updates = startup.settings.automatic_updates;
         fastframe_file::mark_ui_thread();
 
-        Ok(Self {
+        let mut app = Self {
             paths: startup.paths,
             settings: startup.settings,
             config_store,
@@ -407,7 +417,11 @@ impl WirelessStreamDeckApp {
             plugin_install_sender,
             plugin_install_results,
             debug: debug_window::DebugUi::default(),
-        })
+        };
+        if let Some(path) = initial_package {
+            app.open_plugin_package(path);
+        }
+        Ok(app)
     }
 
     fn t(&self, source: &'static str) -> String {
@@ -742,12 +756,68 @@ impl WirelessStreamDeckApp {
     }
 
     fn install_plugin(&mut self) {
-        if self.plugin_install_busy {
+        if self.plugin_install_path.trim().is_empty() {
+            self.plugin_status = Some((Tone::Warning, self.t("Choose a plugin package")));
             return;
         }
-        let source = PathBuf::from(self.plugin_install_path.trim());
-        if self.plugin_install_path.trim().is_empty() {
-            self.plugin_status = Some((Tone::Warning, self.t("Choose a plugin directory")));
+        self.open_plugin_package(PathBuf::from(self.plugin_install_path.trim()));
+    }
+
+    fn open_plugin_package(&mut self, path: PathBuf) {
+        if !plugin_install_allowed(self.settings.role) {
+            let message = self.t("Plugin packages can only be installed on the host.");
+            self.plugin_status = Some((Tone::Warning, message.clone()));
+            self.startup_warning = Some(message);
+            return;
+        }
+        if self.plugin_install_busy {
+            self.plugin_status = Some((
+                Tone::Warning,
+                self.t("Wait for the current plugin installation to finish."),
+            ));
+            return;
+        }
+        if path
+            .extension()
+            .is_none_or(|extension| !extension.eq_ignore_ascii_case("wsd"))
+        {
+            let message = self.t("Choose a .wsd plugin package");
+            self.plugin_status = Some((Tone::Danger, message.clone()));
+            self.startup_warning = Some(message);
+            return;
+        }
+        let path = path.canonicalize().unwrap_or(path);
+        let keys = match option_env!("WSD_PLUGIN_PUBKEY") {
+            Some(encoded) if !encoded.trim().is_empty() => {
+                match wsd_plugin_format::parse_public_keys(encoded) {
+                    Ok(keys) => keys,
+                    Err(error) => {
+                        log::warn!("embedded plugin publisher keys are invalid: {error}");
+                        Vec::new()
+                    }
+                }
+            }
+            _ => Vec::new(),
+        };
+        match PluginManager::inspect_package_with_keys(&path, &keys) {
+            Ok(info) => {
+                self.plugin_status = None;
+                self.admin.pending_plugin = Some(admin::PendingPluginInstall { path, info });
+            }
+            Err(error) => {
+                let message = format!(
+                    "{}: {error}",
+                    self.t("Plugin package could not be verified")
+                );
+                self.plugin_status = Some((Tone::Danger, message.clone()));
+                self.startup_warning = Some(message.clone());
+                self.notify(Tone::Danger, message);
+            }
+        }
+    }
+
+    fn install_plugin_package(&mut self, source: PathBuf, expected_archive_sha256: String) {
+        if self.plugin_install_busy || !plugin_install_allowed(self.settings.role) {
             return;
         }
         self.plugin_install_busy = true;
@@ -757,7 +827,11 @@ impl WirelessStreamDeckApp {
         if let Err(error) = std::thread::Builder::new()
             .name("wsd-plugin-install".into())
             .spawn(move || {
-                let _ = sender.send(PluginManager::install(&source, &destination));
+                let _ = sender.send(PluginManager::install_package_if_unchanged(
+                    &source,
+                    &destination,
+                    Some(&expected_archive_sha256),
+                ));
             })
         {
             self.plugin_install_busy = false;
@@ -2874,13 +2948,18 @@ impl WirelessStreamDeckApp {
                 self.save_error = None;
             }
         }
-        for signal in self.signals.try_iter() {
+        for signal in self.signals.try_iter().collect::<Vec<_>>() {
             match signal {
                 AppSignal::Show => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 AppSignal::Wake => {}
+                AppSignal::OpenPackage(path) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.open_plugin_package(path);
+                }
             }
         }
         let tray_events = self.tray.as_ref().map(Tray::events).unwrap_or_default();
@@ -3153,15 +3232,22 @@ impl WirelessStreamDeckApp {
     }
 
     fn handle_dropped_file(&mut self, ctx: &egui::Context) {
-        if self.settings.role == Some(AppRole::Client) {
-            return;
-        }
-        let Some(key_index) = self.selected_key else {
-            return;
-        };
         let files = ctx.input(|input| input.raw.dropped_files.clone());
         for file in files {
             let path = file.path().to_path_buf();
+            if path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("wsd"))
+            {
+                self.open_plugin_package(path);
+                continue;
+            }
+            if self.settings.role == Some(AppRole::Client) {
+                continue;
+            }
+            let Some(key_index) = self.selected_key else {
+                continue;
+            };
             let Some((extension, media_type)) = media_extension(&path) else {
                 self.startup_warning = Some(self.t("Drop PNG, JPEG, or GIF here"));
                 continue;
@@ -3497,6 +3583,7 @@ impl eframe::App for WirelessStreamDeckApp {
         self.refresh_virtual(ui.ctx());
         self.tick_virtual(ui.ctx());
         self.show_shell(ui);
+        self.show_plugin_install_dialog(ui.ctx());
         self.show_debug(ui);
         self.show_tray_dialogs(ui.ctx());
         self.acknowledge_update_receipt();
@@ -4872,6 +4959,7 @@ mod tests {
             repaint: Arc::new(Mutex::new(None)),
             system_dark: true,
             update_receipt: None,
+            initial_package: None,
         })
         .unwrap()
     }
@@ -4987,6 +5075,39 @@ mod tests {
     }
 
     #[test]
+    fn package_install_requires_host_and_waits_for_confirmation() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut host = editor(&temp);
+        let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        let package_dir = tempfile::tempdir().unwrap();
+        let package = package_dir.path().join("sample-0.1.0.wsd");
+        wsd_plugin_format::package_directory(&sample, &package, None).unwrap();
+
+        host.open_plugin_package(package.clone());
+
+        let pending = host.admin.pending_plugin.as_ref().unwrap();
+        assert_eq!(pending.info.id, "sample");
+        assert_eq!(
+            pending.info.signature,
+            wsd_actions::SignatureStatus::Unsigned
+        );
+        assert!(
+            PluginManager::discover(&host.paths.plugins_dir())
+                .unwrap()
+                .descriptors()
+                .is_empty()
+        );
+
+        host.settings.role = Some(AppRole::Client);
+        host.admin.pending_plugin = None;
+        host.open_plugin_package(package);
+        assert!(host.admin.pending_plugin.is_none());
+    }
+
+    #[test]
     fn gui_plugin_action_finishes_after_the_real_guest_result() {
         let temp = tempfile::tempdir().unwrap();
         let mut app = editor(&temp);
@@ -4994,7 +5115,10 @@ mod tests {
             .join("../..")
             .join("plugins")
             .join("sample");
-        PluginManager::install(&sample, &app.paths.plugins_dir()).unwrap();
+        let package_dir = tempfile::tempdir().unwrap();
+        let package = package_dir.path().join("sample-0.1.0.wsd");
+        wsd_plugin_format::package_directory(&sample, &package, None).unwrap();
+        PluginManager::install_package(&package, &app.paths.plugins_dir()).unwrap();
         app.restart_plugin_worker();
 
         let request_id = "plugin-gui".to_owned();

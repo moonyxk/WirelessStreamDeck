@@ -39,6 +39,7 @@
     <Feature Id="MainFeature" Title="Wireless Stream Deck" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
       <ComponentRef Id="AutostartEntry" />
+      <ComponentRef Id="PluginFileAssociation" />
     </Feature>
   </Package>
 
@@ -51,6 +52,23 @@
           Type="string"
           Value="&quot;[#ApplicationExecutable]&quot; --start-hidden"
           KeyPath="yes" />
+    </Component>
+  </Fragment>
+
+  <Fragment>
+    <Component Id="PluginFileAssociation" Directory="INSTALLFOLDER" Guid="4D5900FA-7EC8-4B26-90E8-73B2E2A720A5">
+      <ProgId
+          Id="WirelessStreamDeck.Plugin"
+          Advertise="no"
+          Description="Wireless Stream Deck Plugin">
+        <Extension Id="wsd" ContentType="application/x-wireless-stream-deck-plugin">
+          <Verb
+              Id="open"
+              Command="Open"
+              TargetFile="ApplicationExecutable"
+              Argument="&quot;%1&quot;" />
+        </Extension>
+      </ProgId>
     </Component>
   </Fragment>
 

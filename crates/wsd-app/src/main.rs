@@ -34,6 +34,8 @@ mod widgets;
 #[cfg(feature = "gui")]
 use std::ffi::OsString;
 #[cfg(feature = "gui")]
+use std::path::{Path, PathBuf};
+#[cfg(feature = "gui")]
 use std::sync::{Arc, Mutex, mpsc};
 #[cfg(feature = "gui")]
 use std::time::{Duration, Instant};
@@ -95,6 +97,9 @@ struct Cli {
         help = "Resolve a six-digit pairing code"
     )]
     pair_code: Option<String>,
+    #[cfg(feature = "gui")]
+    #[arg(value_name = "FILE", help = "Open and review a .wsd plugin package")]
+    file: Option<PathBuf>,
 }
 
 #[cfg(feature = "tui")]
@@ -112,6 +117,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
     let launch = fastframe_update::intercept(&update::CONFIG);
     let cli = Cli::parse_from(&launch.arguments);
+    let initial_package = cli
+        .file
+        .as_deref()
+        .map(absolute_launch_path)
+        .filter(|path| path.is_some());
+    let initial_package = initial_package.flatten();
+    let launch_request = initial_package
+        .as_deref()
+        .map(plugin_launch_request)
+        .unwrap_or_else(|| "show".into());
     let relaunch_arguments = update_relaunch_arguments(&launch.arguments);
     let update_receipt = launch.receipt;
     let update_error = launch.error;
@@ -183,12 +198,11 @@ fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
     let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
     let claim_signals = signals.clone();
     let claim_repaint = Arc::clone(&repaint);
-    let instance =
-        match Slot::new("io.github.moonyxk.WirelessStreamDeck").claim("show", move |request| {
-            if request != "show" {
-                return None;
-            }
-            let _ = claim_signals.send(AppSignal::Show);
+    let instance = match Slot::new("io.github.moonyxk.WirelessStreamDeck").claim(
+        &launch_request,
+        move |request| {
+            let signal = launch_signal(request)?;
+            let _ = claim_signals.send(signal);
             if let Some(context) = claim_repaint
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -197,21 +211,22 @@ fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
                 context.request_repaint();
             }
             Some("ok".to_owned())
-        }) {
-            Claim::First(guard) => guard,
-            Claim::Running(reply) => {
-                log::info!("a running Wireless Stream Deck instance accepted launch: {reply}");
-                return Ok(());
-            }
-            Claim::Declined => {
-                log::warn!("a running Wireless Stream Deck instance declined launch");
-                return Ok(());
-            }
-            Claim::Unanswered => {
-                log::warn!("a running Wireless Stream Deck instance did not answer");
-                return Ok(());
-            }
-        };
+        },
+    ) {
+        Claim::First(guard) => guard,
+        Claim::Running(reply) => {
+            log::info!("a running Wireless Stream Deck instance accepted launch: {reply}");
+            return Ok(());
+        }
+        Claim::Declined => {
+            log::warn!("a running Wireless Stream Deck instance declined launch");
+            return Ok(());
+        }
+        Claim::Unanswered => {
+            log::warn!("a running Wireless Stream Deck instance did not answer");
+            return Ok(());
+        }
+    };
 
     if cli.headless || should_start_headless() {
         let result = headless::run_headless(
@@ -276,8 +291,11 @@ fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
 
     let has_tray = tray.is_some();
     let startup_repaint = Arc::clone(&repaint);
-    let start_visible =
-        !cli.start_hidden || !has_tray || update_receipt.is_some() || startup_warning.is_some();
+    let start_visible = !cli.start_hidden
+        || !has_tray
+        || update_receipt.is_some()
+        || startup_warning.is_some()
+        || initial_package.is_some();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("io.github.moonyxk.WirelessStreamDeck")
@@ -309,12 +327,38 @@ fn main_entry() -> Result<(), Box<dyn std::error::Error>> {
                     egui::Theme::Dark
                 ),
                 update_receipt,
+                initial_package,
             })?;
             Ok(Box::new(app))
         }),
     )?;
     drop(instance);
     Ok(())
+}
+
+#[cfg(feature = "gui")]
+fn absolute_launch_path(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok().or_else(|| {
+        std::env::current_dir()
+            .ok()
+            .map(|directory| directory.join(path))
+    })
+}
+
+#[cfg(feature = "gui")]
+fn plugin_launch_request(path: &Path) -> String {
+    format!("open-plugin:{}", path.to_string_lossy())
+}
+
+#[cfg(feature = "gui")]
+fn launch_signal(request: &str) -> Option<AppSignal> {
+    if request == "show" {
+        return Some(AppSignal::Show);
+    }
+    request
+        .strip_prefix("open-plugin:")
+        .filter(|path| !path.is_empty())
+        .map(|path| AppSignal::OpenPackage(PathBuf::from(path)))
 }
 
 #[cfg(all(not(feature = "gui"), feature = "tui"))]
@@ -360,6 +404,20 @@ fn update_relaunch_arguments(arguments: &[OsString]) -> Vec<String> {
         .filter(|argument| argument.as_os_str() != "--start-hidden")
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect()
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_request_reopens_a_plugin_package() {
+        let path = Path::new("C:\\plugins\\sample.wsd");
+        let signal = launch_signal(&plugin_launch_request(path)).unwrap();
+        assert!(matches!(signal, AppSignal::OpenPackage(package) if package == path));
+        assert!(matches!(launch_signal("show"), Some(AppSignal::Show)));
+        assert!(launch_signal("unknown").is_none());
+    }
 }
 
 #[cfg(feature = "gui")]

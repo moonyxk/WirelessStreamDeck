@@ -3218,7 +3218,10 @@ mod tests {
             .join("../..")
             .join("plugins")
             .join("sample");
-        wsd_actions::PluginManager::install(&sample, &paths.plugins_dir()).unwrap();
+        let package_dir = tempfile::tempdir().unwrap();
+        let package = package_dir.path().join("sample-0.1.0.wsd");
+        wsd_plugin_format::package_directory(&sample, &package, None).unwrap();
+        wsd_actions::PluginManager::install_package(&package, &paths.plugins_dir()).unwrap();
         let plugin_worker = PluginWorker::new(paths.plugins_dir()).unwrap();
         let mut state = HeadlessState::load(&paths, AppRole::Host);
         let request_id = "plugin-headless".to_owned();

@@ -2,8 +2,9 @@
 Type=Application
 Name=Wireless Stream Deck
 Comment=Control an Elgato Stream Deck over the internet
-Exec=wireless-stream-deck
+Exec=wireless-stream-deck %f
 Icon=io.github.moonyxk.WirelessStreamDeck
 Terminal=false
 Categories=Utility;
 StartupNotify=true
+MimeType=application/x-wireless-stream-deck-plugin;

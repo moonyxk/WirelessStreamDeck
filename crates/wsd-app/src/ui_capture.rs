@@ -432,6 +432,7 @@ fn build(
         repaint: Arc::new(Mutex::new(None)),
         system_dark: true,
         update_receipt: None,
+        initial_package: None,
     })
     .unwrap()
 }
@@ -605,7 +606,10 @@ fn extra_scenarios() -> Vec<Scenario> {
 
 fn install_sample_plugin(app: &mut WirelessStreamDeckApp) {
     let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sample");
-    PluginManager::install(&sample, &app.paths.plugins_dir()).unwrap();
+    let package_dir = tempfile::tempdir().unwrap();
+    let package = package_dir.path().join("sample-0.1.0.wsd");
+    wsd_plugin_format::package_directory(&sample, &package, None).unwrap();
+    PluginManager::install_package(&package, &app.paths.plugins_dir()).unwrap();
     app.restart_plugin_worker();
 }
 

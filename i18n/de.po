@@ -467,6 +467,51 @@ msgstr "Plugin installieren"
 msgid "Plugin installed"
 msgstr "Plugin installiert"
 
+msgid "Plugin package"
+msgstr "Plugin-Paket"
+
+msgid "Choose a plugin package"
+msgstr "Plugin-Paket auswählen"
+
+msgid "Choose a .wsd plugin package"
+msgstr ".wsd-Plugin-Paket auswählen"
+
+msgid "Review package"
+msgstr "Paket prüfen"
+
+msgid "A signed or unsigned .wsd package. It is fully verified before the installation dialog opens."
+msgstr "Ein signiertes oder unsigniertes .wsd-Paket. Es wird vollständig geprüft, bevor der Installationsdialog geöffnet wird."
+
+msgid "Install a .wsd package to add its actions to keys."
+msgstr "Installiere ein .wsd-Paket, um seine Aktionen auf Tasten zu legen."
+
+msgid "Install plugin package?"
+msgstr "Plugin-Paket installieren?"
+
+msgid "Plugin packages can only be installed on the host."
+msgstr "Plugin-Pakete können nur auf dem Host installiert werden."
+
+msgid "Wait for the current plugin installation to finish."
+msgstr "Warte, bis die laufende Plugin-Installation abgeschlossen ist."
+
+msgid "Plugin package could not be verified"
+msgstr "Plugin-Paket konnte nicht geprüft werden"
+
+msgid "Official signature"
+msgstr "Offizielle Signatur"
+
+msgid "Signed by an unknown publisher"
+msgstr "Von unbekanntem Herausgeber signiert"
+
+msgid "Unsigned package"
+msgstr "Unsigniertes Paket"
+
+msgid "This package is not signed by a publisher configured for this build."
+msgstr "Dieses Paket ist nicht von einem für diesen Build konfigurierten Herausgeber signiert."
+
+msgid "Capabilities"
+msgstr "Funktionen"
+
 msgid "Reload plugins"
 msgstr "Plugins neu laden"
 

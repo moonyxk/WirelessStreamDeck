@@ -7,6 +7,7 @@ appstream-compose: false
 finish-args:
   - --share=ipc
   - --share=network
+  - --filesystem=host:ro
   - --socket=fallback-x11
   - --socket=wayland
   - --device=all
@@ -18,6 +19,7 @@ modules:
       - install -Dm644 wireless-stream-deck.desktop /app/share/applications/wireless-stream-deck.desktop
       - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg
       - install -Dm644 io.github.moonyxk.WirelessStreamDeck.metainfo.xml /app/share/metainfo/io.github.moonyxk.WirelessStreamDeck.metainfo.xml
+      - install -Dm644 io.github.moonyxk.WirelessStreamDeck.mime.xml /app/share/mime/packages/io.github.moonyxk.WirelessStreamDeck.xml
       - install -Dm644 FASTFRAME-MIT.txt /app/share/licenses/wireless-stream-deck/FASTFRAME-MIT.txt
       - install -Dm644 INTER-OFL-1.1.txt /app/share/licenses/wireless-stream-deck/INTER-OFL-1.1.txt
       - install -Dm644 LUCIDE-ISC.txt /app/share/licenses/wireless-stream-deck/LUCIDE-ISC.txt
@@ -33,6 +35,8 @@ modules:
         dest-filename: icon.svg
       - type: file
         path: io.github.moonyxk.WirelessStreamDeck.metainfo.xml
+      - type: file
+        path: io.github.moonyxk.WirelessStreamDeck.mime.xml
       - type: file
         path: ../../licenses/FASTFRAME-MIT.txt
       - type: file

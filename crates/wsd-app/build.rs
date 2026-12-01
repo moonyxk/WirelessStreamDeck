@@ -7,6 +7,7 @@ fn main() {
     }
     embed_from_dotenv(&[
         "WSD_ADMIN_PUBKEY",
+        "WSD_PLUGIN_PUBKEY",
         "WSD_AUTH_URL",
         "WSD_API_BASE",
         "WSD_SUPABASE_URL",
