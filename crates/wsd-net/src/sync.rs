@@ -5,7 +5,9 @@ use sha2::{Digest, Sha256};
 use wsd_core::{Config, Dial, Key, MergeReport, Page, Profile, Rev};
 
 use crate::api::StoreConfigRequest;
-use crate::protocol::{AssetChunk, ConfigChange, Message, SnapshotChunk};
+use crate::protocol::{
+    AssetChunk, ConfigChange, Message, PluginCatalogChunk, RemotePluginDescriptor, SnapshotChunk,
+};
 use crate::{NetError, NetResult, RoomSecrets};
 
 pub const ASSET_CHUNK_BYTES: usize = 24 * 1024;
@@ -23,6 +25,7 @@ pub enum DecodedMessage {
 #[derive(Default)]
 pub struct MessageAssembler {
     snapshots: BTreeMap<(String, u64), Transfer>,
+    plugin_catalogs: BTreeMap<(String, u64), Transfer>,
     assets: BTreeMap<String, Transfer>,
 }
 
@@ -83,6 +86,34 @@ impl MessageAssembler {
                     sha256: chunk.sha256,
                     bytes,
                 }))
+            }
+            Message::PluginCatalogChunk(chunk) => {
+                let key = (chunk.sha256.clone(), chunk.revision);
+                if !self.plugin_catalogs.contains_key(&key)
+                    && self.plugin_catalogs.len() >= MAX_ACTIVE_TRANSFERS
+                {
+                    return Err(NetError::invalid(
+                        "too many concurrent plugin catalog transfers",
+                    ));
+                }
+                let transfer = self
+                    .plugin_catalogs
+                    .entry(key.clone())
+                    .or_insert_with(|| Transfer::new(chunk.sha256.clone(), chunk.total));
+                transfer.push(chunk.total, chunk.index, &chunk.data)?;
+                if !transfer.complete() {
+                    return Ok(None);
+                }
+                let transfer = self
+                    .plugin_catalogs
+                    .remove(&key)
+                    .ok_or_else(|| NetError::invalid("completed plugin catalog disappeared"))?;
+                let bytes = transfer.finish()?;
+                let plugins = serde_json::from_slice(&bytes)?;
+                Ok(Some(DecodedMessage::Message(Message::PluginCatalog {
+                    revision: chunk.revision,
+                    plugins,
+                })))
             }
             message => Ok(Some(DecodedMessage::Message(message))),
         }
@@ -205,6 +236,37 @@ pub fn config_snapshot_messages(config: &Config, revision: u64) -> NetResult<Vec
         .enumerate()
         .map(|(index, data)| {
             Message::ConfigSnapshotChunk(SnapshotChunk {
+                sha256: sha256.clone(),
+                revision,
+                index: index as u32,
+                total,
+                data: BASE64.encode(data),
+            })
+        })
+        .collect())
+}
+
+pub fn plugin_catalog_messages(
+    plugins: Vec<RemotePluginDescriptor>,
+    revision: u64,
+) -> NetResult<Vec<Message>> {
+    let direct = Message::PluginCatalog {
+        revision,
+        plugins: plugins.clone(),
+    };
+    if serde_json::to_vec(&direct)?.len() <= INLINE_MESSAGE_BYTES {
+        return Ok(vec![direct]);
+    }
+
+    let bytes = serde_json::to_vec(&plugins)?;
+    validate_transfer_size(&bytes)?;
+    let sha256 = sha256_hex(&bytes);
+    let total = chunk_count(&bytes) as u32;
+    Ok(split_chunks(&bytes)
+        .into_iter()
+        .enumerate()
+        .map(|(index, data)| {
+            Message::PluginCatalogChunk(PluginCatalogChunk {
                 sha256: sha256.clone(),
                 revision,
                 index: index as u32,
@@ -703,6 +765,40 @@ mod tests {
             DecodedMessage::Message(Message::ConfigSnapshot {
                 config,
                 revision: 7
+            })
+        );
+    }
+
+    #[test]
+    fn large_plugin_catalogs_are_chunked_and_round_trip() {
+        let plugins = vec![RemotePluginDescriptor {
+            id: "sample".into(),
+            name: "Sample".into(),
+            version: "1.0.0".into(),
+            capabilities: Vec::new(),
+            actions: vec![crate::RemotePluginActionDescriptor {
+                id: "run".into(),
+                name: "Run".into(),
+                description: "Large schema".into(),
+                settings_schema: serde_json::json!({
+                    "type": "object",
+                    "description": "x".repeat(INLINE_MESSAGE_BYTES)
+                }),
+            }],
+        }];
+        let messages = plugin_catalog_messages(plugins.clone(), 11).unwrap();
+        assert!(messages.len() > 1);
+        let mut assembler = MessageAssembler::new();
+        let decoded = messages
+            .into_iter()
+            .filter_map(|message| assembler.push(message).unwrap())
+            .next()
+            .unwrap();
+        assert_eq!(
+            decoded,
+            DecodedMessage::Message(Message::PluginCatalog {
+                revision: 11,
+                plugins
             })
         );
     }

@@ -59,6 +59,12 @@ Aktion als Fehler. `status` liefert Live-Text für derzeit sichtbare Aktionen,
 WIT-0.1-Welt (`status() -> string`, keine Imports) bleiben über einen eigenen
 Linker ladbar und ausführbar; 0.1 kennt keine dynamischen Optionen.
 
+Bei Remote-Usern wird `options` nicht allein aufgrund der Rolle aufgerufen.
+Der Host prüft installierte und konfigurierte Plugin-/Aktions-IDs, das
+markierte Schemafeld sowie die aus den aktuellen Einstellungen berechnete
+`sensitive_scopes`-Freigabe. Nur dauerhaft oder zeitlich erlaubte Scopes
+erreichen die Komponente; einmalige Grants bleiben unverbraucht.
+
 ## Plugin-Manifest
 
 ```toml

@@ -24,15 +24,16 @@ use wsd_actions::{
     permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
-    AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore, ConfigStoreError,
-    DeckModel, DeviceId, DisplayCommand, HttpMethod, IntegrationOperation, Key, KeyAppearance,
-    MediaCommand, Page, PageId, Profile, ProfileId, Rev, Shell, SystemCommand, TextPosition,
+    Acl, AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore,
+    ConfigStoreError, DeckModel, DeviceId, DisplayCommand, HttpMethod, IntegrationOperation, Key,
+    KeyAppearance, MediaCommand, Page, PageId, Profile, ProfileId, Rev, Shell, SystemCommand,
+    TextPosition,
 };
 use wsd_deck::{DeckDevice, DeckEvent, KeyMedia, Renderer, VirtualDeck};
 use wsd_net::{
-    ActionResultStatus, DeviceIdentity, Message, OptionsTarget, PermissionDecision, Role,
-    SessionEvent, UserLevel, apply_config_changes, config_changes, sign_acl_entry,
-    verify_acl_entry,
+    ActionResultStatus, DeviceIdentity, Message, OptionsTarget, PermissionDecision,
+    RemotePluginActionDescriptor, RemotePluginDescriptor, Role, SessionEvent, UserLevel,
+    apply_config_changes, config_changes, sign_acl_entry, verify_acl_entry,
 };
 
 use crate::i18n::{Locale, text};
@@ -61,6 +62,180 @@ fn plugin_install_allowed(role: Option<AppRole>) -> bool {
         Some(AppRole::Host) => true,
         Some(AppRole::Client | AppRole::User) | None => false,
     }
+}
+
+pub(crate) fn remote_plugin_catalog(
+    plugin_worker: Option<&PluginWorker>,
+) -> Vec<RemotePluginDescriptor> {
+    plugin_worker
+        .map(PluginWorker::descriptors)
+        .into_iter()
+        .flatten()
+        .map(|plugin| RemotePluginDescriptor {
+            id: plugin.id.clone(),
+            name: plugin.name.clone(),
+            version: plugin.version.clone(),
+            capabilities: plugin.capabilities.clone(),
+            actions: plugin
+                .actions
+                .iter()
+                .map(|action| RemotePluginActionDescriptor {
+                    id: action.id.clone(),
+                    name: action.name.clone(),
+                    description: action.description.clone(),
+                    settings_schema: action.settings_schema.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+pub(crate) fn plugin_options_scopes(
+    config: &Config,
+    descriptors: &[PluginDescriptor],
+    plugin_id: &str,
+    action_id: &str,
+    field: &str,
+    settings: &serde_json::Value,
+) -> Result<Vec<String>, String> {
+    let plugin = descriptors
+        .iter()
+        .find(|plugin| plugin.id == plugin_id)
+        .ok_or_else(|| "unknown plugin id".to_owned())?;
+    let action = plugin
+        .actions
+        .iter()
+        .find(|action| action.id == action_id)
+        .ok_or_else(|| "unknown plugin action id".to_owned())?;
+    let dynamic = action
+        .settings_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|properties| properties.get(field))
+        .and_then(|definition| definition.get("x-wsd-options"))
+        .and_then(serde_json::Value::as_str)
+        == Some("dynamic");
+    if !dynamic {
+        return Err("unknown dynamic plugin options field".into());
+    }
+    if configured_plugin_action(config, plugin_id, action_id).is_none() {
+        return Err("plugin action is not configured on this host".into());
+    }
+    sensitive_scopes(&Action::Plugin {
+        plugin_id: plugin_id.to_owned(),
+        action_id: action_id.to_owned(),
+        settings: settings.clone(),
+    })
+    .map_err(|error| error.to_string())
+}
+
+fn configured_plugin_action<'a>(
+    config: &'a Config,
+    plugin_id: &str,
+    action_id: &str,
+) -> Option<&'a Action> {
+    for profile in &config.profiles {
+        for page in &profile.pages {
+            for key in page.keys.values() {
+                if let Some(action) = plugin_action_in(&key.action, plugin_id, action_id) {
+                    return Some(action);
+                }
+                for state in &key.states {
+                    if let Some(action) = plugin_action_in(&state.action, plugin_id, action_id) {
+                        return Some(action);
+                    }
+                }
+            }
+            for dial in page.dials.values() {
+                for action in [&dial.turn_left, &dial.turn_right, &dial.press]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(action) = plugin_action_in(action, plugin_id, action_id) {
+                        return Some(action);
+                    }
+                }
+            }
+            if let Some(touchstrip) = page.touchstrip.as_ref() {
+                for action in [&touchstrip.swipe_left, &touchstrip.swipe_right]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(action) = plugin_action_in(action, plugin_id, action_id) {
+                        return Some(action);
+                    }
+                }
+                for segment in &touchstrip.segments {
+                    if let Some(action) = segment
+                        .tap
+                        .as_ref()
+                        .and_then(|action| plugin_action_in(action, plugin_id, action_id))
+                    {
+                        return Some(action);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn plugin_action_in<'a>(
+    action: &'a Action,
+    plugin_id: &str,
+    action_id: &str,
+) -> Option<&'a Action> {
+    match action {
+        Action::Plugin {
+            plugin_id: configured_plugin_id,
+            action_id: configured_action_id,
+            ..
+        } if configured_plugin_id == plugin_id && configured_action_id == action_id => Some(action),
+        Action::Multi { steps } => steps
+            .iter()
+            .find_map(|step| plugin_action_in(&step.action, plugin_id, action_id)),
+        _ => None,
+    }
+}
+
+pub(crate) fn authorize_durable_option_scopes(
+    acl: &Acl,
+    requester: &str,
+    scopes: &[String],
+) -> Result<(), (String, PermissionStatus)> {
+    let device = DeviceId::from(requester);
+    let now = OffsetDateTime::now_utc();
+    for scope in scopes {
+        let status = permission_status(acl, &device, scope, now);
+        if !matches!(
+            status,
+            PermissionStatus::Allowed(AclGrant::Permanent | AclGrant::Timed)
+        ) {
+            return Err((scope.clone(), status));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn plugin_options_permission_error(status: &PermissionStatus) -> &'static str {
+    match status {
+        PermissionStatus::Allowed(AclGrant::Once) => {
+            "plugin options require permanent or timed permission"
+        }
+        PermissionStatus::Required => "plugin options permission required",
+        PermissionStatus::Expired => "plugin options permission expired",
+        PermissionStatus::Denied => "plugin options permission denied",
+        PermissionStatus::Allowed(_) => "plugin options permission unavailable",
+    }
+}
+
+pub(crate) fn plugin_options_permission_can_be_requested(status: &PermissionStatus) -> bool {
+    matches!(
+        status,
+        PermissionStatus::Allowed(AclGrant::Once)
+            | PermissionStatus::Required
+            | PermissionStatus::Expired
+    )
 }
 
 fn remove_temporary_plugin(path: &std::path::Path, temporary: bool) {
@@ -169,6 +344,10 @@ pub struct WirelessStreamDeckApp {
     next_integration_refresh: Instant,
     live_integration_status: Option<String>,
     plugin_worker: Option<PluginWorker>,
+    plugin_catalog_revision: u64,
+    remote_plugin_descriptors: Vec<RemotePluginDescriptor>,
+    remote_plugin_catalog_revision: u64,
+    pending_plugin_options: BTreeSet<(String, String)>,
     plugin_status_next: BTreeMap<String, Instant>,
     plugin_status_pending: BTreeMap<String, PluginStatusTarget>,
     plugin_status_last: BTreeMap<String, String>,
@@ -414,6 +593,10 @@ impl WirelessStreamDeckApp {
             next_integration_refresh: Instant::now(),
             live_integration_status: None,
             plugin_worker,
+            plugin_catalog_revision: 1,
+            remote_plugin_descriptors: Vec::new(),
+            remote_plugin_catalog_revision: 0,
+            pending_plugin_options: BTreeSet::new(),
             plugin_status_next: BTreeMap::new(),
             plugin_status_pending: BTreeMap::new(),
             plugin_status_last: BTreeMap::new(),
@@ -471,6 +654,8 @@ impl WirelessStreamDeckApp {
         self.network_peers.clear();
         self.pending_peers.clear();
         self.pending_permissions.clear();
+        self.remote_plugin_descriptors.clear();
+        self.remote_plugin_catalog_revision = 0;
         self.restart_integration_worker();
         self.restart_plugin_worker();
         let Some(role) = self.settings.role else {
@@ -546,6 +731,7 @@ impl WirelessStreamDeckApp {
     }
 
     fn restart_plugin_worker(&mut self) {
+        self.invalidate_plugin_requests("plugin worker restarted");
         self.plugin_worker = None;
         self.plugin_status_next.clear();
         self.plugin_status_pending.clear();
@@ -558,6 +744,66 @@ impl WirelessStreamDeckApp {
         match PluginWorker::new(self.paths.plugins_dir()) {
             Ok(worker) => self.plugin_worker = Some(worker),
             Err(error) => self.plugin_error = Some(error),
+        }
+        self.plugin_catalog_revision = self.plugin_catalog_revision.saturating_add(1);
+        self.broadcast_plugin_catalog();
+    }
+
+    fn invalidate_plugin_requests(&mut self, reason: &str) {
+        self.option_ui
+            .borrow_mut()
+            .invalidate_plugin_requests(reason);
+        for (requester, request_id) in std::mem::take(&mut self.pending_plugin_options) {
+            if requester != self.local_device_id {
+                self.send_network_message(
+                    &requester,
+                    Message::OptionsResponse {
+                        request_id,
+                        choices: Vec::new(),
+                        error: Some(reason.to_owned()),
+                    },
+                );
+            }
+        }
+
+        let mut completed = Vec::new();
+        for (request_id, pending) in &mut self.pending_integrations {
+            if pending.plugin_remaining == 0 {
+                continue;
+            }
+            pending.remaining = pending.remaining.saturating_sub(pending.plugin_remaining);
+            pending.plugin_remaining = 0;
+            pending.failed = true;
+            pending.messages.push(reason.to_owned());
+            if pending.remaining == 0 {
+                completed.push(request_id.clone());
+            }
+        }
+        for request_id in completed {
+            if let Some(pending) = self.pending_integrations.remove(&request_id) {
+                self.complete_pending_action(request_id, pending, "plugin reload");
+            }
+        }
+    }
+
+    fn send_plugin_catalog(&self, device_id: &str) {
+        self.send_network_message(
+            device_id,
+            Message::PluginCatalog {
+                revision: self.plugin_catalog_revision,
+                plugins: remote_plugin_catalog(self.plugin_worker.as_ref()),
+            },
+        );
+    }
+
+    fn broadcast_plugin_catalog(&self) {
+        if self.settings.role != Some(AppRole::Host) {
+            return;
+        }
+        for (device_id, role) in &self.network_peers {
+            if *role == Role::User {
+                self.send_plugin_catalog(device_id);
+            }
         }
     }
 
@@ -1091,6 +1337,13 @@ impl WirelessStreamDeckApp {
             SessionEvent::Closed => {
                 self.link = Link::Offline;
                 self.network_status = self.t("Offline");
+                if self.settings.role == Some(AppRole::User) {
+                    self.remote_plugin_descriptors.clear();
+                    self.remote_plugin_catalog_revision = 0;
+                    self.option_ui
+                        .borrow_mut()
+                        .invalidate_plugin_requests("host disconnected");
+                }
             }
             SessionEvent::Error(error) => {
                 self.link = Link::Failed;
@@ -1556,6 +1809,7 @@ impl WirelessStreamDeckApp {
                     let has_plugin_requests = !plugin_requests.is_empty();
                     let mut pending = PendingIntegration {
                         remaining: 0,
+                        plugin_remaining: 0,
                         requester: finished.requester.clone(),
                         messages: vec![message.clone()],
                         failed: false,
@@ -1568,7 +1822,9 @@ impl WirelessStreamDeckApp {
                                 provider,
                                 operation,
                             }) {
-                                Ok(()) => pending.remaining += 1,
+                                Ok(()) => {
+                                    pending.remaining += 1;
+                                }
                                 Err(error) => {
                                     pending.failed = true;
                                     pending.messages.push(error);
@@ -1590,7 +1846,10 @@ impl WirelessStreamDeckApp {
                                 action_id,
                                 settings,
                             }) {
-                                Ok(()) => pending.remaining += 1,
+                                Ok(()) => {
+                                    pending.remaining += 1;
+                                    pending.plugin_remaining += 1;
+                                }
                                 Err(error) => {
                                     pending.failed = true;
                                     pending.messages.push(error);
@@ -1767,6 +2026,9 @@ impl WirelessStreamDeckApp {
                             query: request.query,
                         }) {
                             self.option_ui.borrow_mut().fail(&request.request_id, error);
+                        } else {
+                            self.pending_plugin_options
+                                .insert((self.local_device_id.clone(), request.request_id.clone()));
                         }
                     }
                 },
@@ -1822,6 +2084,75 @@ impl WirelessStreamDeckApp {
         true
     }
 
+    fn host_options_request_error(&mut self, requester: &str) -> Option<&'static str> {
+        if self.network_peers.get(requester) != Some(&Role::User) {
+            Some("only approved users can request options")
+        } else if !self.allow_option_request(requester) {
+            Some("too many option requests")
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_host_plugin_options_job(
+        &mut self,
+        requester: &str,
+        request_id: String,
+        plugin_id: String,
+        action_id: String,
+        field: String,
+        settings: serde_json::Value,
+        query: String,
+    ) -> Result<PluginOptionsJob, String> {
+        let scopes = {
+            let worker = self
+                .plugin_worker
+                .as_ref()
+                .ok_or_else(|| "plugin worker unavailable".to_owned())?;
+            plugin_options_scopes(
+                &self.config,
+                worker.descriptors(),
+                &plugin_id,
+                &action_id,
+                &field,
+                &settings,
+            )?
+        };
+        if let Err((scope, status)) =
+            authorize_durable_option_scopes(&self.config.acl, requester, &scopes)
+        {
+            if status == PermissionStatus::Expired {
+                self.send_network_message(
+                    requester,
+                    Message::PermissionExpired {
+                        scope: scope.clone(),
+                    },
+                );
+            }
+            let error = plugin_options_permission_error(&status);
+            if plugin_options_permission_can_be_requested(&status) {
+                let permission_id = self.queue_permission_request(
+                    requester,
+                    scopes,
+                    format!("plugin options for {plugin_id}.{action_id}"),
+                    None,
+                );
+                return Err(format!("{error} ({permission_id})"));
+            }
+            return Err(error.to_owned());
+        }
+        Ok(PluginOptionsJob {
+            request_id,
+            requester: requester.to_owned(),
+            plugin_id,
+            action_id,
+            field,
+            settings,
+            query,
+        })
+    }
+
     fn handle_host_options_request(
         &mut self,
         requester: String,
@@ -1830,13 +2161,7 @@ impl WirelessStreamDeckApp {
         settings: serde_json::Value,
         query: String,
     ) {
-        let error = if self.network_peers.get(&requester) != Some(&Role::User) {
-            Some("only approved users can request options")
-        } else if !self.allow_option_request(&requester) {
-            Some("too many option requests")
-        } else {
-            None
-        };
+        let error = self.host_options_request_error(&requester);
         if let Some(error) = error {
             self.send_network_message(
                 &requester,
@@ -1883,6 +2208,28 @@ impl WirelessStreamDeckApp {
                 action_id,
                 field,
             } => {
+                let job = match self.prepare_host_plugin_options_job(
+                    &requester,
+                    request_id.clone(),
+                    plugin_id,
+                    action_id,
+                    field,
+                    settings,
+                    query,
+                ) {
+                    Ok(job) => job,
+                    Err(error) => {
+                        self.send_network_message(
+                            &requester,
+                            Message::OptionsResponse {
+                                request_id,
+                                choices: Vec::new(),
+                                error: Some(error),
+                            },
+                        );
+                        return;
+                    }
+                };
                 let Some(worker) = self.plugin_worker.as_ref() else {
                     self.send_network_message(
                         &requester,
@@ -1894,15 +2241,7 @@ impl WirelessStreamDeckApp {
                     );
                     return;
                 };
-                if let Err(error) = worker.list_options(PluginOptionsJob {
-                    request_id: request_id.clone(),
-                    requester: requester.clone(),
-                    plugin_id,
-                    action_id,
-                    field,
-                    settings,
-                    query,
-                }) {
+                if let Err(error) = worker.list_options(job) {
                     self.send_network_message(
                         &requester,
                         Message::OptionsResponse {
@@ -1911,6 +2250,8 @@ impl WirelessStreamDeckApp {
                             error: Some(error),
                         },
                     );
+                } else {
+                    self.pending_plugin_options.insert((requester, request_id));
                 }
             }
         }
@@ -1945,6 +2286,15 @@ impl WirelessStreamDeckApp {
                 .insert(finished.request_id, pending);
             return;
         }
+        self.complete_pending_action(finished.request_id, pending, "integration");
+    }
+
+    fn complete_pending_action(
+        &mut self,
+        request_id: String,
+        pending: PendingIntegration,
+        source: &str,
+    ) {
         let message = pending.messages.join("; ");
         let status = if pending.failed {
             ActionResultStatus::Error
@@ -1953,7 +2303,7 @@ impl WirelessStreamDeckApp {
         };
         self.notify(result_tone(status), message.clone());
         self.record_audit(format!(
-            "{} integration action for {}: {message}",
+            "{} {source} action for {}: {message}",
             if pending.failed {
                 "failed"
             } else {
@@ -1975,7 +2325,7 @@ impl WirelessStreamDeckApp {
             self.send_network_message(
                 &pending.requester,
                 Message::ActionResult {
-                    request_id: finished.request_id,
+                    request_id,
                     status,
                     message: Some(message),
                 },
@@ -1998,43 +2348,14 @@ impl WirelessStreamDeckApp {
                 pending.messages.push(error);
             }
         }
+        pending.plugin_remaining = pending.plugin_remaining.saturating_sub(1);
         pending.remaining = pending.remaining.saturating_sub(1);
         if pending.remaining > 0 {
             self.pending_integrations
                 .insert(finished.request_id, pending);
             return;
         }
-        let message = pending.messages.join("; ");
-        let status = if pending.failed {
-            ActionResultStatus::Error
-        } else {
-            ActionResultStatus::Ok
-        };
-        self.notify(result_tone(status), message.clone());
-        self.record_audit(format!(
-            "plugin action for {}: {message}",
-            pending.requester
-        ));
-        if status == ActionResultStatus::Ok {
-            self.send_network_message(
-                "*",
-                Message::RenderHint {
-                    profile_id: Some(self.config.active_profile),
-                    page_id: Some(self.active_page),
-                    status: vec![message.clone()],
-                },
-            );
-        }
-        if pending.requester != self.local_device_id {
-            self.send_network_message(
-                &pending.requester,
-                Message::ActionResult {
-                    request_id: finished.request_id,
-                    status,
-                    message: Some(message),
-                },
-            );
-        }
+        self.complete_pending_action(finished.request_id, pending, "plugin");
     }
 
     fn poll_plugin_status(&mut self) {
@@ -2817,6 +3138,16 @@ impl WirelessStreamDeckApp {
                 .option_ui
                 .borrow_mut()
                 .finish(&request_id, choices, error),
+            (AppRole::User, Message::PluginCatalog { revision, plugins }) => {
+                if revision >= self.remote_plugin_catalog_revision {
+                    self.remote_plugin_catalog_revision = revision;
+                    self.option_ui
+                        .borrow_mut()
+                        .invalidate_plugin_requests("plugin catalog changed");
+                    self.remote_plugin_descriptors = plugins;
+                    self.render_dirty = true;
+                }
+            }
             (
                 AppRole::Client | AppRole::User,
                 Message::Welcome {
@@ -2827,6 +3158,13 @@ impl WirelessStreamDeckApp {
             ) => {
                 self.network_revision = self.network_revision.max(config_revision);
                 self.is_admin = user_level == Some(UserLevel::Admin);
+                if role == AppRole::User {
+                    self.remote_plugin_descriptors.clear();
+                    self.remote_plugin_catalog_revision = 0;
+                    self.option_ui
+                        .borrow_mut()
+                        .invalidate_plugin_requests("host connection changed");
+                }
                 self.link = Link::Connected;
                 self.network_status = self.t("Paired");
                 self.notify(Tone::Connected, self.t("Paired with host"));
@@ -2990,6 +3328,9 @@ impl WirelessStreamDeckApp {
                 config_revision: self.network_revision,
             },
         );
+        if role == Role::User {
+            self.send_plugin_catalog(device_id);
+        }
         self.send_network_message(
             device_id,
             Message::ConfigSnapshot {
@@ -3346,6 +3687,8 @@ impl WirelessStreamDeckApp {
             .map(PluginWorker::poll_options)
             .unwrap_or_default();
         for finished in plugin_options {
+            self.pending_plugin_options
+                .remove(&(finished.requester.clone(), finished.request_id.clone()));
             let (choices, error) = match finished.result {
                 Ok(choices) => (choices, None),
                 Err(error) => (Vec::new(), Some(error)),
@@ -4116,6 +4459,7 @@ struct PluginStatusTarget {
 #[derive(Clone, Debug)]
 struct PendingIntegration {
     remaining: usize,
+    plugin_remaining: usize,
     requester: String,
     messages: Vec<String>,
     failed: bool,
@@ -4270,7 +4614,7 @@ fn result_label(locale: Locale, status: ActionResultStatus) -> String {
 #[derive(Clone, Copy)]
 struct ActionEditorContext<'a> {
     locale: Locale,
-    plugins: &'a [PluginDescriptor],
+    plugins: &'a [RemotePluginDescriptor],
     profiles: &'a [(ProfileId, String)],
     pages: &'a [(PageId, String)],
     options: &'a RefCell<options::OptionsUiState>,
@@ -5524,6 +5868,58 @@ mod tests {
         .unwrap()
     }
 
+    fn install_sample_plugin(app: &mut WirelessStreamDeckApp) {
+        let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        let package = app
+            .paths
+            .settings_file()
+            .with_file_name("sample-options.wsd");
+        wsd_plugin_format::package_directory(&sample, &package, None).unwrap();
+        PluginManager::install_package(&package, &app.paths.plugins_dir()).unwrap();
+        app.restart_plugin_worker();
+    }
+
+    fn configure_sample_plugin(app: &mut WirelessStreamDeckApp) {
+        app.current_page_mut().unwrap().keys.insert(
+            0,
+            Key {
+                action: Action::Plugin {
+                    plugin_id: "sample".into(),
+                    action_id: "echo".into(),
+                    settings: serde_json::json!({}),
+                },
+                ..Key::default()
+            },
+        );
+    }
+
+    fn plugin_acl_entry(
+        app: &WirelessStreamDeckApp,
+        requester: &str,
+        settings: serde_json::Value,
+        grant: AclGrant,
+    ) -> AclEntry {
+        let scope = sensitive_scopes(&Action::Plugin {
+            plugin_id: "sample".into(),
+            action_id: "echo".into(),
+            settings,
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+        AclEntry {
+            device: DeviceId::from(requester),
+            scope,
+            grant,
+            expires_at: None,
+            granted_by: DeviceId::from(app.local_device_id.clone()),
+            signature: "unused-in-local-policy".into(),
+        }
+    }
+
     #[test]
     fn option_requests_are_limited_to_five_per_second_per_user() {
         let temp = tempfile::tempdir().unwrap();
@@ -5533,6 +5929,255 @@ mod tests {
         }
         assert!(!app.allow_option_request("user"));
         assert!(app.allow_option_request("another-user"));
+    }
+
+    #[test]
+    fn gui_host_authorizes_plugin_options_before_calling_the_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        install_sample_plugin(&mut app);
+        configure_sample_plugin(&mut app);
+        let settings = serde_json::json!({"choice": "alpha"});
+        let target = OptionsTarget::Plugin {
+            plugin_id: "sample".into(),
+            action_id: "echo".into(),
+            field: "choice".into(),
+        };
+
+        app.network_peers.insert("client".into(), Role::Client);
+        app.handle_host_options_request(
+            "client".into(),
+            "client".into(),
+            target.clone(),
+            settings.clone(),
+            String::new(),
+        );
+        assert!(app.pending_plugin_options.is_empty());
+
+        app.network_peers.insert("user".into(), Role::User);
+        app.config.acl.entries = vec![plugin_acl_entry(
+            &app,
+            "user",
+            settings.clone(),
+            AclGrant::Once,
+        )];
+        let error = app
+            .prepare_host_plugin_options_job(
+                "user",
+                "once".into(),
+                "sample".into(),
+                "echo".into(),
+                "choice".into(),
+                settings.clone(),
+                String::new(),
+            )
+            .unwrap_err();
+        assert!(error.contains("permanent or timed permission"));
+        assert_eq!(app.config.acl.entries.len(), 1);
+        app.pending_permissions.clear();
+
+        app.config.acl.entries = vec![plugin_acl_entry(
+            &app,
+            "user",
+            settings.clone(),
+            AclGrant::Denied,
+        )];
+        app.handle_host_options_request(
+            "user".into(),
+            "denied".into(),
+            target.clone(),
+            settings.clone(),
+            String::new(),
+        );
+        assert!(app.pending_plugin_options.is_empty());
+
+        app.config.acl.entries = vec![plugin_acl_entry(
+            &app,
+            "user",
+            serde_json::json!({"choice": "beta"}),
+            AclGrant::Permanent,
+        )];
+        app.handle_host_options_request(
+            "user".into(),
+            "wrong-settings".into(),
+            target.clone(),
+            settings.clone(),
+            String::new(),
+        );
+        assert!(app.pending_plugin_options.is_empty());
+        assert!(!app.pending_permissions.is_empty());
+        app.pending_permissions.clear();
+
+        for (request_id, plugin_id, action_id) in [
+            ("unknown-plugin", "missing", "echo"),
+            ("unknown-action", "sample", "missing"),
+        ] {
+            app.handle_host_options_request(
+                "user".into(),
+                request_id.into(),
+                OptionsTarget::Plugin {
+                    plugin_id: plugin_id.into(),
+                    action_id: action_id.into(),
+                    field: "choice".into(),
+                },
+                settings.clone(),
+                String::new(),
+            );
+        }
+        assert!(app.pending_plugin_options.is_empty());
+        assert!(
+            app.plugin_worker
+                .as_ref()
+                .unwrap()
+                .poll_options()
+                .is_empty()
+        );
+
+        app.config.acl.entries = vec![plugin_acl_entry(
+            &app,
+            "user",
+            settings.clone(),
+            AclGrant::Permanent,
+        )];
+        app.handle_host_options_request(
+            "user".into(),
+            "allowed".into(),
+            target,
+            settings,
+            "al".into(),
+        );
+        assert!(
+            app.pending_plugin_options
+                .contains(&("user".into(), "allowed".into()))
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut finished = app
+                .plugin_worker
+                .as_ref()
+                .map(PluginWorker::poll_options)
+                .unwrap_or_default();
+            if let Some(finished) = finished.pop() {
+                assert_eq!(finished.request_id, "allowed");
+                assert_eq!(
+                    finished.result.unwrap(),
+                    vec![wsd_net::Choice::new("alpha", "Alpha")]
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "plugin options did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn user_editor_uses_remote_plugin_schema_for_dynamic_options() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        app.settings.role = Some(AppRole::User);
+        app.plugin_worker = None;
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "choice": {
+                    "type": "string",
+                    "title": "Choice",
+                    "x-wsd-options": "dynamic"
+                }
+            }
+        });
+        app.handle_network_message(
+            "host".into(),
+            Message::PluginCatalog {
+                revision: 1,
+                plugins: vec![RemotePluginDescriptor {
+                    id: "sample".into(),
+                    name: "Sample".into(),
+                    version: "1.0.0".into(),
+                    capabilities: vec!["input".into()],
+                    actions: vec![RemotePluginActionDescriptor {
+                        id: "echo".into(),
+                        name: "Echo".into(),
+                        description: "Echoes settings".into(),
+                        settings_schema: schema.clone(),
+                    }],
+                }],
+            },
+        );
+        let (plugins, profiles, pages) = app.editor_lists();
+        assert_eq!(plugins[0].actions[0].settings_schema, schema);
+
+        let options = RefCell::new(options::OptionsUiState::default());
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, action: &mut Action| {
+                edit_action(
+                    ui,
+                    action,
+                    "remote-plugin",
+                    ActionEditorContext {
+                        locale: Locale::English,
+                        plugins: &plugins,
+                        profiles: &profiles,
+                        pages: &pages,
+                        options: &options,
+                        depth: 0,
+                    },
+                );
+            },
+            Action::Plugin {
+                plugin_id: "sample".into(),
+                action_id: "echo".into(),
+                settings: serde_json::json!({}),
+            },
+        );
+        harness.run_steps(2);
+        let requests = options.borrow_mut().take_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].target,
+            OptionsTarget::Plugin {
+                plugin_id: "sample".into(),
+                action_id: "echo".into(),
+                field: "choice".into()
+            }
+        );
+    }
+
+    #[test]
+    fn plugin_reload_fails_pending_options_and_actions() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        app.pending_plugin_options
+            .insert(("user".into(), "options".into()));
+        app.pending_integrations.insert(
+            "action".into(),
+            PendingIntegration {
+                remaining: 1,
+                plugin_remaining: 1,
+                requester: app.local_device_id.clone(),
+                messages: vec!["started".into()],
+                failed: false,
+            },
+        );
+        app.pending_integrations.insert(
+            "integration".into(),
+            PendingIntegration {
+                remaining: 1,
+                plugin_remaining: 0,
+                requester: app.local_device_id.clone(),
+                messages: vec!["integration started".into()],
+                failed: false,
+            },
+        );
+        app.restart_plugin_worker();
+        assert!(app.pending_plugin_options.is_empty());
+        assert!(!app.pending_integrations.contains_key("action"));
+        assert!(app.pending_integrations.contains_key("integration"));
+        assert!(
+            app.activity
+                .iter()
+                .any(|event| event.text.contains("plugin worker restarted"))
+        );
     }
 
     #[test]
@@ -5764,6 +6409,7 @@ mod tests {
             })),
         });
         assert!(app.pending_integrations.contains_key(&request_id));
+        assert_eq!(app.pending_integrations[&request_id].plugin_remaining, 1);
 
         let mut finished = Vec::new();
         for _ in 0..500 {

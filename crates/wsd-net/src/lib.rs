@@ -20,7 +20,8 @@ pub use pairing::{
 pub use permissions::{acl_signature_message, sign_acl_entry, verify_acl_entry};
 pub use protocol::{
     ActionResultStatus, AssetChunk, Choice, ConfigChange, Envelope, MAX_OPTION_BYTES,
-    MAX_OPTION_CHOICES, Message, OptionSource, OptionsTarget, PermissionDecision, Role, UserLevel,
+    MAX_OPTION_CHOICES, Message, OptionSource, OptionsTarget, PermissionDecision,
+    PluginCatalogChunk, RemotePluginActionDescriptor, RemotePluginDescriptor, Role, UserLevel,
     limit_choices,
 };
 pub use realtime::{
@@ -32,6 +33,7 @@ pub use session::{SessionCommand, SessionConfig, SessionEvent, SessionHandle, sp
 pub use sync::{
     ASSET_CHUNK_BYTES, DecodedMessage, MAX_TRANSFER_BYTES, MessageAssembler, apply_config_changes,
     asset_messages, config_changes, config_snapshot_messages, config_store_request,
+    plugin_catalog_messages,
 };
 
 pub const VERSION: &str = wsd_core::VERSION;

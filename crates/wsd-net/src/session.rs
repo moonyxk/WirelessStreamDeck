@@ -2,7 +2,10 @@ use tokio::sync::mpsc;
 
 use crate::protocol::{Envelope, Message, PROTOCOL_VERSION, Role};
 use crate::realtime::{RealtimeConfig, RealtimeEvent, RealtimeHandle, spawn_realtime};
-use crate::sync::{DecodedMessage, MessageAssembler, asset_messages, config_snapshot_messages};
+use crate::sync::{
+    DecodedMessage, MessageAssembler, asset_messages, config_snapshot_messages,
+    plugin_catalog_messages,
+};
 use crate::{DeviceIdentity, NetError, NetResult, RoomMaterial, SecureChannel};
 
 const MAX_ENVELOPE_JSON_BYTES: usize = 60 * 1024;
@@ -293,6 +296,7 @@ fn send_message(
         Message::ConfigSnapshot { config, revision } => {
             config_snapshot_messages(&config, revision)?
         }
+        Message::PluginCatalog { revision, plugins } => plugin_catalog_messages(plugins, revision)?,
         message => vec![message],
     };
     for message in messages {

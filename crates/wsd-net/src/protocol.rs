@@ -116,6 +116,34 @@ pub enum OptionsTarget {
     },
 }
 
+/// Host-provided plugin metadata that is safe to expose in the action editor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePluginDescriptor {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub capabilities: Vec<String>,
+    pub actions: Vec<RemotePluginActionDescriptor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePluginActionDescriptor {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub settings_schema: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PluginCatalogChunk {
+    pub sha256: String,
+    pub revision: u64,
+    pub index: u32,
+    pub total: u32,
+    pub data: String,
+}
+
 /// One entry of an option list: the stored value and the name shown for it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Choice {
@@ -257,6 +285,11 @@ pub enum Message {
         choices: Vec<Choice>,
         error: Option<String>,
     },
+    PluginCatalog {
+        revision: u64,
+        plugins: Vec<RemotePluginDescriptor>,
+    },
+    PluginCatalogChunk(PluginCatalogChunk),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +392,47 @@ mod tests {
             encoded,
             r#"{"type":"integration","source":{"type":"obs_scenes"}}"#
         );
+    }
+
+    #[test]
+    fn plugin_catalog_round_trips_serializable_editor_metadata() {
+        let descriptor = RemotePluginDescriptor {
+            id: "com.example.demo".into(),
+            name: "Demo".into(),
+            version: "1.2.3".into(),
+            capabilities: vec!["storage".into()],
+            actions: vec![RemotePluginActionDescriptor {
+                id: "run".into(),
+                name: "Run".into(),
+                description: "Runs the action".into(),
+                settings_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "x-wsd-options": "dynamic"
+                        }
+                    }
+                }),
+            }],
+        };
+        let messages = [
+            Message::PluginCatalog {
+                revision: 3,
+                plugins: vec![descriptor],
+            },
+            Message::PluginCatalogChunk(PluginCatalogChunk {
+                sha256: "a".repeat(64),
+                revision: 3,
+                index: 0,
+                total: 1,
+                data: "ZGF0YQ==".into(),
+            }),
+        ];
+        for message in messages {
+            let encoded = serde_json::to_string(&message).unwrap();
+            assert_eq!(serde_json::from_str::<Message>(&encoded).unwrap(), message);
+        }
     }
 
     #[test]

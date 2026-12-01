@@ -90,8 +90,8 @@ fn key_id(index: u8) -> Id {
 }
 
 /// Plugins, profiles, and pages offered by the action editors.
-type EditorLists = (
-    Vec<wsd_actions::PluginDescriptor>,
+pub(super) type EditorLists = (
+    Vec<wsd_net::RemotePluginDescriptor>,
     Vec<(ProfileId, String)>,
     Vec<(PageId, String)>,
 );
@@ -1412,12 +1412,14 @@ impl WirelessStreamDeckApp {
             });
     }
 
-    fn editor_lists(&self) -> EditorLists {
-        let plugins = self
-            .plugin_worker
-            .as_ref()
-            .map(|worker| worker.descriptors().to_vec())
-            .unwrap_or_default();
+    pub(super) fn editor_lists(&self) -> EditorLists {
+        let plugins = match self.settings.role {
+            Some(super::super::settings::AppRole::Host) => {
+                super::remote_plugin_catalog(self.plugin_worker.as_ref())
+            }
+            Some(super::super::settings::AppRole::User) => self.remote_plugin_descriptors.clone(),
+            Some(super::super::settings::AppRole::Client) | None => Vec::new(),
+        };
         let profiles = self
             .config
             .profiles

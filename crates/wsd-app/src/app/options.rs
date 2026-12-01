@@ -30,12 +30,20 @@ pub(super) struct OptionsRequest {
 #[derive(Clone, Debug, Default)]
 pub(super) struct OptionsUiState {
     entries: BTreeMap<String, OptionsEntry>,
-    pending: BTreeMap<String, String>,
+    pending: BTreeMap<String, PendingOptionsRequest>,
+    active: BTreeMap<String, String>,
     queued: VecDeque<OptionsRequest>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
+struct PendingOptionsRequest {
+    key: String,
+    target: OptionsTarget,
+}
+
+#[derive(Clone, Debug)]
 struct OptionsEntry {
+    target: OptionsTarget,
     choices: Vec<Choice>,
     error: Option<String>,
     query: String,
@@ -45,19 +53,34 @@ struct OptionsEntry {
     loaded_at: Option<Instant>,
 }
 
+impl OptionsEntry {
+    fn new(target: OptionsTarget) -> Self {
+        Self {
+            target,
+            choices: Vec::new(),
+            error: None,
+            query: String::new(),
+            requested_query: None,
+            pending_request: None,
+            last_requested_at: None,
+            loaded_at: None,
+        }
+    }
+}
+
 impl OptionsUiState {
     pub(super) fn take_requests(&mut self) -> Vec<OptionsRequest> {
         self.queued.drain(..).collect()
     }
 
     pub(super) fn finish(&mut self, request_id: &str, choices: Vec<Choice>, error: Option<String>) {
-        let Some(key) = self.pending.remove(request_id) else {
+        let Some(pending) = self.pending.remove(request_id) else {
             return;
         };
-        let Some(entry) = self.entries.get_mut(&key) else {
+        let Some(entry) = self.entries.get_mut(&pending.key) else {
             return;
         };
-        if entry.pending_request.as_deref() != Some(request_id) {
+        if entry.target != pending.target || entry.pending_request.as_deref() != Some(request_id) {
             return;
         }
         entry.pending_request = None;
@@ -70,12 +93,63 @@ impl OptionsUiState {
         self.finish(request_id, Vec::new(), Some(error.into()));
     }
 
-    fn entry(&mut self, key: &str) -> &mut OptionsEntry {
-        self.entries.entry(key.to_owned()).or_default()
+    pub(super) fn invalidate_plugin_requests(&mut self, reason: impl Into<String>) {
+        let reason = reason.into();
+        let keys = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.target, OptionsTarget::Plugin { .. }))
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in &keys {
+            self.cancel_request(key);
+        }
+        self.queued
+            .retain(|request| !matches!(request.target, OptionsTarget::Plugin { .. }));
+        for key in keys {
+            let Some(entry) = self.entries.get_mut(&key) else {
+                continue;
+            };
+            entry.choices.clear();
+            entry.error = Some(reason.clone());
+            entry.requested_query = None;
+            entry.last_requested_at = None;
+            entry.loaded_at = None;
+        }
     }
 
-    fn ensure_request(&mut self, key: &str, target: OptionsTarget, settings: Value, query: String) {
-        let entry = self.entry(key);
+    fn entry(&mut self, key: &str, target: OptionsTarget) -> &mut OptionsEntry {
+        self.entries
+            .entry(key.to_owned())
+            .or_insert_with(|| OptionsEntry::new(target))
+    }
+
+    fn cancel_request(&mut self, key: &str) {
+        let request_id = self
+            .entries
+            .get_mut(key)
+            .and_then(|entry| entry.pending_request.take());
+        if let Some(request_id) = request_id {
+            self.pending.remove(&request_id);
+            self.queued
+                .retain(|request| request.request_id != request_id);
+        }
+    }
+
+    fn ensure_request(
+        &mut self,
+        scope: &str,
+        target: OptionsTarget,
+        settings: Value,
+        schema: Option<&Value>,
+        query: String,
+    ) {
+        let key = option_cache_key(scope, &target, &settings, schema);
+        let previous = self.active.insert(scope.to_owned(), key.clone());
+        if let Some(previous) = previous.filter(|previous| previous != &key) {
+            self.cancel_request(&previous);
+        }
+        let entry = self.entry(&key, target.clone());
         entry.query.clone_from(&query);
         if entry.pending_request.is_some() {
             return;
@@ -98,7 +172,13 @@ impl OptionsUiState {
         entry.requested_query = Some(query.clone());
         entry.last_requested_at = Some(Instant::now());
         entry.error = None;
-        self.pending.insert(request_id.clone(), key.to_owned());
+        self.pending.insert(
+            request_id.clone(),
+            PendingOptionsRequest {
+                key,
+                target: target.clone(),
+            },
+        );
         self.queued.push_back(OptionsRequest {
             request_id,
             target,
@@ -106,6 +186,16 @@ impl OptionsUiState {
             query,
         });
     }
+}
+
+fn option_cache_key(
+    scope: &str,
+    target: &OptionsTarget,
+    settings: &Value,
+    schema: Option<&Value>,
+) -> String {
+    serde_json::to_string(&(scope, target, settings, schema))
+        .expect("options cache identity is serializable")
 }
 
 pub(super) fn edit_integration(
@@ -203,6 +293,7 @@ pub(super) fn edit_integration(
                     source: source.wire(),
                 },
                 source_settings(source, &value.parameters),
+                None,
                 is_search(source),
                 &mut value.parameters,
                 locale,
@@ -274,6 +365,7 @@ pub(super) fn edit_plugin_settings(
                     field: name.to_owned(),
                 },
                 Value::Object(parameters.clone()),
+                Some(schema),
                 true,
                 parameters,
                 locale,
@@ -472,41 +564,54 @@ fn edit_options_field(
     optional: bool,
     target: OptionsTarget,
     settings: Value,
+    schema: Option<&Value>,
     searchable: bool,
     parameters: &mut impl ParameterMap,
     locale: Locale,
     options: &RefCell<OptionsUiState>,
 ) -> bool {
     let translate = |source: &'static str| text(locale, source);
-    let key = format!("{name}:{:?}:{settings}", ui.scope_id());
-    let mut query = options
-        .borrow()
-        .entries
-        .get(&key)
-        .map(|entry| entry.query.clone())
-        .unwrap_or_default();
+    let scope = format!("{:?}:{name}", ui.scope_id());
+    let mut query = {
+        let state = options.borrow();
+        state
+            .active
+            .get(&scope)
+            .and_then(|key| state.entries.get(key))
+            .map(|entry| entry.query.clone())
+            .unwrap_or_default()
+    };
     if searchable {
         let changed = widgets::text_field(ui, &translate("Search"), &mut query, "").changed();
         if changed {
-            options.borrow_mut().entry(&key).query.clone_from(&query);
+            let active_key = options.borrow().active.get(&scope).cloned();
+            if let Some(key) = active_key
+                && let Some(entry) = options.borrow_mut().entries.get_mut(&key)
+            {
+                entry.query.clone_from(&query);
+            }
         }
     }
 
     options
         .borrow_mut()
-        .ensure_request(&key, target, settings, query);
+        .ensure_request(&scope, target, settings, schema, query);
     let (choices, error, loading) = {
         let state = options.borrow();
-        state.entries.get(&key).map_or_else(
-            || (Vec::new(), None, true),
-            |entry| {
-                (
-                    entry.choices.clone(),
-                    entry.error.clone(),
-                    entry.pending_request.is_some(),
-                )
-            },
-        )
+        state
+            .active
+            .get(&scope)
+            .and_then(|key| state.entries.get(key))
+            .map_or_else(
+                || (Vec::new(), None, true),
+                |entry| {
+                    (
+                        entry.choices.clone(),
+                        entry.error.clone(),
+                        entry.pending_request.is_some(),
+                    )
+                },
+            )
     };
     let mut value = parameters
         .get_value(name)
@@ -637,6 +742,7 @@ mod tests {
                 source: OptionSource::ObsScenes,
             },
             Value::Null,
+            None,
             String::new(),
         );
         let request = state.take_requests().pop().unwrap();
@@ -651,10 +757,12 @@ mod tests {
                 source: OptionSource::ObsScenes,
             },
             Value::Null,
+            None,
             String::new(),
         );
         assert!(state.take_requests().is_empty());
-        assert_eq!(state.entries["obs-scenes"].choices[0].label, "Intro");
+        let key = &state.active["obs-scenes"];
+        assert_eq!(state.entries[key].choices[0].label, "Intro");
     }
 
     #[test]
@@ -662,5 +770,110 @@ mod tests {
         let mut state = OptionsUiState::default();
         state.fail("unknown", "should not panic");
         assert!(state.entries.is_empty());
+    }
+
+    #[test]
+    fn option_cache_separates_full_plugin_targets_for_same_field_and_settings() {
+        let mut state = OptionsUiState::default();
+        let settings = serde_json::json!({"choice": "alpha"});
+        for (scope, plugin_id) in [("first", "plugin-a"), ("second", "plugin-b")] {
+            state.ensure_request(
+                scope,
+                OptionsTarget::Plugin {
+                    plugin_id: plugin_id.into(),
+                    action_id: "run".into(),
+                    field: "choice".into(),
+                },
+                settings.clone(),
+                None,
+                String::new(),
+            );
+        }
+        let requests = state.take_requests();
+        assert_eq!(requests.len(), 2);
+        assert_ne!(state.active["first"], state.active["second"]);
+        for request in requests {
+            let plugin_id = match &request.target {
+                OptionsTarget::Plugin { plugin_id, .. } => plugin_id.clone(),
+                OptionsTarget::Integration { .. } => unreachable!(),
+            };
+            state.finish(
+                &request.request_id,
+                vec![Choice::new(&plugin_id, "Result")],
+                None,
+            );
+        }
+        assert_eq!(
+            state.entries[&state.active["first"]].choices[0].value,
+            "plugin-a"
+        );
+        assert_eq!(
+            state.entries[&state.active["second"]].choices[0].value,
+            "plugin-b"
+        );
+    }
+
+    #[test]
+    fn stale_target_response_is_ignored_after_scope_changes() {
+        let mut state = OptionsUiState::default();
+        state.ensure_request(
+            "same-scope",
+            OptionsTarget::Plugin {
+                plugin_id: "plugin-a".into(),
+                action_id: "run".into(),
+                field: "choice".into(),
+            },
+            Value::Null,
+            None,
+            String::new(),
+        );
+        let stale = state.take_requests().pop().unwrap();
+        state.ensure_request(
+            "same-scope",
+            OptionsTarget::Plugin {
+                plugin_id: "plugin-b".into(),
+                action_id: "run".into(),
+                field: "choice".into(),
+            },
+            Value::Null,
+            None,
+            String::new(),
+        );
+        let current = state.take_requests().pop().unwrap();
+        state.finish(&stale.request_id, vec![Choice::new("stale", "Stale")], None);
+        state.finish(
+            &current.request_id,
+            vec![Choice::new("current", "Current")],
+            None,
+        );
+        let current_entry = &state.entries[&state.active["same-scope"]];
+        assert_eq!(current_entry.choices[0].value, "current");
+    }
+
+    #[test]
+    fn plugin_invalidation_cancels_requests_and_ignores_old_results() {
+        let mut state = OptionsUiState::default();
+        state.ensure_request(
+            "plugin",
+            OptionsTarget::Plugin {
+                plugin_id: "sample".into(),
+                action_id: "echo".into(),
+                field: "choice".into(),
+            },
+            Value::Null,
+            None,
+            String::new(),
+        );
+        let request = state.take_requests().pop().unwrap();
+        state.invalidate_plugin_requests("plugin reloaded");
+        state.finish(
+            &request.request_id,
+            vec![Choice::new("stale", "Stale")],
+            None,
+        );
+        let entry = &state.entries[&state.active["plugin"]];
+        assert!(entry.pending_request.is_none());
+        assert!(entry.choices.is_empty());
+        assert_eq!(entry.error.as_deref(), Some("plugin reloaded"));
     }
 }

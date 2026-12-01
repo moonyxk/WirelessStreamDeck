@@ -48,6 +48,13 @@ Developer-App-IDs (Spotify, Twitch, Discord) kommen aus Build-Variablen bzw. las
   JSON-Editor bleibt bewusst direkt und prüft gültiges JSON.
 - Installation und Ausführung sind nur beim Host möglich. Plugin-Aktionen sind
   immer 🔒.
+- Freigegebene User erhalten vom Host nur ein serialisierbares Katalog-DTO mit
+  Plugin-/Aktionsnamen, Version, Capabilities und Settings-Schema. Dadurch
+  funktionieren Plugin-Auswahl und schemabasierte Felder auch in einem
+  Remote-Editor, ohne Manifest-, Storage- oder Grant-Interna zu übertragen.
+  Der dynamische Options-Cache bindet Ergebnisse an Ziel, Schema und aktuelle
+  Einstellungen; alte Antworten werden nach Zielwechsel oder Plugin-Reload
+  verworfen.
 - Vollständige API, Grenzen und das ausführbare Beispiel stehen in
   [plugin-api.md](./plugin-api.md).
 

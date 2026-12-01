@@ -29,6 +29,7 @@ Jede Broadcast-Nachricht (Event `msg`) hat diese Form:
 | `Welcome` | Host → Gerät | Zugewiesene Rechte/Stufe, Config-Revision |
 | `Reject` | Host → Gerät | Grund (zweiter Host, gesperrt, falsche Version …) |
 | `Kick` | Host → Gerät | – |
+| `PluginCatalog` | Host → User | Plugin-/Aktions-IDs, Namen, Version, Capabilities und JSON-Schemata für den Editor |
 
 ### Konfiguration
 | Nachricht | Richtung | Inhalt |
@@ -86,9 +87,23 @@ OBS-Szenen. `target` ist eines von:
   (z. B. die Szene), in Antworten stehen ausschließlich IDs/Namen.
 - Dynamische Plugin-Listen (`OptionsTarget::Plugin`) werden beim Host als
   `options(action_id, field, settings_json, query)` in der WIT-0.2-Komponente
-  aufgerufen. GUI- und Headless-Host verwenden denselben Resultatpfad;
+  aufgerufen. Vorher muss Plugin und Aktion lokal installiert bzw. bereits in
+  der Host-Konfiguration vorhanden sein, und das Feld muss im Schema mit
+  `"x-wsd-options": "dynamic"` markiert sein. Der Host bildet aus genau den
+  angefragten `settings` denselben `plugin:sha256:…`-Scope wie für die
+  Ausführung. Nur permanente oder zeitlich begrenzte Grants erlauben den
+  Worker-Aufruf; fehlende/abgelaufene Freigaben liefern einen Fehler und
+  erzeugen höchstens einen normalen Rechte-Dialog. Einmal-Freigaben werden
+  dafür nicht verbraucht. GUI- und Headless-Host verwenden denselben
+  Resultatpfad;
   WIT-0.1-Komponenten melden dafür „requires wsd:plugin@0.2.0“.
   Statische Plugin-Enums funktionieren weiterhin als Auswahlfelder.
+- Der Host schickt den Plugin-Katalog direkt nach `Welcome` und nach jedem
+  Plugin-Reload ausschließlich an freigegebene User/Admins, niemals an
+  Clients. Die Übertragung enthält weder Storage-Inhalte noch Grants oder
+  Host-Dateipfade. Große Kataloge werden wie Config-Snapshots in
+  SHA-256-geschützten 24-KiB-Chunks übertragen; der Empfänger übernimmt den
+  Katalog erst nach vollständiger Rekonstruktion.
 
 ## Live-Sync / Last-Write-Wins
 - Jede Taste, jeder Drehregler, jede Seite und jedes Profil trägt `Rev { rev, updated_at, updated_by }`.

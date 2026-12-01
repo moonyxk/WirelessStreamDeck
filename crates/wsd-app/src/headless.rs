@@ -24,6 +24,10 @@ use wsd_net::{
     apply_config_changes, sign_acl_entry,
 };
 
+use crate::app::{
+    authorize_durable_option_scopes, plugin_options_permission_can_be_requested,
+    plugin_options_permission_error, plugin_options_scopes, remote_plugin_catalog,
+};
 use crate::network::{NetworkUpdate, NetworkWorker};
 use crate::settings::{AppPaths, AppRole, AppSettings, ThemePreference};
 use crate::theme::{Palette, Tone};
@@ -1193,6 +1197,16 @@ fn handle_message(
                         config_revision: state.revision,
                     },
                 );
+                if peer_role == wsd_net::Role::User {
+                    send_message(
+                        network,
+                        &from,
+                        Message::PluginCatalog {
+                            revision: 1,
+                            plugins: remote_plugin_catalog(plugin_worker),
+                        },
+                    );
+                }
                 log::info!("headless host paired {device_name}");
             }
         }
@@ -1209,6 +1223,7 @@ fn handle_message(
             query,
         } if role == AppRole::Host => {
             handle_headless_options_request(
+                paths,
                 state,
                 network,
                 integration_worker,
@@ -2030,6 +2045,7 @@ fn handle_integration_event(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_headless_options_request(
+    paths: &AppPaths,
     state: &mut HeadlessState,
     network: Option<&NetworkWorker>,
     integration_worker: Option<&IntegrationWorker>,
@@ -2090,10 +2106,70 @@ fn handle_headless_options_request(
             action_id,
             field,
         } => {
-            let error = plugin_worker
-                .ok_or_else(|| "plugin worker unavailable".to_owned())
-                .and_then(|worker| {
-                    worker.list_options(PluginOptionsJob {
+            let authorization = (|| {
+                let worker = plugin_worker.ok_or_else(|| "plugin worker unavailable".to_owned())?;
+                plugin_options_scopes(
+                    &state.config,
+                    worker.descriptors(),
+                    &plugin_id,
+                    &action_id,
+                    &field,
+                    &settings,
+                )
+            })();
+            let scopes = match authorization {
+                Ok(scopes) => scopes,
+                Err(error) => {
+                    send_message(
+                        network,
+                        &requester,
+                        Message::OptionsResponse {
+                            request_id,
+                            choices: Vec::new(),
+                            error: Some(error),
+                        },
+                    );
+                    return;
+                }
+            };
+            if let Err((scope, status)) =
+                authorize_durable_option_scopes(&state.config.acl, &requester, &scopes)
+            {
+                if status == PermissionStatus::Expired {
+                    send_message(
+                        network,
+                        &requester,
+                        Message::PermissionExpired {
+                            scope: scope.clone(),
+                        },
+                    );
+                }
+                let error = plugin_options_permission_error(&status);
+                let detail = if plugin_options_permission_can_be_requested(&status) {
+                    match queue_headless_permission(paths, state, network, &requester, scopes, None)
+                    {
+                        Some(permission_id) => {
+                            format!("{error} ({permission_id})")
+                        }
+                        None => format!("{error}; no administrator is online"),
+                    }
+                } else {
+                    error.to_owned()
+                };
+                send_message(
+                    network,
+                    &requester,
+                    Message::OptionsResponse {
+                        request_id,
+                        choices: Vec::new(),
+                        error: Some(detail),
+                    },
+                );
+                return;
+            }
+            let error = plugin_worker.and_then(|worker| {
+                worker
+                    .list_options(PluginOptionsJob {
                         request_id: request_id.clone(),
                         requester: requester.clone(),
                         plugin_id,
@@ -2102,8 +2178,8 @@ fn handle_headless_options_request(
                         settings,
                         query,
                     })
-                })
-                .err();
+                    .err()
+            });
             if let Some(error) = error {
                 send_message(
                     network,
@@ -3322,6 +3398,150 @@ mod tests {
         }
         assert!(!allow_headless_option_request(&mut state, "user"));
         assert!(allow_headless_option_request(&mut state, "another-user"));
+    }
+
+    #[test]
+    fn headless_host_authorizes_plugin_options_before_calling_the_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        let sample = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample");
+        let package = temp.path().join("sample-headless-options.wsd");
+        wsd_plugin_format::package_directory(&sample, &package, None).unwrap();
+        wsd_actions::PluginManager::install_package(&package, &paths.plugins_dir()).unwrap();
+        let plugin_worker = PluginWorker::new(paths.plugins_dir()).unwrap();
+        let mut state = HeadlessState::load(&paths, AppRole::Host);
+        state
+            .config
+            .active_profile_mut()
+            .unwrap()
+            .pages
+            .first_mut()
+            .unwrap()
+            .keys
+            .insert(
+                0,
+                wsd_core::Key {
+                    action: Action::Plugin {
+                        plugin_id: "sample".into(),
+                        action_id: "echo".into(),
+                        settings: serde_json::json!({}),
+                    },
+                    ..wsd_core::Key::default()
+                },
+            );
+        let settings = serde_json::json!({"choice": "alpha"});
+        let target = OptionsTarget::Plugin {
+            plugin_id: "sample".into(),
+            action_id: "echo".into(),
+            field: "choice".into(),
+        };
+        let scope = sensitive_scopes(&Action::Plugin {
+            plugin_id: "sample".into(),
+            action_id: "echo".into(),
+            settings: settings.clone(),
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+
+        handle_headless_options_request(
+            &paths,
+            &mut state,
+            None,
+            None,
+            Some(&plugin_worker),
+            "client".into(),
+            "client".into(),
+            target.clone(),
+            settings.clone(),
+            String::new(),
+        );
+
+        state.trusted_users.insert("user".into());
+        state.config.acl.entries = vec![AclEntry {
+            device: DeviceId::from("user"),
+            scope: scope.clone(),
+            grant: AclGrant::Denied,
+            expires_at: None,
+            granted_by: DeviceId::from("host"),
+            signature: "unused".into(),
+        }];
+        handle_headless_options_request(
+            &paths,
+            &mut state,
+            None,
+            None,
+            Some(&plugin_worker),
+            "user".into(),
+            "denied".into(),
+            target.clone(),
+            settings.clone(),
+            String::new(),
+        );
+        assert!(plugin_worker.poll_options().is_empty());
+
+        state.config.acl.entries.clear();
+        for (request_id, plugin_id, action_id) in [
+            ("unknown-plugin", "missing", "echo"),
+            ("unknown-action", "sample", "missing"),
+        ] {
+            handle_headless_options_request(
+                &paths,
+                &mut state,
+                None,
+                None,
+                Some(&plugin_worker),
+                "user".into(),
+                request_id.into(),
+                OptionsTarget::Plugin {
+                    plugin_id: plugin_id.into(),
+                    action_id: action_id.into(),
+                    field: "choice".into(),
+                },
+                settings.clone(),
+                String::new(),
+            );
+        }
+        assert!(plugin_worker.poll_options().is_empty());
+
+        state.pending_permissions.clear();
+        state.config.acl.entries = vec![AclEntry {
+            device: DeviceId::from("user"),
+            scope,
+            grant: AclGrant::Permanent,
+            expires_at: None,
+            granted_by: DeviceId::from("host"),
+            signature: "unused".into(),
+        }];
+        handle_headless_options_request(
+            &paths,
+            &mut state,
+            None,
+            None,
+            Some(&plugin_worker),
+            "user".into(),
+            "allowed".into(),
+            target,
+            settings,
+            "al".into(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut finished = plugin_worker.poll_options();
+            if let Some(finished) = finished.pop() {
+                assert_eq!(finished.request_id, "allowed");
+                assert_eq!(
+                    finished.result.unwrap(),
+                    vec![wsd_net::Choice::new("alpha", "Alpha")]
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "plugin options did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
