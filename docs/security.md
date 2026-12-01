@@ -66,6 +66,17 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   zur Laufzeit; Wildcards, Ports in `net:<host>`, Prozess-/FS-Imports und
   unbekannte Capabilities werden abgelehnt. Komponenten der alten WIT 0.1
   laufen weiter, erhalten aber keine Host-Imports.
+- Die PowerPoint-Bridge wird nur in GUI- und Headless-Hosts registriert und
+  bleibt an `app-bridge:powerpoint` sowie die gespeicherte Plugin-Freigabe
+  gebunden. Sie verbindet sich nur mit einer bereits laufenden PowerPoint-
+  Instanz, startet nie unbemerkt eine unsichtbare Instanz und validiert jede
+  Methode und jedes Feld. Argumente und Foliennummern werden strikt geprüft;
+  Office-Fehler werden auf kurze Meldungen ohne COM-/AppleScript-Details
+  reduziert.
+- COM läuft auf einem dedizierten STA-Thread mit begrenzter Retry-/Wartezeit.
+  macOS übergibt keine Plugin-Zeichenkette an `osascript`: nur feste Skripte
+  und validierte Dezimalzahlen werden ausgeführt, mit 10-s-Timeout und
+  Prozessgruppen-Bereinigung. Automation ohne Berechtigung wird abgewiesen.
 - Netzwerkzugriffe folgen keinem Redirect, enthalten weder URL-Credentials
   noch explizite Ports und sind auf den exakt freigegebenen Host, 30 s und
   1 MiB begrenzt. Plugin-Speicher ist pro ID auf 64 KiB beschränkt. Eingaben

@@ -1415,7 +1415,7 @@ impl WirelessStreamDeckApp {
     pub(super) fn editor_lists(&self) -> EditorLists {
         let plugins = match self.settings.role {
             Some(super::super::settings::AppRole::Host) => {
-                super::remote_plugin_catalog(self.plugin_worker.as_ref())
+                super::remote_plugin_catalog(self.plugin_worker.as_deref())
             }
             Some(super::super::settings::AppRole::User) => self.remote_plugin_descriptors.clone(),
             Some(super::super::settings::AppRole::Client) | None => Vec::new(),

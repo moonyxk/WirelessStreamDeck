@@ -153,7 +153,8 @@ Die übrigen Paketmanager-Artefakte behalten ihre etablierte Benennung:
   `io.github.moonyxk.WirelessStreamDeck.plugin` und das `.wsd`-Dokument. Das
   Bundle enthält den LaunchAgent
   `io.github.moonyxk.WirelessStreamDeck.autostart.plist` für versteckten
-  Login-Start.
+  Login-Start. `NSAppleEventsUsageDescription` erklärt die ausschließlich
+  auf ausdrückliche Plugin-Aktionen beschränkte PowerPoint-Automation.
 - **Code-Signierung:** macOS und Windows bleiben zurzeit unsigniert.
 
 ## Update-Prüfung

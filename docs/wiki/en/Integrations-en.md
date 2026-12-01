@@ -11,6 +11,9 @@ Connect integrations in the [[Settings|Settings-en]] under **Integrations**. The
 | **Twitch** | Chat/stream actions |
 | **Discord** | Mute microphone and sound |
 
+Official plugins add further approval-gated integrations: [[PowerPoint|PowerPoint-en]]
+controls presentations, slide status, screen and pen.
+
 **OBS:** In OBS enable the server under *Tools → WebSocket Server Settings* and enter address, port and password in the app.
 
 Credentials stay encrypted in the integration vault on this computer and are

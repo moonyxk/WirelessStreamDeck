@@ -19,9 +19,9 @@ use wsd_actions::integrations::OptionsJob;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationEvent,
     IntegrationFinished, IntegrationJob, IntegrationProvider, IntegrationWorker, ObsCredentials,
-    PermissionStatus, PluginDescriptor, PluginFinished, PluginJob, PluginManager, PluginOptionsJob,
-    PluginStatusFinished, PluginStatusJob, PluginWorker, change_scopes, consume_once,
-    permission_status, remove_expired, sensitive_scopes,
+    PermissionStatus, PluginDescriptor, PluginFinished, PluginHost, PluginJob, PluginManager,
+    PluginOptionsJob, PluginStatusFinished, PluginStatusJob, PluginWorker, change_scopes,
+    consume_once, permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     Acl, AclEntry, AclGrant, Action, ActionStep, AssetReference, Config, ConfigStore,
@@ -343,7 +343,7 @@ pub struct WirelessStreamDeckApp {
     discord_client_secret: String,
     next_integration_refresh: Instant,
     live_integration_status: Option<String>,
-    plugin_worker: Option<PluginWorker>,
+    plugin_worker: Option<PluginHost>,
     plugin_catalog_revision: u64,
     remote_plugin_descriptors: Vec<RemotePluginDescriptor>,
     remote_plugin_catalog_revision: u64,
@@ -454,7 +454,7 @@ impl WirelessStreamDeckApp {
         };
         let (obs_host, obs_port) = saved_obs_endpoint(integration_worker.as_ref());
         let (plugin_worker, plugin_error) = match startup.settings.role {
-            Some(AppRole::Host) => match PluginWorker::new(startup.paths.plugins_dir()) {
+            Some(AppRole::Host) => match PluginHost::new(startup.paths.plugins_dir()) {
                 Ok(worker) => (Some(worker), None),
                 Err(error) => (None, Some(error)),
             },
@@ -741,7 +741,7 @@ impl WirelessStreamDeckApp {
         if self.settings.role != Some(AppRole::Host) {
             return;
         }
-        match PluginWorker::new(self.paths.plugins_dir()) {
+        match PluginHost::new(self.paths.plugins_dir()) {
             Ok(worker) => self.plugin_worker = Some(worker),
             Err(error) => self.plugin_error = Some(error),
         }
@@ -791,7 +791,7 @@ impl WirelessStreamDeckApp {
             device_id,
             Message::PluginCatalog {
                 revision: self.plugin_catalog_revision,
-                plugins: remote_plugin_catalog(self.plugin_worker.as_ref()),
+                plugins: remote_plugin_catalog(self.plugin_worker.as_deref()),
             },
         );
     }
@@ -3675,7 +3675,7 @@ impl WirelessStreamDeckApp {
         }
         let plugin_results = self
             .plugin_worker
-            .as_ref()
+            .as_deref()
             .map(PluginWorker::poll)
             .unwrap_or_default();
         for finished in plugin_results {
@@ -3683,7 +3683,7 @@ impl WirelessStreamDeckApp {
         }
         let plugin_options = self
             .plugin_worker
-            .as_ref()
+            .as_deref()
             .map(PluginWorker::poll_options)
             .unwrap_or_default();
         for finished in plugin_options {
@@ -3711,7 +3711,7 @@ impl WirelessStreamDeckApp {
         self.poll_plugin_status();
         let plugin_status = self
             .plugin_worker
-            .as_ref()
+            .as_deref()
             .map(PluginWorker::poll_status)
             .unwrap_or_default();
         for finished in plugin_status {
@@ -6054,7 +6054,7 @@ mod tests {
         loop {
             let mut finished = app
                 .plugin_worker
-                .as_ref()
+                .as_deref()
                 .map(PluginWorker::poll_options)
                 .unwrap_or_default();
             if let Some(finished) = finished.pop() {
@@ -6358,7 +6358,7 @@ mod tests {
         loop {
             let finished = app
                 .plugin_worker
-                .as_ref()
+                .as_deref()
                 .map(PluginWorker::poll_status)
                 .unwrap_or_default();
             if let Some(finished) = finished.into_iter().next() {
@@ -6415,7 +6415,7 @@ mod tests {
         for _ in 0..500 {
             finished = app
                 .plugin_worker
-                .as_ref()
+                .as_deref()
                 .map(PluginWorker::poll)
                 .unwrap_or_default();
             if !finished.is_empty() {

@@ -33,7 +33,7 @@ crates/
   wsd-core/                  # Datenmodell, Protokoll-Typen, Krypto, Rechte/ACL, LWW-Merge
   wsd-deck/                  # Hardware + virtuelles Deck, Rendering
   wsd-net/                   # Supabase Realtime/REST, Pairing, Presence, Sync
-  wsd-actions/               # Aktions-Executor, Integrationen, Plugin-Host
+  wsd-actions/               # Aktions-Executor, Integrationen, Plugin-Host, App-Bridges
   wsd-app/                   # Binary `wireless-stream-deck`: GUI, Headless, TUI
   wsd-plugin-format/         # sicheres ZIP-/Signaturformat für .wsd
   wsd-plugin/                # Binary `wsd-plugin`: Build-/Paket-CLI
@@ -60,7 +60,7 @@ docs/                        # diese Dokumentation
 | `wsd-core` | serde, serde_json, uuid, time, chacha20poly1305, argon2, ed25519-dalek | Modell, Protokoll, Krypto, ACL, Merge – **ohne** I/O, voll testbar |
 | `wsd-deck` | elgato-streamdeck, hidapi, image, gif, resvg (Lucide-SVG), ab_glyph | `DeckDevice`-Trait, Hotplug, Rendering |
 | `wsd-net` | tokio, tokio-tungstenite, reqwest (rustls), serde_json | Realtime-Channel, REST, Pairing, Reconnect |
-| `wsd-actions` | enigo (Eingaben), open, obws (OBS), reqwest, wasmtime | Aktionen + Integrationen + Plugins |
+| `wsd-actions` | enigo (Eingaben), open, obws (OBS), reqwest, wasmtime, Windows-COM/`osascript` | Aktionen + Integrationen + Plugins |
 | `wsd-app` | eframe/egui, ratatui/crossterm, fastframe-*, clap, reqwest, notify-rust | GUI, Headless-/TUI-Client, Update/Autostart, Verknüpfung aller Crates |
 | `wsd-plugin-format` | zip, ed25519-dalek, sha2, serde/toml | ZIP-Leser/Schreiber, Hash- und Signaturprüfung für `.wsd` |
 | `wsd-plugin` | clap, wsd-plugin-format | eigenständige Build-/Paket-/Signatur-CLI für Plugin-Autoren |
@@ -71,6 +71,12 @@ docs/                        # diese Dokumentation
 - `wsd-actions` kapselt den M5-Host-Worker, sichere Action-/Process-Schnittstellen
   und M4-Berechtigungsscopes. Ergebnisse laufen über `std::sync::mpsc` zurück
   in egui bzw. das Headless-Event-Modell.
+- GUI- und Headless-Host erstellen zusammen mit `PluginWorker` einen
+  `PluginHost`. Er hält den `BridgeHandle` der registrierten PowerPoint-Bridge
+  bis zum Shutdown/Reload am Leben. Die Bridge läuft außerhalb des
+  Wasmtime-Threads: Windows verwendet einen einzelnen COM-STA-Worker mit
+  `IMessageFilter`, macOS feste zeitbegrenzte `osascript`-Prozesse. Client/User
+  registrieren keine App-Bridges.
 - **Headless** (`--headless` oder automatisch ohne Display): kein eframe, nur Backend + Deck-UI (Status/Pairing auf den Tasten).
 - **TUI** (`tui`): Client-only ratatui-Event-Loop. Netzwerkzustand und
   Protokolltypen werden mit GUI/Headless geteilt; `gui` und `hardware` sind

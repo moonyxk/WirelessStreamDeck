@@ -11,6 +11,9 @@ Integrationen verbindest du in den [[Einstellungen]] unter **Integrationen**. De
 | **Twitch** | Chat-/Stream-Aktionen |
 | **Discord** | Mikrofon und Ton stumm schalten |
 
+Offizielle Plugins stellen weitere, freigabepflichtige Integrationen bereit:
+[[PowerPoint]] steuert Präsentationen, Folienstatus, Bildschirm und Stift.
+
 **OBS:** In OBS unter *Werkzeuge → WebSocket-Servereinstellungen* den Server aktivieren und Adresse, Port und Passwort in der App eintragen.
 
 Zugangsdaten bleiben verschlüsselt auf diesem Computer im Integrations-Vault

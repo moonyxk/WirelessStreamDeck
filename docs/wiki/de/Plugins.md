@@ -80,5 +80,10 @@ WIT 0.2 unterstützt außerdem dynamische Listen (`options`) und Live-Status
 für sichtbare Plugin-Aktionen. Ältere WIT-0.1-Plugins bleiben weiterhin
 ladbar. Die Galerie ist mit
 [#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) umgesetzt.
-Konkrete offizielle Plugins wie PowerPoint folgen separat in
-[#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12).
+
+## Offizielles PowerPoint-Plugin
+
+[[PowerPoint]] nutzt die Host-Bridge `app-bridge:powerpoint`, unterstützt
+Windows und macOS und startet PowerPoint nie selbst. Einrichtung,
+Automation-Berechtigung und bekannte Laser-/Goto-Grenzen stehen auf der
+eigenen Seite. Das Plugin wird im externen Repository separat veröffentlicht.

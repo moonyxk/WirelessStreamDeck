@@ -22,6 +22,8 @@
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Wireless Stream Deck automates the active Microsoft PowerPoint presentation when a PowerPoint plugin action is approved and executed.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

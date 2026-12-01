@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock, mpsc};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,9 @@ use wsd_net::{Choice, limit_choices};
 pub use wsd_plugin_format::{
     PackageInfo, PluginAction, PluginCapability, PluginManifest, SignatureStatus, VerifiedPackage,
 };
+
+use crate::bridges::powerpoint::powerpoint_bridge_registry;
+pub use crate::bridges::{AppBridge, BridgeHandle, BridgeRegistry};
 
 mod bindings_v1 {
     wasmtime::component::bindgen!({
@@ -178,60 +181,6 @@ impl WasiView for PluginState {
             ctx: &mut self.wasi,
             table: &mut self.table,
         }
-    }
-}
-
-pub trait AppBridge: Send + Sync {
-    fn call(&self, method: &str, args_json: &str) -> Result<String, String>;
-}
-
-#[derive(Clone, Default)]
-pub struct BridgeRegistry {
-    bridges: Arc<RwLock<BTreeMap<String, Arc<dyn AppBridge>>>>,
-}
-
-impl BridgeRegistry {
-    #[must_use]
-    pub fn register(
-        &self,
-        name: impl Into<String>,
-        bridge: impl AppBridge + 'static,
-    ) -> BridgeHandle {
-        let name = name.into();
-        self.bridges
-            .write()
-            .expect("bridge registry lock is not poisoned")
-            .insert(name.clone(), Arc::new(bridge));
-        BridgeHandle {
-            registry: self.clone(),
-            name,
-        }
-    }
-
-    fn call(&self, name: &str, method: &str, args_json: &str) -> Result<String, String> {
-        let bridge = self
-            .bridges
-            .read()
-            .expect("bridge registry lock is not poisoned")
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("application bridge {name:?} is unsupported"))?;
-        bridge.call(method, args_json)
-    }
-}
-
-pub struct BridgeHandle {
-    registry: BridgeRegistry,
-    name: String,
-}
-
-impl Drop for BridgeHandle {
-    fn drop(&mut self) {
-        self.registry
-            .bridges
-            .write()
-            .expect("bridge registry lock is not poisoned")
-            .remove(&self.name);
     }
 }
 
@@ -1284,6 +1233,42 @@ pub struct PluginWorker {
     thread: Option<JoinHandle<()>>,
     descriptors: Vec<PluginDescriptor>,
     rejected: Vec<String>,
+}
+
+pub struct PluginHost {
+    worker: PluginWorker,
+    _bridge_handle: BridgeHandle,
+}
+
+impl PluginHost {
+    pub fn new(directory: PathBuf) -> Result<Self, String> {
+        let (bridges, bridge_handle) = powerpoint_bridge_registry()?;
+        let worker = PluginWorker::new_with_bridges(directory, bridges)?;
+        Ok(Self {
+            worker,
+            _bridge_handle: bridge_handle,
+        })
+    }
+}
+
+impl std::ops::Deref for PluginHost {
+    type Target = PluginWorker;
+
+    fn deref(&self) -> &Self::Target {
+        &self.worker
+    }
+}
+
+impl std::ops::DerefMut for PluginHost {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.worker
+    }
+}
+
+impl Drop for PluginHost {
+    fn drop(&mut self) {
+        let _ = self.worker.shutdown();
+    }
 }
 
 impl PluginWorker {
@@ -3820,6 +3805,39 @@ settings_schema = {}
             .call("example".into(), "status".into(), "{}".into())
             .unwrap_err();
         assert!(error.contains("unsupported"));
+    }
+
+    #[test]
+    fn granted_bridge_call_reaches_registered_implementation() {
+        use bindings_v2::wsd::plugin::host_bridge::Host as _;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let mut state = plugin_state(
+            temporary.path(),
+            BTreeSet::from([PluginCapability::AppBridge {
+                name: "powerpoint".into(),
+            }]),
+        );
+        let registry = BridgeRegistry::default();
+        let _handle = registry.register(
+            "powerpoint",
+            crate::bridges::powerpoint::mock::MockPowerPointBridge::new(4),
+        );
+        state.bridges = registry;
+
+        let state_json = state
+            .call("powerpoint".into(), "state".into(), "{}".into())
+            .unwrap();
+        assert_eq!(state_json, r#"{"running":false,"slide":0,"total":0}"#);
+        state
+            .call("powerpoint".into(), "start".into(), r#"{"from":3}"#.into())
+            .unwrap();
+        assert_eq!(
+            state
+                .call("powerpoint".into(), "state".into(), "{}".into())
+                .unwrap(),
+            r#"{"running":true,"slide":3,"total":4}"#
+        );
     }
 
     #[test]

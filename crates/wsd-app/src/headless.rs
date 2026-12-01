@@ -7,9 +7,9 @@ use wsd_actions::integrations::OptionsJob;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
     IntegrationEvent, IntegrationJob, IntegrationProvider, IntegrationVault, IntegrationWorker,
-    PermissionStatus, PluginFinished, PluginJob, PluginOptionsJob, PluginStatusFinished,
-    PluginStatusJob, PluginWorker, change_scopes, consume_once, permission_status, remove_expired,
-    sensitive_scopes,
+    PermissionStatus, PluginFinished, PluginHost, PluginJob, PluginOptionsJob,
+    PluginStatusFinished, PluginStatusJob, PluginWorker, change_scopes, consume_once,
+    permission_status, remove_expired, sensitive_scopes,
 };
 use wsd_core::{
     AclEntry, AclGrant, Action, AssetReference, Config, ConfigStore, ConfigStoreError, DeviceId,
@@ -330,7 +330,7 @@ pub fn run_headless(
     };
     let plugin_worker = match settings.role {
         Some(AppRole::Host) => {
-            let worker = PluginWorker::new(paths.plugins_dir()).map_err(std::io::Error::other)?;
+            let worker = PluginHost::new(paths.plugins_dir()).map_err(std::io::Error::other)?;
             for rejected in worker.rejected() {
                 log::warn!("plugin not loaded: {rejected}");
             }
@@ -441,7 +441,7 @@ pub fn run_headless(
                 settings.role.unwrap_or_default(),
                 &action_worker,
                 integration_worker.as_ref(),
-                plugin_worker.as_ref(),
+                plugin_worker.as_deref(),
             );
             if settings.role == Some(AppRole::Host)
                 && !pair_code_requested
@@ -479,7 +479,7 @@ pub fn run_headless(
                 network.as_ref(),
                 &local_device_id,
                 integration_worker.as_ref(),
-                plugin_worker.as_ref(),
+                plugin_worker.as_deref(),
                 finished,
             );
         }
@@ -491,7 +491,7 @@ pub fn run_headless(
             handle_integration_event(paths, &mut state, network.as_ref(), &local_device_id, event);
         }
         let plugin_results = plugin_worker
-            .as_ref()
+            .as_deref()
             .map(PluginWorker::poll)
             .unwrap_or_default();
         for finished in plugin_results {
@@ -504,7 +504,7 @@ pub fn run_headless(
             );
         }
         let plugin_options = plugin_worker
-            .as_ref()
+            .as_deref()
             .map(PluginWorker::poll_options)
             .unwrap_or_default();
         for finished in plugin_options {
@@ -522,16 +522,16 @@ pub fn run_headless(
                 },
             );
         }
-        poll_headless_plugin_status(&mut state, plugin_worker.as_ref());
+        poll_headless_plugin_status(&mut state, plugin_worker.as_deref());
         let plugin_status = plugin_worker
-            .as_ref()
+            .as_deref()
             .map(PluginWorker::poll_status)
             .unwrap_or_default();
         for finished in plugin_status {
             handle_headless_plugin_status_finished(
                 &mut state,
                 network.as_ref(),
-                plugin_worker.as_ref(),
+                plugin_worker.as_deref(),
                 finished,
             );
         }

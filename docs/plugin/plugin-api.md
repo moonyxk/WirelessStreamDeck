@@ -267,9 +267,49 @@ Leeres Array und allein `"none"` sind identisch.
   zurückgesetzt. Dateigröße inklusive JSON höchstens 64 KiB.
 - `host-bridge.call` prüft `app-bridge:<name>` und leitet an die
   `BridgeRegistry` weiter. Nicht registrierte Bridges antworten als
-  `unsupported`; #11 registriert selbst noch keine plattformspezifische App.
+  `unsupported`. GUI- und Headless-Hosts registrieren PowerPoint mit der
+  Capability `app-bridge:powerpoint`; Client- und User-Rollen starten keinen
+  Plugin-Worker.
 - Wasmtime erhält weiterhin keine WASI-Preopens. Prozess- und eigener
   Dateisystemzugriff bleiben unmöglich.
+
+### PowerPoint-App-Bridge
+
+Der Host exponiert ausschließlich die Bridge `powerpoint`. Das Plugin sendet
+den JSON-String `args-json` an eine dieser Methoden:
+
+| Methode | Argumente (strict JSON) | Ergebnis |
+|---|---|---|
+| `state` | `{}` | `{"running":bool,"slide":u32,"total":u32}` |
+| `start` | `{}` oder `{"from":positive_integer}` | `{"ok":true}` |
+| `end` | `{}` | `{"ok":true}` |
+| `next` / `previous` | `{}` | `{"ok":true}` |
+| `goto` | `{"n":positive_integer}` | `{"ok":true}` |
+| `screen` | `{"mode":"normal\|black\|white"}` | `{"ok":true}` |
+| `pointer` | `{"mode":"arrow\|pen\|laser"}` | `{"ok":true}` |
+
+Unbekannte Methoden, Felder, Typen, `null`, 0 und Foliennummern über 100000
+werden abgewiesen. Bei `state` ist das gestoppte Ergebnis exakt
+`{"running":false,"slide":0,"total":0}`. Ohne laufendes PowerPoint liefert die
+Methode einen Fehler statt PowerPoint zu starten. Der Timer gehört zum Plugin
+und wird über dessen `storage` gespeichert; Office ist nur die Quelle für
+Präsentationszustand und Navigation.
+
+`start` ist idempotent. Läuft bereits eine Show, wird ohne `from` nichts
+geändert, andernfalls springt die Bridge zur gewünschten Folie. Windows
+verwendet dafür eine vorhandene COM-Instanz in einem eigenen STA-Thread;
+macOS ruft ausschließlich feste `osascript`-Skripte mit numerischen
+Kommandozeilenargumenten auf (ca. 10 s). Beide Pfade sind zeitbegrenzt, und COM wartet bei
+Busy-Fehlern nur kurz und begrenzt.
+
+Windows setzt Laser über die separate Bool-Eigenschaft
+`LaserPointerEnabled`; der Wert wird nie als `PointerType` interpretiert.
+Unter macOS ist der Laserpointer nicht per PowerPoint-Wörterbuch skriptbar und
+liefert den klaren Fehler `laser pointer control is not scriptable on macOS`.
+Für `goto` und `start.from` wechselt macOS nach dem Start nur mit einer durch
+die Folienanzahl begrenzten Vor-/Zurück-Schleife; erreicht die Show die Folie
+nicht, wird kein Tastatur- oder Accessibility-Fallback ausgelöst. Linux
+antwortet bei allen Methoden mit `unsupported`.
 
 | Grenze | Wert |
 |---|---:|
@@ -285,6 +325,7 @@ Leeres Array und allein `"none"` sind identisch.
 | Netzwerk-Anfrage / -Antwort | 1 MiB |
 | Plugin-Speicher | 64 KiB pro Plugin |
 | Tastaturtext / Shortcut | 64 KiB |
+| PowerPoint-Bridge-Argumente | 8 KiB |
 | Statusintervall | mindestens 500 ms |
 | Dynamische Optionen | 200 Einträge / 24 KiB, gleiche Protokollgrenze |
 

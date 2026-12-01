@@ -1,7 +1,8 @@
 # Plan: PowerPoint-Plugin (#12)
 
 - Issue: [#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12) – Sub-Issue von [#11](11-premade-plugins.md)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: Host-Bridge und externes Plugin umgesetzt (2026-12-01); Live-Abnahme
+  Windows/macOS noch offen
 
 ## Ziel
 Präsentationen in PowerPoint vom Stream Deck steuern, mit Folien-Nr. und Timer live auf der Taste.
@@ -16,7 +17,7 @@ Präsentationen in PowerPoint vom Stream Deck steuern, mit Folien-Nr. und Timer 
 ## Architektur
 ```
 Hauptrepo  crates/wsd-actions/src/bridges/
-             ├─ mod.rs          trait Bridge { call(method, args) -> Result<Value> }, Registry
+             ├─ mod.rs          trait AppBridge { call(method, args_json) -> Result<String, String> }, Registry
              └─ powerpoint/
                   ├─ windows.rs COM late binding (GetActiveObject "PowerPoint.Application"), eigener STA-Thread
                   ├─ macos.rs   osascript (Microsoft PowerPoint AppleScript)
@@ -25,13 +26,13 @@ wsd-plugins  plugins/powerpoint/   WASM, capabilities = ["app-bridge:powerpoint"
 ```
 
 ## Bridge-Methoden
-| Methode | Windows (COM, Vermutung) | macOS (AppleScript, Vermutung) |
+| Methode | Windows (verifizierter COM-Vertrag) | macOS (verifizierter AppleScript-Vertrag) |
 |---|---|---|
-| `state` → `{running, slide, total}` | `SlideShowWindows(1).View.CurrentShowPosition`, `Presentation.Slides.Count` | `slide index of slide of slide show view of slide show window 1` |
-| `start {from}` / `end` | `SlideShowSettings.Run()` / `View.Exit()` | `run slide show` / `exit slide show` |
-| `next` / `previous` / `goto {n}` | `View.Next()` / `Previous()` / `GotoSlide(n)` | `go to next slide` / `go to previous slide` / … |
-| `screen {black\|white\|normal}` | `View.State = 3 / 4 / 1` | Tastendruck `B`/`W` als Fallback |
-| `pointer {arrow\|pen\|laser}` | `View.PointerType` (Laser ggf. per Strg+L) | Tastendruck als Fallback |
+| `state` → `{running, slide, total}` | `SlideShowWindows` mit aktivem Fenster/Item(1), `View.CurrentShowPosition`, `Presentation.Slides.Count` | `current show position` des `slideshow view`, Slides des Show-Fensters |
+| `start {from}` / `end` | `Run()`; optional validiertes `View.GotoSlide(N)` / `View.Exit()` | `run slide show`; begrenzte `next`/`previous`-Schleife für `from` / `exit slide show` |
+| `next` / `previous` / `goto {n}` | `View.Next()` / `Previous()` / `GotoSlide(n)` | `go to next/previous slide`; `goto` nur als begrenzte Schleife in laufender Show |
+| `screen {black\|white\|normal}` | `View.State = 3 / 4 / 1` | `slide state of slideshow view` = `black screen` / `white screen` / `slide show running` |
+| `pointer {arrow\|pen\|laser}` | `PointerType = 1 / 2`; Laser separat `LaserPointerEnabled = true` | `pointer type` = `arrow` / `pen`; Laser klar als nicht skriptbar melden |
 
 ## Plugin-Aktionen
 `start`, `end`, `next`, `previous`, `goto` (Einstellung `slide`), `black`, `white`, `pen`, `laser`, `timer_reset`.
@@ -39,19 +40,30 @@ wsd-plugins  plugins/powerpoint/   WASM, capabilities = ["app-bridge:powerpoint"
 
 ## Schritte
 1. **bridge-trait** – Registry in `wsd-actions`, Freigabe über Capability `app-bridge:powerpoint` (aus #11).
-2. **windows** – COM über `windows`-Crate (IDispatch, late binding), eigener Thread mit `CoInitializeEx(STA)`; Fehler „PowerPoint läuft nicht“ sauber zurückgeben.
-3. **macos** – `osascript` mit festen Skripten (keine Nutzereingaben interpolieren, Folien-Nr. als Zahl prüfen); Automation-Berechtigung beim ersten Aufruf.
+2. **windows** – COM-Late-Binding über `windows`/`IDispatch`, eigener STA-Thread, `GetActiveObject`, begrenztes IMessageFilter-Retry/CoWait, sichere Fehler. Keine neue unsichtbare Instanz.
+3. **macos** – `osascript` mit festen Skripten, Running-Check vor `tell`, numerischer `argv`-Übergabe, ca. 10-s-Timeout und Prozessgruppen-Kill. Kein System-Events-/Accessibility-Fallback.
 4. **linux** – Bridge meldet „nicht unterstützt“.
-5. **plugin** – `plugins/powerpoint` in `wsd-plugins`: Aktionen, `status()`, `options()` für `goto` (Folienliste, mit #18).
+5. **plugin** – umgesetzt in `moonyxk/wsd-plugins`, Commit `2087593`: Aktionen, `status()`, persistenter Timer und Optionen.
 6. **icons** – Tastenvorlagen (Lucide: `presentation`, `chevron-left/right`, `timer`, `pen`, `square`).
 7. **docs** – Plugin-README, Wiki-Seite (#15) mit Einrichtung und macOS-Berechtigung.
 8. **verify** – Unit-Tests mit `mock.rs` (Zustände, Timer, Fehler). Manuelle Checkliste Windows (PowerPoint 365) und macOS.
 
 ## Abnahme
-- Windows + macOS: Präsentation starten, vor/zurück, Folie 5, schwarz/weiß, Stift/Laser funktionieren; Taste zeigt „5/12“ und den Timer live.
+- Windows: Präsentation starten, vor/zurück, Folie 5, schwarz/weiß, Stift und
+  Laser funktionieren.
+- macOS: dieselbe Steuerung für Start/Ende, Navigation, Folie 5, Bildschirm,
+  Pfeil/Stift; Laser liefert ausdrücklich „nicht skriptbar“.
+- Taste zeigt „5/12“ und den Timer live.
 
-## Risiken / Hinweise
-- COM-Namen/Konstanten vor Umsetzung gegen die Office-Doku prüfen (Tabelle oben ist Vermutung).
+## Verifizierter Vertrag / offene Abnahme
+- Windows COM: Office-16-Namen/-Werte nach Recherche; Laser ist strikt
+  `LaserPointerEnabled`, niemals `PointerType = 3`.
+- macOS: direkte Lasersteuerung und ein gültiger `goto`-Befehl der laufenden
+  Show sind im Wörterbuch nicht verfügbar; Laser wird abgelehnt, Goto ist eine
+  begrenzte Next/Previous-Schleife.
+- Automatische Tests verwenden einen reinen Mock und echte Adapter-Parser.
+  Ignorierter Read-only-Live-Probe:
+  `cargo test -p wsd-actions powerpoint_live_state_probe -- --ignored`.
 - PowerPoint muss auf dem **Host** laufen; Remote-Auslösung braucht die übliche Plugin-Freigabe.
 
 ## Abhängigkeiten

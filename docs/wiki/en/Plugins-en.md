@@ -76,5 +76,10 @@ path. Do not store it in the project or repository. See the
 WIT 0.2 also supports dynamic option lists (`options`) and live status for
 visible plugin actions. Older WIT 0.1 plugins remain loadable. The gallery was
 implemented in [#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13).
-Concrete official plugins such as PowerPoint follow separately in
-[#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12).
+
+## Official PowerPoint plugin
+
+[[PowerPoint|PowerPoint-en]] uses the `app-bridge:powerpoint` host bridge,
+supports Windows and macOS and never starts PowerPoint itself. Setup,
+Automation permission and known laser/goto limits are documented on its page.
+The plugin is published separately from the external repository.
