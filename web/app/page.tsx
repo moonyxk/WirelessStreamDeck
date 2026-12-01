@@ -32,6 +32,9 @@ export default function HomePage() {
           <Link className="button primary" href="/downloads">
             Downloads
           </Link>
+          <Link className="button secondary" href="/plugins">
+            Plugins entdecken
+          </Link>
           <a className="button secondary" href="https://github.com/moonyxk/WirelessStreamDeck">
             Projekt ansehen
           </a>

@@ -28,6 +28,7 @@ export default function RootLayout({
             <span>Wireless Stream Deck</span>
           </Link>
           <nav aria-label="Hauptnavigation">
+            <Link href="/plugins">Plugins</Link>
             <Link href="/downloads">Downloads</Link>
             <a href="https://github.com/moonyxk/WirelessStreamDeck">GitHub</a>
           </nav>
