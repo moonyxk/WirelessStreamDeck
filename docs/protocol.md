@@ -57,6 +57,29 @@ Patches.
 Broadcast-Signatur allein reicht dafür nicht, da die ACL auch im lokalen
 Config-Blob persistiert wird.
 
+### Auswahllisten (#18)
+| Nachricht | Richtung | Inhalt |
+|---|---|---|
+| `OptionsRequest` | User → Host | `request_id`, `target`, `settings`, `query` |
+| `OptionsResponse` | Host → Absender | `request_id`, `choices` (Liste aus `{ value, label }`), `error` |
+
+Damit bekommt der Editor eines User-Geräts echte Listen vom Host, z. B. die
+OBS-Szenen. `target` ist eines von:
+
+```json
+{ "type": "integration", "source": { "type": "obs_scenes" } }
+{ "type": "plugin", "plugin_id": "…", "action_id": "…", "field": "…" }
+```
+
+- `source.type`: `obs_scenes`, `obs_inputs`, `obs_sources` (Szenen und Inputs),
+  `obs_scene_items` (mit `scene_field`: Name des Eintrags in `settings`, der die
+  Szene nennt), `spotify_playlists`, `spotify_devices`, `twitch_categories`
+  (Suche über `query`, leer = meistgesehene Kategorien), `discord_voice_channels`.
+- `settings`: die aktuellen Parameter bzw. Plugin-Einstellungen als JSON-Wert,
+  `query`: Suchtext (leer = ganze Liste).
+- Die Antwort enthält entweder `choices` oder `error`. Sie trägt höchstens
+  200 Einträge und 24 KiB (`limit_choices`), damit sie in einen Umschlag passt.
+
 ## Live-Sync / Last-Write-Wins
 - Jede Taste, jeder Drehregler, jede Seite und jedes Profil trägt `Rev { rev, updated_at, updated_by }`.
 - Beim Merge gewinnt der höhere `(updated_at, updated_by)`-Wert. Sind beide
@@ -76,3 +99,7 @@ Config-Blob persistiert wird.
 
 ## Versionierung des Protokolls
 Das Feld `v` im Envelope und `app_version` in `Hello` bestimmen die Kompatibilität. Bei inkompatiblen Versionen schickt der Host `Reject{reason: "version"}`, und die GUI zeigt einen Update-Hinweis.
+
+Der Host vergleicht `app_version` exakt. Neue Nachrichten wie `OptionsRequest`/`OptionsResponse` (#18)
+ändern `v` deshalb nicht, setzen aber voraus, dass **Host und User dieselbe App-Version** nutzen.
+Ältere Geräte kennen die Nachrichten nicht und werden schon beim `Hello` abgewiesen.

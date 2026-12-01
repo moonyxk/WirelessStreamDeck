@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use wsd_core::{AclEntry, Config, DeckModel, DeviceId, Dial, Key, Page, Profile, Touchstrip};
@@ -80,6 +82,73 @@ pub enum PermissionDecision {
     Timed { expires_in_seconds: u64 },
     Permanent,
     Deny,
+}
+
+/// A list the host can look up for a select field in the action editor.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OptionSource {
+    ObsScenes,
+    ObsInputs,
+    /// Scenes and inputs together, for fields that accept any source.
+    ObsSources,
+    /// Sources of the scene named by the `scene_field` entry of the request settings.
+    ObsSceneItems {
+        scene_field: Cow<'static, str>,
+    },
+    SpotifyPlaylists,
+    SpotifyDevices,
+    /// Searched with the request query; an empty query lists the top categories.
+    TwitchCategories,
+    DiscordVoiceChannels,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OptionsTarget {
+    Integration {
+        source: OptionSource,
+    },
+    Plugin {
+        plugin_id: String,
+        action_id: String,
+        field: String,
+    },
+}
+
+/// One entry of an option list: the stored value and the name shown for it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+impl Choice {
+    #[must_use]
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+        }
+    }
+}
+
+pub const MAX_OPTION_CHOICES: usize = 200;
+/// Keeps an `OptionsResponse` well below the envelope limit.
+pub const MAX_OPTION_BYTES: usize = 24 * 1024;
+
+/// Cuts an option list to what fits into one `OptionsResponse`.
+#[must_use]
+pub fn limit_choices(choices: Vec<Choice>) -> Vec<Choice> {
+    let mut bytes = 0_usize;
+    choices
+        .into_iter()
+        .take(MAX_OPTION_CHOICES)
+        .take_while(|choice| {
+            bytes += choice.value.len() + choice.label.len() + 32;
+            bytes <= MAX_OPTION_BYTES
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +246,17 @@ pub enum Message {
         device_id: DeviceId,
         admin: bool,
     },
+    OptionsRequest {
+        request_id: String,
+        target: OptionsTarget,
+        settings: serde_json::Value,
+        query: String,
+    },
+    OptionsResponse {
+        request_id: String,
+        choices: Vec<Choice>,
+        error: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +311,69 @@ mod tests {
             message
         );
         assert_eq!(PROTOCOL_VERSION, 1);
+    }
+
+    #[test]
+    fn option_messages_round_trip_for_integration_and_plugin_targets() {
+        let messages = [
+            Message::OptionsRequest {
+                request_id: "request".into(),
+                target: OptionsTarget::Integration {
+                    source: OptionSource::ObsSceneItems {
+                        scene_field: "scene".into(),
+                    },
+                },
+                settings: serde_json::json!({"scene": "Intro"}),
+                query: String::new(),
+            },
+            Message::OptionsRequest {
+                request_id: "request".into(),
+                target: OptionsTarget::Plugin {
+                    plugin_id: "com.example.demo".into(),
+                    action_id: "run".into(),
+                    field: "mode".into(),
+                },
+                settings: serde_json::json!({}),
+                query: "fa".into(),
+            },
+            Message::OptionsResponse {
+                request_id: "request".into(),
+                choices: vec![Choice::new("Intro", "Intro")],
+                error: None,
+            },
+            Message::OptionsResponse {
+                request_id: "request".into(),
+                choices: Vec::new(),
+                error: Some("OBS is not connected".into()),
+            },
+        ];
+        for message in messages {
+            let encoded = serde_json::to_string(&message).unwrap();
+            assert_eq!(serde_json::from_str::<Message>(&encoded).unwrap(), message);
+        }
+        let encoded = serde_json::to_string(&OptionsTarget::Integration {
+            source: OptionSource::ObsScenes,
+        })
+        .unwrap();
+        assert_eq!(
+            encoded,
+            r#"{"type":"integration","source":{"type":"obs_scenes"}}"#
+        );
+    }
+
+    #[test]
+    fn option_lists_are_cut_to_the_response_budget() {
+        let many = (0..500)
+            .map(|index| Choice::new(index.to_string(), "name"))
+            .collect();
+        assert_eq!(limit_choices(many).len(), MAX_OPTION_CHOICES);
+
+        let long = (0..50)
+            .map(|index| Choice::new(index.to_string(), "x".repeat(1024)))
+            .collect();
+        let limited = limit_choices(long);
+        let bytes = serde_json::to_vec(&limited).unwrap().len();
+        assert!(!limited.is_empty() && bytes <= MAX_OPTION_BYTES, "{bytes}");
     }
 
     #[test]

@@ -19,8 +19,9 @@ pub use pairing::{
 };
 pub use permissions::{acl_signature_message, sign_acl_entry, verify_acl_entry};
 pub use protocol::{
-    ActionResultStatus, AssetChunk, ConfigChange, Envelope, Message, PermissionDecision, Role,
-    UserLevel,
+    ActionResultStatus, AssetChunk, Choice, ConfigChange, Envelope, MAX_OPTION_BYTES,
+    MAX_OPTION_CHOICES, Message, OptionSource, OptionsTarget, PermissionDecision, Role, UserLevel,
+    limit_choices,
 };
 pub use realtime::{
     RealtimeCommand, RealtimeConfig, RealtimeEvent, RealtimeHandle, RealtimePresence,
