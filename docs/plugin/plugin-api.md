@@ -47,8 +47,13 @@ IDs und Aktions-IDs enthalten nur ASCII-Buchstaben, Ziffern, `-` und `_`.
 `component` muss relativ bleiben und darf nicht außerhalb des
 Plugin-Verzeichnisses aufgelöst werden. Doppelte Plugin- bzw. Aktions-IDs
 werden abgelehnt. `settings_schema` ist ein JSON-Schema und wird im
-Aktionseditor angezeigt; die Guest-Implementierung muss die Eingaben
-zusätzlich validieren.
+Aktionseditor als einfaches Formular angezeigt (`string`, `number`, `integer`,
+`boolean`, `enum`); unbekannte Teile bleiben im JSON-Editor unter
+**Erweitert**. Dynamische Felder können `"x-wsd-options": "dynamic"` setzen.
+Die Options-Nachricht ist vorbereitet, die tatsächliche Guest-Funktion
+`options(action-id, field, settings-json, query)` folgt mit
+`wsd:plugin@0.2.0` (#11). Die Guest-Implementierung muss die Eingaben zusätzlich
+validieren.
 
 ## Capabilities und Grenzen
 

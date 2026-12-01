@@ -24,7 +24,7 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 | 13 | #15 | Wiki (Hilfeseiten) | [15-wiki.md](15-wiki.md) | Doku | Teilweise (Grundgerüst) |
 | 14 | #16 | Fix/Change (Sammel-Issue) | [16-fix-change.md](16-fix-change.md) | Sammel-Issue | Nicht gemacht |
 | 15 | #17 | Host speichert Integrationsdaten (Sub-Issue von #16) | [17-integration-credentials.md](17-integration-credentials.md) | Fix | Umgesetzt |
-| 16 | #18 | Auswahlfelder statt JSON (Sub-Issue von #16) | [18-integration-pickers.md](18-integration-pickers.md) | Fix/Feature | Nicht gemacht |
+| 16 | #18 | Auswahlfelder statt JSON (Sub-Issue von #16) | [18-integration-pickers.md](18-integration-pickers.md) | Fix/Feature | Teilweise (Plugin-Optionen mit #11) |
 | 17 | #23 + #24 | Live-Gerateliste + besseres Logging | [23-24-realtime-devices-logging.md](23-24-realtime-devices-logging.md) | Live-Status + Debug | Nicht gemacht |
 | 18 | #25 | Client mit angeschlossenem Stream Deck | [25-client-physical-decks.md](25-client-physical-decks.md) | Feature (Deck/GUI) | Nicht gemacht |
 

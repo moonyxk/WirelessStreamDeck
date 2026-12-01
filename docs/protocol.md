@@ -79,6 +79,14 @@ OBS-Szenen. `target` ist eines von:
   `query`: Suchtext (leer = ganze Liste).
 - Die Antwort enthält entweder `choices` oder `error`. Sie trägt höchstens
   200 Einträge und 24 KiB (`limit_choices`), damit sie in einen Umschlag passt.
+- Nur freigegebene Geräte mit Rolle `User` (einschließlich Admins) dürfen
+  anfragen; Clients werden abgewiesen. Host und Headless-Host begrenzen jede
+  Geräte-ID auf fünf Anfragen pro Sekunde. Provider-Listen werden 30 Sekunden
+  im Host gecacht. `settings` wird nur zur Abhängigkeit einer Liste verwendet
+  (z. B. die Szene), in Antworten stehen ausschließlich IDs/Namen.
+- Dynamische Plugin-Listen (`OptionsTarget::Plugin`) sind protokollseitig
+  vorbereitet, liefern bis `wsd:plugin@0.2.0` aber einen klaren Fehler.
+  Statische Plugin-Enums funktionieren bereits als Auswahlfelder.
 
 ## Live-Sync / Last-Write-Wins
 - Jede Taste, jeder Drehregler, jede Seite und jedes Profil trägt `Rev { rev, updated_at, updated_by }`.

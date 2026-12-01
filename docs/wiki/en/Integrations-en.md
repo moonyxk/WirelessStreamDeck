@@ -12,3 +12,13 @@ Connect integrations in the [[Settings|Settings-en]] under **Integrations**. The
 | **Discord** | Mute microphone and sound |
 
 **OBS:** In OBS enable the server under *Tools → WebSocket Server Settings* and enter address, port and password in the app.
+
+Credentials stay encrypted in the integration vault on this computer and are
+used automatically at startup. A saved OBS password appears as **Saved ••••**.
+Use **Disconnect and forget** to remove the saved entry.
+
+When editing a key, choose its operation and values directly: OBS scenes,
+sources and inputs, Spotify playlists/devices, Twitch categories and Discord
+voice channels. If a list cannot be loaded, manual entry remains available.
+Raw JSON is still available under **Advanced**. Connected user devices receive
+the lists from the host; clients do not.

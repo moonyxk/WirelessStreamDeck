@@ -61,9 +61,19 @@ Clients.
 | Discord | `toggle_mute`, `toggle_deafen`, `join_voice`, `leave_voice`, `push_to_talk`, `status` |
 
 Parameter (`scene`, `source`, `input`, `db`, `percent`, `uri`, `message`,
-`title`, `game_id`, `channel_id`, `seconds`, `enabled`, `path` usw.) werden im
-Editor als JSON-Objekt gepflegt. Unbekannte Operationen und fehlende/ungeeignete
-Parameter werden vor einem Provider-Aufruf abgelehnt.
+`title`, `game_id`, `channel_id`, `seconds`, `enabled`, `path` usw.) werden über
+typisierte Felder gepflegt. Operationen stehen als Auswahl bereit. OBS-Szenen,
+Quellen und Eingänge, Spotify-Playlists und Geräte, Twitch-Kategorien sowie
+Discord-Sprachkanäle werden vom Host geladen. Lädt eine Liste nicht (nicht
+verbunden, Fehler), bleibt die manuelle ID-/Namenseingabe verfügbar. Der
+JSON-Editor bleibt unter **Erweitert** erhalten. Unbekannte Operationen und
+fehlende/ungeeignete Parameter werden vor einem Provider-Aufruf abgelehnt.
+
+Die Tabelle lebt in `wsd-actions::integrations::schema`; die Antwortliste wird
+30 Sekunden im Worker zwischengespeichert. Bei User-Geräten gehen
+`OptionsRequest`/`OptionsResponse` an den Host. Nur freigegebene User/Admins
+dürfen fragen, nicht Clients; pro Gerät gelten höchstens fünf Anfragen pro
+Sekunde, die Antwort enthält ausschließlich Werte und Anzeigenamen, nie Tokens.
 
 Spotify und Twitch verwenden Authorization Code + PKCE und einen lokalen
 Loopback-Callback (`127.0.0.1`), validieren `state` und erneuern abgelaufene
