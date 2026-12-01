@@ -58,6 +58,11 @@ wsd-plugins  plugins/powerpoint/   WASM, capabilities = ["app-bridge:powerpoint"
 ## Verifizierter Vertrag / offene Abnahme
 - Windows COM: Office-16-Namen/-Werte nach Recherche; Laser ist strikt
   `LaserPointerEnabled`, niemals `PointerType = 3`.
+- `IDispatch::GetIDsOfNames` und `Invoke` erhalten den **nicht-null Pointer auf
+  `IID_NULL`**, nicht `null`. Ein Null-REFIID wird auf Office ROT/Proxying mit
+  `0x800706F4` (`RPC_X_NULL_REF_POINTER`) abgewiesen. Varianteigenschaften
+  akzeptieren `VT_DISPATCH` und `VT_UNKNOWN` (QueryInterface zu `IDispatch`);
+  fokussierte Tests sichern den nicht-null IID-Pointer und die VARIANT-Typen.
 - macOS: direkte Lasersteuerung und ein gültiger `goto`-Befehl der laufenden
   Show sind im Wörterbuch nicht verfügbar; Laser wird abgelehnt, Goto ist eine
   begrenzte Next/Previous-Schleife.

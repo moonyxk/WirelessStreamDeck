@@ -15,6 +15,7 @@ enigo.workspace = true
 fastframe-file.workspace = true
 getrandom.workspace = true
 futures-util.workspace = true
+log.workspace = true
 obws.workspace = true
 open.workspace = true
 reqwest.workspace = true

@@ -16,9 +16,9 @@ use windows::Win32::System::Ole::{DISPID_PROPERTYPUT, GetActiveObject};
 use windows::Win32::System::Threading::CreateEventW;
 use windows::Win32::System::Variant::{
     VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_DISPATCH, VT_I4,
-    VariantClear,
+    VT_UNKNOWN, VariantClear,
 };
-use windows::core::{ComObject, HSTRING, IUnknown, Interface, PCWSTR};
+use windows::core::{ComObject, GUID, HSTRING, IUnknown, Interface, PCWSTR};
 
 use super::{
     PointerMode, PowerPointBackend, PowerPointRequest, PowerPointState, ScreenMode, success,
@@ -28,6 +28,7 @@ const MAX_SHOW_WINDOWS: i32 = 32;
 const PENDING_CALL_TIMEOUT_MS: u32 = 8_000;
 const RETRY_DELAYS_MS: [u32; 3] = [50, 100, 200];
 static CLOCK_STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+static IID_NULL: GUID = GUID::zeroed();
 
 const DISP_E_UNKNOWNNAME: i32 = 0x8002_0006u32 as i32;
 const DISP_E_MEMBERNOTFOUND: i32 = 0x8002_0003u32 as i32;
@@ -351,15 +352,19 @@ impl WindowsBackend {
         let prog_id = HSTRING::from("PowerPoint.Application");
         let clsid = self
             .retry(|| unsafe {
-                CLSIDFromProgID(PCWSTR::from_raw(prog_id.as_ptr())).map_err(com_error)
+                CLSIDFromProgID(PCWSTR::from_raw(prog_id.as_ptr()))
+                    .map_err(|error| dispatch_error("CLSIDFromProgID", error))
             })
             .map_err(|_| "Microsoft PowerPoint is not available on this computer".to_owned())?;
         let mut unknown: Option<IUnknown> = None;
-        self.retry(|| unsafe { GetActiveObject(&clsid, None, &mut unknown).map_err(com_error) })
-            .map_err(|error| match error {
-                ComError::Unavailable => "Microsoft PowerPoint is not running".into(),
-                other => public_com_error(other),
-            })?;
+        self.retry(|| unsafe {
+            GetActiveObject(&clsid, None, &mut unknown)
+                .map_err(|error| dispatch_error("GetActiveObject", error))
+        })
+        .map_err(|error| match error {
+            ComError::Unavailable => "Microsoft PowerPoint is not running".into(),
+            other => public_com_error(other),
+        })?;
         unknown
             .and_then(|unknown| unknown.cast::<IDispatch>().ok())
             .ok_or_else(|| "Microsoft PowerPoint could not be automated".into())
@@ -407,7 +412,7 @@ impl WindowsBackend {
         property: &'static str,
     ) -> Result<IDispatch, ComError> {
         self.invoke(target, property, DISPATCH_PROPERTYGET, &mut [])
-            .and_then(|mut value| value.as_dispatch().ok_or(ComError::Other))
+            .and_then(|mut value| value.as_dispatch(property).ok_or(ComError::Other))
     }
 
     fn property_i32(&self, target: &IDispatch, property: &'static str) -> Result<i32, ComError> {
@@ -463,7 +468,7 @@ impl WindowsBackend {
     ) -> Result<IDispatch, ComError> {
         let mut arguments = arguments.iter().map(Variant::duplicate).collect::<Vec<_>>();
         self.invoke(target, method, DISPATCH_METHOD, &mut arguments)
-            .and_then(|mut value| value.as_dispatch().ok_or(ComError::Other))
+            .and_then(|mut value| value.as_dispatch(method).ok_or(ComError::Other))
     }
 
     fn item_dispatch(&self, target: &IDispatch, index: i32) -> Result<IDispatch, ComError> {
@@ -475,7 +480,7 @@ impl WindowsBackend {
         );
         match property {
             Ok(mut value) => {
-                if let Some(dispatch) = value.as_dispatch() {
+                if let Some(dispatch) = value.as_dispatch("Item") {
                     return Ok(dispatch);
                 }
             }
@@ -485,7 +490,7 @@ impl WindowsBackend {
             Err(ComError::MissingMember | ComError::Other) => {}
         }
         self.invoke(target, "Item", DISPATCH_METHOD, &mut [Variant::i32(index)])
-            .and_then(|mut value| value.as_dispatch().ok_or(ComError::Other))
+            .and_then(|mut value| value.as_dispatch("Item").ok_or(ComError::Other))
     }
 
     fn method_void(
@@ -529,12 +534,12 @@ impl WindowsBackend {
             cNamedArgs: u32::from(property_put),
         };
 
-        self.retry(|| {
+        let result = self.retry(|| {
             let mut result = Variant::empty();
             unsafe {
                 target.Invoke(
                     dispid,
-                    ptr::null(),
+                    iid_null_ptr(),
                     0,
                     flags,
                     &parameters,
@@ -543,9 +548,17 @@ impl WindowsBackend {
                     None,
                 )
             }
-            .map_err(com_error)
+            .map_err(|error| dispatch_error(member, error))
             .map(|()| result)
-        })
+        });
+        if let Ok(value) = &result {
+            log::debug!(
+                "PowerPoint COM {member} flags=0x{:04x} returned variant type {}",
+                flags.0,
+                unsafe { value.variant_type().0 }
+            );
+        }
+        result
     }
 
     fn member_id(&self, target: &IDispatch, member: &'static str) -> Result<i32, ComError> {
@@ -557,8 +570,8 @@ impl WindowsBackend {
         let mut dispid = 0;
         self.retry(|| unsafe {
             target
-                .GetIDsOfNames(ptr::null(), names.as_ptr(), 1, 0, &mut dispid)
-                .map_err(com_error)
+                .GetIDsOfNames(iid_null_ptr(), names.as_ptr(), 1, 0, &mut dispid)
+                .map_err(|error| dispatch_error(member, error))
                 .map(|()| dispid)
         })
     }
@@ -757,12 +770,23 @@ impl Variant {
         }
     }
 
-    fn as_dispatch(&mut self) -> Option<IDispatch> {
+    fn as_dispatch(&mut self, member: &str) -> Option<IDispatch> {
         unsafe {
-            if self.variant_type() != VT_DISPATCH {
+            let variant_type = self.variant_type();
+            if !is_dispatch_variant(variant_type) {
+                log::debug!(
+                    "PowerPoint COM {member} returned unsupported variant type {}",
+                    variant_type.0
+                );
                 return None;
             }
-            (*self.variant_data().pdispVal).as_ref().cloned()
+            match variant_type {
+                VT_DISPATCH => (*self.variant_data().pdispVal).as_ref().cloned(),
+                VT_UNKNOWN => (*self.variant_data().punkVal)
+                    .as_ref()
+                    .and_then(|unknown| unknown.cast::<IDispatch>().ok()),
+                _ => None,
+            }
         }
     }
 
@@ -793,7 +817,8 @@ enum ComError {
 }
 
 fn com_error(error: windows::core::Error) -> ComError {
-    match error.code().0 {
+    let hresult = error.code().0;
+    match hresult {
         RPC_E_CALL_REJECTED | RPC_E_RETRYLATER | RPC_E_CALL_CANCELED => ComError::Busy,
         RPC_E_SERVER_DIED
         | RPC_E_DISCONNECTED
@@ -803,6 +828,22 @@ fn com_error(error: windows::core::Error) -> ComError {
         DISP_E_UNKNOWNNAME | DISP_E_MEMBERNOTFOUND => ComError::MissingMember,
         _ => ComError::Other,
     }
+}
+
+fn dispatch_error(member: &str, error: windows::core::Error) -> ComError {
+    log::debug!(
+        "PowerPoint COM {member} failed with HRESULT 0x{:08x}",
+        error.code().0
+    );
+    com_error(error)
+}
+
+fn iid_null_ptr() -> *const GUID {
+    &IID_NULL
+}
+
+fn is_dispatch_variant(variant_type: VARENUM) -> bool {
+    matches!(variant_type, VT_DISPATCH | VT_UNKNOWN)
 }
 
 fn is_retryable(error: ComError) -> bool {
@@ -843,7 +884,11 @@ fn validate_slide(slide: u32, total: u32) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RETRY_DELAYS_MS, ScreenMode, Variant, retry_delay, screen_state_value};
+    use super::{
+        RETRY_DELAYS_MS, ScreenMode, Variant, iid_null_ptr, is_dispatch_variant, retry_delay,
+        screen_state_value,
+    };
+    use windows::Win32::System::Variant::{VT_DISPATCH, VT_I4, VT_UNKNOWN};
 
     #[test]
     fn com_retry_schedule_is_bounded() {
@@ -870,6 +915,20 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_calls_pass_a_non_null_iid_null_reference() {
+        let pointer = iid_null_ptr();
+        assert!(!pointer.is_null());
+        assert_eq!(unsafe { *pointer }, windows::core::GUID::zeroed());
+    }
+
+    #[test]
+    fn dispatch_variants_accept_dispatch_and_unknown_interfaces() {
+        assert!(is_dispatch_variant(VT_DISPATCH));
+        assert!(is_dispatch_variant(VT_UNKNOWN));
+        assert!(!is_dispatch_variant(VT_I4));
+    }
+
+    #[test]
     #[ignore = "requires a running Microsoft PowerPoint presentation"]
     fn powerpoint_live_state_probe() {
         use crate::AppBridge;
@@ -880,6 +939,13 @@ mod tests {
             .call("state", "{}")
             .expect("PowerPoint must be running for the live probe");
         let value: serde_json::Value = serde_json::from_str(&state).unwrap();
+        println!("PowerPoint live state: {value}");
+        if value["running"] == false {
+            assert_eq!(
+                value,
+                serde_json::json!({"running": false, "slide": 0, "total": 0})
+            );
+        }
         assert!(value.get("running").is_some());
         assert!(value.get("slide").is_some());
         assert!(value.get("total").is_some());
