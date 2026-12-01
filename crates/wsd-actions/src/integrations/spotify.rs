@@ -1,11 +1,25 @@
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use wsd_core::IntegrationOperation;
+use wsd_net::{Choice, OptionSource};
 
 use super::{
     IntegrationError, IntegrationResult, OAuthTokens, bool_parameter, number_parameter,
     string_parameter,
 };
+
+/// Every operation name `SpotifyClient::execute` accepts.
+pub const OPERATIONS: &[&str] = &[
+    "play_pause",
+    "next",
+    "previous",
+    "toggle_like",
+    "volume",
+    "playlist",
+    "shuffle",
+    "repeat",
+    "status",
+];
 
 pub struct SpotifyClient {
     client: Client,
@@ -57,10 +71,22 @@ impl SpotifyClient {
             }
             "playlist" => {
                 let uri = string_parameter(operation, "uri")?;
+                let device = operation
+                    .parameters
+                    .get("device_id")
+                    .and_then(Value::as_str)
+                    .filter(|device| !device.is_empty());
+                let path = device.map_or_else(
+                    || "/me/player/play".to_owned(),
+                    |device| {
+                        let device = url::form_urlencoded::byte_serialize(device.as_bytes());
+                        format!("/me/player/play?device_id={}", device.collect::<String>())
+                    },
+                );
                 self.send(
                     tokens,
                     Method::PUT,
-                    "/me/player/play",
+                    &path,
                     Some(json!({"context_uri": uri})),
                 )
                 .await?;
@@ -96,6 +122,37 @@ impl SpotifyClient {
                 "unknown Spotify operation {name}"
             ))),
         }
+    }
+
+    /// The user's playlists (value: Spotify URI) or playback devices (value: device ID).
+    pub async fn list_options(
+        &self,
+        tokens: &OAuthTokens,
+        source: &OptionSource,
+    ) -> Result<Vec<Choice>, IntegrationError> {
+        let (path, list, value) = match source {
+            OptionSource::SpotifyPlaylists => ("/me/playlists?limit=50", "items", "uri"),
+            OptionSource::SpotifyDevices => ("/me/player/devices", "devices", "id"),
+            other => {
+                return Err(IntegrationError::Invalid(format!(
+                    "{other:?} is not a Spotify list"
+                )));
+            }
+        };
+        let response: Value = self.request(tokens, Method::GET, path, None).await?;
+        Ok(response[list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let name = item["name"].as_str()?;
+                let label = match item["type"].as_str() {
+                    Some(kind) if list == "devices" => format!("{name} ({kind})"),
+                    _ => name.to_owned(),
+                };
+                Some(Choice::new(item[value].as_str()?, label))
+            })
+            .collect())
     }
 
     pub async fn status(
@@ -324,5 +381,40 @@ mod tests {
             .unwrap();
         assert_eq!(result.message, "Spotify paused");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lists_playlists_and_playback_devices() {
+        let (base, seen) = crate::integrations::test_http::serve(vec![
+            (
+                "/me/playlists",
+                json!({"items": [{"name": "Focus", "uri": "spotify:playlist:1"}]}),
+            ),
+            (
+                "/me/player/devices",
+                json!({"devices": [{"name": "PC", "id": "device-1", "type": "Computer"}]}),
+            ),
+        ]);
+        let client = SpotifyClient::new(base).unwrap();
+        assert_eq!(
+            client
+                .list_options(&tokens(), &OptionSource::SpotifyPlaylists)
+                .await
+                .unwrap(),
+            [Choice::new("spotify:playlist:1", "Focus")]
+        );
+        assert_eq!(
+            client
+                .list_options(&tokens(), &OptionSource::SpotifyDevices)
+                .await
+                .unwrap(),
+            [Choice::new("device-1", "PC (Computer)")]
+        );
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter()
+                .any(|line| line.contains("/me/playlists?limit=50"))
+        );
+        assert!(seen.iter().any(|line| line.contains("/me/player/devices")));
     }
 }

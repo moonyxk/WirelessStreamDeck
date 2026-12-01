@@ -1,11 +1,40 @@
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wsd_core::IntegrationOperation;
+use wsd_net::{Choice, MAX_OPTION_CHOICES};
 
 use super::{DiscordTokens, IntegrationError, IntegrationResult, bool_parameter, string_parameter};
 
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
+const MAX_GUILDS: usize = 50;
+
+/// Every operation name `DiscordRpc::execute` accepts.
+pub const OPERATIONS: &[&str] = &[
+    "toggle_mute",
+    "toggle_deafen",
+    "join_voice",
+    "leave_voice",
+    "push_to_talk",
+    "status",
+];
+
+/// Voice and stage channels of one `GET_CHANNELS` answer, labelled "Server ? Channel".
+pub(crate) fn voice_channels(guild: &str, channels: &Value) -> Vec<Choice> {
+    channels
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|channel| matches!(channel["type"].as_u64(), Some(2 | 13)))
+        .filter_map(|channel| {
+            let name = channel["name"].as_str()?;
+            Some(Choice::new(
+                channel["id"].as_str()?,
+                format!("{guild} \u{203a} {name}"),
+            ))
+        })
+        .collect()
+}
 
 pub struct DiscordRpc {
     stream: DiscordIpcStream,
@@ -135,10 +164,44 @@ impl DiscordRpc {
         Ok(refreshed)
     }
 
+    /// Voice channels of every server the signed-in user is in (value: channel ID).
+    pub async fn list_voice_channels(
+        tokens: &DiscordTokens,
+    ) -> Result<Vec<Choice>, IntegrationError> {
+        let mut rpc = Self::connect(&tokens.client_id).await?;
+        rpc.authenticate(&tokens.access_token).await?;
+        let guilds = rpc.command("GET_GUILDS", json!({})).await?;
+        let mut choices = Vec::new();
+        for guild in guilds["data"]["guilds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_GUILDS)
+        {
+            let (Some(id), Some(name)) = (guild["id"].as_str(), guild["name"].as_str()) else {
+                continue;
+            };
+            let channels = rpc
+                .command("GET_CHANNELS", json!({ "guild_id": id }))
+                .await?;
+            choices.extend(voice_channels(name, &channels["data"]["channels"]));
+            if choices.len() >= MAX_OPTION_CHOICES {
+                break;
+            }
+        }
+        Ok(choices)
+    }
+
     pub async fn execute(
         tokens: &DiscordTokens,
         operation: &IntegrationOperation,
     ) -> Result<IntegrationResult, IntegrationError> {
+        if !OPERATIONS.contains(&operation.name.as_str()) {
+            return Err(IntegrationError::Invalid(format!(
+                "unknown Discord operation {}",
+                operation.name
+            )));
+        }
         let mut rpc = Self::connect(&tokens.client_id).await?;
         rpc.authenticate(&tokens.access_token).await?;
         match operation.name.as_str() {
@@ -376,6 +439,37 @@ mod tests {
     fn discord_command_scopes_are_documented() {
         assert_eq!(FRAME, 1);
         assert_eq!(HANDSHAKE, 0);
+    }
+
+    #[test]
+    fn only_voice_and_stage_channels_become_choices() {
+        let channels = json!([
+            {"id": "1", "name": "general", "type": 0},
+            {"id": "2", "name": "Lobby", "type": 2},
+            {"id": "3", "name": "Stage", "type": 13},
+            {"id": "4", "type": 2},
+        ]);
+        assert_eq!(
+            voice_channels("Guild", &channels),
+            [
+                Choice::new("2", "Guild \u{203a} Lobby"),
+                Choice::new("3", "Guild \u{203a} Stage"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_discord_operations_fail_before_connecting() {
+        let error = DiscordRpc::execute(
+            &DiscordTokens::default(),
+            &IntegrationOperation {
+                name: "unknown".into(),
+                parameters: Default::default(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, IntegrationError::Invalid(_)), "{error}");
     }
 
     #[test]

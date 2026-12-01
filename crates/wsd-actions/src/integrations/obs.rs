@@ -5,11 +5,28 @@ use obws::requests::canvases::SceneId;
 use obws::requests::inputs::{InputId, Volume};
 use obws::requests::scene_items::{Id, SetEnabled};
 use obws::requests::sources::{SaveScreenshot, SourceId};
+use serde_json::Value;
 use wsd_core::IntegrationOperation;
+use wsd_net::{Choice, OptionSource};
 
 use super::{
     IntegrationError, IntegrationResult, ObsCredentials, number_parameter, string_parameter,
 };
+
+/// Every operation name `ObsCommand::parse` accepts.
+pub const OPERATIONS: &[&str] = &[
+    "set_scene",
+    "source_enabled",
+    "mute",
+    "volume_db",
+    "toggle_stream",
+    "toggle_recording",
+    "toggle_replay",
+    "save_replay",
+    "toggle_studio",
+    "screenshot",
+    "status",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObsCommand {
@@ -111,6 +128,59 @@ pub async fn execute(
     let command = ObsCommand::parse(operation)?;
     let client = connect(credentials).await?;
     execute_command(&client, command).await
+}
+
+/// Scenes, inputs or the sources of one scene, by name. The top entry comes first.
+pub async fn list_options(
+    credentials: &ObsCredentials,
+    source: &OptionSource,
+    settings: &Value,
+) -> Result<Vec<Choice>, IntegrationError> {
+    let map = |error: obws::error::Error| IntegrationError::Provider(error.to_string());
+    let client = connect(credentials).await?;
+    let scenes = async || {
+        let mut scenes = client.scenes().list().await.map_err(map)?.scenes;
+        scenes.sort_by_key(|scene| std::cmp::Reverse(scene.index));
+        Ok::<_, IntegrationError>(scenes.into_iter().map(|scene| scene.id.name))
+    };
+    let inputs = async || {
+        let inputs = client.inputs().list(None).await.map_err(map)?;
+        Ok::<_, IntegrationError>(inputs.into_iter().map(|input| input.id.name))
+    };
+    let mut names = Vec::new();
+    match source {
+        OptionSource::ObsScenes => names.extend(scenes().await?),
+        OptionSource::ObsInputs => names.extend(inputs().await?),
+        OptionSource::ObsSources => {
+            names.extend(scenes().await?);
+            names.extend(inputs().await?);
+        }
+        OptionSource::ObsSceneItems { scene_field } => {
+            let scene = settings
+                .get(scene_field.as_ref())
+                .and_then(Value::as_str)
+                .filter(|scene| !scene.is_empty())
+                .ok_or_else(|| IntegrationError::Invalid("choose a scene first".into()))?;
+            let mut items = client
+                .scene_items()
+                .list(SceneId::Name(scene))
+                .await
+                .map_err(map)?;
+            items.sort_by_key(|item| std::cmp::Reverse(item.index));
+            names.extend(items.into_iter().map(|item| item.source_name));
+        }
+        other => {
+            return Err(IntegrationError::Invalid(format!(
+                "{other:?} is not an OBS list"
+            )));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    Ok(names
+        .into_iter()
+        .map(|name| Choice::new(name.clone(), name))
+        .collect())
 }
 
 async fn execute_command(

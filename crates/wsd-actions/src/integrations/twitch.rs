@@ -5,11 +5,26 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use wsd_core::IntegrationOperation;
+use wsd_net::Choice;
 
 use super::{
     IntegrationError, IntegrationResult, OAuthTokens, bool_parameter, number_parameter,
     string_parameter,
 };
+
+/// Every operation name `TwitchClient::execute` accepts.
+pub const OPERATIONS: &[&str] = &[
+    "marker",
+    "clip",
+    "ad",
+    "chat",
+    "title",
+    "category",
+    "slow_mode",
+    "emote_only",
+    "subscriber_only",
+    "status",
+];
 
 pub struct TwitchClient {
     client: Client,
@@ -174,6 +189,31 @@ impl TwitchClient {
                 "unknown Twitch operation {name}"
             ))),
         }
+    }
+
+    /// Categories matching `query` (value: category ID); the top categories for an empty query.
+    pub async fn search_categories(
+        &self,
+        tokens: &OAuthTokens,
+        query: &str,
+    ) -> Result<Vec<Choice>, IntegrationError> {
+        let query = query.trim();
+        let path = if query.is_empty() {
+            "/helix/games/top?first=20".to_owned()
+        } else {
+            let query = url::form_urlencoded::byte_serialize(query.as_bytes());
+            format!(
+                "/helix/search/categories?first=20&query={}",
+                query.collect::<String>()
+            )
+        };
+        let response: Value = self.request(tokens, Method::GET, &path, None).await?;
+        Ok(response["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| Some(Choice::new(item["id"].as_str()?, item["name"].as_str()?)))
+            .collect())
     }
 
     pub async fn status(
@@ -503,6 +543,33 @@ mod tests {
             .unwrap();
         assert!(result.message.contains("marker-id"));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn searches_categories_by_name() {
+        let (base, seen) = crate::integrations::test_http::serve(vec![(
+            "/helix/search/categories",
+            json!({"data": [{"id": "509658", "name": "Just Chatting"}]}),
+        )]);
+        let client = TwitchClient::new(base).unwrap();
+        let tokens = OAuthTokens {
+            client_id: "client".into(),
+            access_token: "token".into(),
+            ..OAuthTokens::default()
+        };
+        assert_eq!(
+            client
+                .search_categories(&tokens, "Just Chatting")
+                .await
+                .unwrap(),
+            [Choice::new("509658", "Just Chatting")]
+        );
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("query=Just+Chatting"))
+        );
     }
 
     #[test]

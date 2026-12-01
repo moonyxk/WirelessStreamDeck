@@ -1,12 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
+use serde_json::Value;
 use tokio::runtime::Runtime;
 use wsd_core::IntegrationOperation;
+use wsd_net::{Choice, OptionSource, limit_choices};
 
 use crate::IntegrationProvider;
 
@@ -74,9 +76,34 @@ pub struct IntegrationFinished {
     pub result: Result<IntegrationResult, String>,
 }
 
+/// Asks for one list of the action editor, see `IntegrationWorker::list_options`.
+#[derive(Clone, Debug)]
+pub struct OptionsJob {
+    pub request_id: String,
+    pub requester: String,
+    pub source: OptionSource,
+    /// The parameters the list depends on, e.g. the scene for its sources.
+    pub settings: Value,
+    pub query: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct OptionsFinished {
+    pub request_id: String,
+    pub requester: String,
+    pub result: Result<Vec<Choice>, String>,
+}
+
+/// How long a looked-up list is reused before the provider is asked again.
+pub const OPTIONS_CACHE: Duration = Duration::from_secs(30);
+
+type OptionsCacheKey = (OptionSource, String, String);
+
 #[derive(Clone, Debug)]
 pub enum IntegrationEvent {
     Finished(IntegrationFinished),
+    /// Answer to `IntegrationWorker::list_options`; only names and IDs.
+    Options(OptionsFinished),
     Connected(IntegrationProvider, String),
     Status(IntegrationProvider, String),
     Error(IntegrationProvider, String),
@@ -214,6 +241,12 @@ impl IntegrationWorker {
         self.command(IntegrationCommand::Status(provider))
     }
 
+    /// Looks up a list for the action editor. The answer arrives as
+    /// `IntegrationEvent::Options` and is reused for `OPTIONS_CACHE`.
+    pub fn list_options(&self, job: OptionsJob) -> Result<(), String> {
+        self.command(IntegrationCommand::ListOptions(job))
+    }
+
     /// Which providers are saved, plus the OBS endpoint; never passwords or tokens.
     #[must_use]
     pub fn saved(&self) -> SavedIntegrations {
@@ -257,6 +290,7 @@ enum IntegrationCommand {
     ClearObsPassword,
     Forget(IntegrationProvider),
     Status(IntegrationProvider),
+    ListOptions(OptionsJob),
 }
 
 #[derive(Clone, Copy)]
@@ -271,6 +305,7 @@ struct IntegrationHost {
     events: mpsc::Sender<IntegrationEvent>,
     eventsub_tasks: Vec<tokio::task::JoinHandle<()>>,
     obs_retry: Option<ObsRetry>,
+    options_cache: HashMap<OptionsCacheKey, (Instant, Vec<Choice>)>,
 }
 
 impl IntegrationHost {
@@ -285,6 +320,7 @@ impl IntegrationHost {
             events,
             eventsub_tasks: Vec::new(),
             obs_retry: None,
+            options_cache: HashMap::new(),
         }
     }
 
@@ -297,7 +333,26 @@ impl IntegrationHost {
     }
 
     fn handle(&mut self, runtime: &Runtime, command: IntegrationCommand) {
+        // Another account or OBS instance has other lists.
+        if !matches!(
+            command,
+            IntegrationCommand::Execute(_)
+                | IntegrationCommand::Status(_)
+                | IntegrationCommand::ListOptions(_)
+        ) {
+            self.options_cache.clear();
+        }
         match command {
+            IntegrationCommand::ListOptions(job) => {
+                let result = runtime
+                    .block_on(self.list_options(&job.source, &job.settings, &job.query))
+                    .map_err(|error| error.to_string());
+                self.send(IntegrationEvent::Options(OptionsFinished {
+                    request_id: job.request_id,
+                    requester: job.requester,
+                    result,
+                }));
+            }
             IntegrationCommand::Execute(job) => {
                 let result = runtime
                     .block_on(self.execute(job.provider, &job.operation))
@@ -541,6 +596,79 @@ impl IntegrationHost {
         }
     }
 
+    async fn list_options(
+        &mut self,
+        source: &OptionSource,
+        settings: &Value,
+        query: &str,
+    ) -> Result<Vec<Choice>, IntegrationError> {
+        let query = if matches!(source, OptionSource::TwitchCategories) {
+            query.trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let key = (source.clone(), settings.to_string(), query);
+        if let Some((loaded, choices)) = self.options_cache.get(&key)
+            && loaded.elapsed() < OPTIONS_CACHE
+        {
+            return Ok(choices.clone());
+        }
+        let choices = match source {
+            OptionSource::ObsScenes
+            | OptionSource::ObsInputs
+            | OptionSource::ObsSources
+            | OptionSource::ObsSceneItems { .. } => {
+                let credentials = self
+                    .vault
+                    .tokens()
+                    .obs
+                    .clone()
+                    .ok_or_else(|| IntegrationError::NotConnected("OBS".into()))?;
+                obs::list_options(&credentials, source, settings).await?
+            }
+            OptionSource::SpotifyPlaylists | OptionSource::SpotifyDevices => {
+                self.refresh_spotify_if_needed().await?;
+                let tokens = self
+                    .vault
+                    .tokens()
+                    .spotify
+                    .clone()
+                    .ok_or_else(|| IntegrationError::NotConnected("Spotify".into()))?;
+                SpotifyClient::new(&self.config.spotify_api_url)?
+                    .list_options(&tokens, source)
+                    .await?
+            }
+            OptionSource::TwitchCategories => {
+                self.refresh_twitch_if_needed().await?;
+                let tokens = self
+                    .vault
+                    .tokens()
+                    .twitch
+                    .clone()
+                    .ok_or_else(|| IntegrationError::NotConnected("Twitch".into()))?;
+                TwitchClient::new(&self.config.twitch_api_url)?
+                    .search_categories(&tokens, &key.2)
+                    .await?
+            }
+            OptionSource::DiscordVoiceChannels => {
+                self.refresh_discord_if_needed().await?;
+                let tokens = self
+                    .vault
+                    .tokens()
+                    .discord
+                    .clone()
+                    .ok_or_else(|| IntegrationError::NotConnected("Discord".into()))?;
+                DiscordRpc::list_voice_channels(&tokens).await?
+            }
+        };
+        let choices = limit_choices(choices);
+        self.options_cache
+            .retain(|_, (loaded, _)| loaded.elapsed() < OPTIONS_CACHE);
+        self.options_cache
+            .insert(key, (Instant::now(), choices.clone()));
+        Ok(choices)
+    }
+
     async fn connect(&mut self, provider: IntegrationProvider) -> Result<String, IntegrationError> {
         match provider {
             IntegrationProvider::Spotify => {
@@ -559,6 +687,8 @@ impl IntegrationHost {
                         "user-read-playback-state",
                         "user-modify-playback-state",
                         "user-library-modify",
+                        "playlist-read-private",
+                        "playlist-read-collaborative",
                     ]
                     .into_iter()
                     .map(str::to_owned)
