@@ -1,7 +1,9 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,6 +15,7 @@ use fastframe_tray::Event as TrayEvent;
 use fastframe_tray::Tray;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
+use wsd_actions::integrations::OptionsJob;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationEvent,
     IntegrationFinished, IntegrationJob, IntegrationProvider, IntegrationWorker, ObsCredentials,
@@ -26,8 +29,9 @@ use wsd_core::{
 };
 use wsd_deck::{DeckDevice, DeckEvent, KeyMedia, Renderer, VirtualDeck};
 use wsd_net::{
-    ActionResultStatus, DeviceIdentity, Message, PermissionDecision, Role, SessionEvent, UserLevel,
-    apply_config_changes, config_changes, sign_acl_entry, verify_acl_entry,
+    ActionResultStatus, DeviceIdentity, Message, OptionsTarget, PermissionDecision, Role,
+    SessionEvent, UserLevel, apply_config_changes, config_changes, sign_acl_entry,
+    verify_acl_entry,
 };
 
 use crate::i18n::{Locale, text};
@@ -40,6 +44,7 @@ use crate::widgets::{self, Field, IconBtn};
 mod admin;
 mod debug_window;
 mod editor;
+mod options;
 mod shell;
 mod tray;
 
@@ -132,6 +137,8 @@ pub struct WirelessStreamDeckApp {
     held_key_actions: BTreeMap<(String, String, u8), Action>,
     next_live_refresh: Instant,
     integration_worker: Option<IntegrationWorker>,
+    option_ui: Rc<RefCell<options::OptionsUiState>>,
+    option_rate_limits: BTreeMap<String, VecDeque<Instant>>,
     pending_integrations: BTreeMap<String, PendingIntegration>,
     integration_status: BTreeMap<IntegrationProvider, String>,
     obs_password: String,
@@ -363,6 +370,8 @@ impl WirelessStreamDeckApp {
             held_key_actions: BTreeMap::new(),
             next_live_refresh: Instant::now(),
             integration_worker,
+            option_ui: Rc::new(RefCell::new(options::OptionsUiState::default())),
+            option_rate_limits: BTreeMap::new(),
             pending_integrations: BTreeMap::new(),
             integration_status: BTreeMap::new(),
             obs_password: String::new(),
@@ -1476,6 +1485,174 @@ impl WirelessStreamDeckApp {
             IntegrationEvent::Finished(finished) => {
                 self.handle_integration_finished(finished);
             }
+            IntegrationEvent::Options(finished) => {
+                let (choices, error) = match finished.result {
+                    Ok(choices) => (choices, None),
+                    Err(error) => (Vec::new(), Some(error)),
+                };
+                if finished.requester == self.local_device_id {
+                    self.option_ui
+                        .borrow_mut()
+                        .finish(&finished.request_id, choices, error);
+                } else {
+                    self.send_network_message(
+                        &finished.requester,
+                        Message::OptionsResponse {
+                            request_id: finished.request_id,
+                            choices,
+                            error,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn process_option_requests(&mut self) {
+        let requests = self.option_ui.borrow_mut().take_requests();
+        for request in requests {
+            match self.settings.role {
+                Some(AppRole::Host) => match request.target {
+                    OptionsTarget::Integration { source } => {
+                        let Some(worker) = self.integration_worker.as_ref() else {
+                            self.option_ui
+                                .borrow_mut()
+                                .fail(&request.request_id, "integration worker unavailable");
+                            continue;
+                        };
+                        if let Err(error) = worker.list_options(OptionsJob {
+                            request_id: request.request_id.clone(),
+                            requester: self.local_device_id.clone(),
+                            source,
+                            settings: request.settings,
+                            query: request.query,
+                        }) {
+                            self.option_ui.borrow_mut().fail(&request.request_id, error);
+                        }
+                    }
+                    OptionsTarget::Plugin { .. } => {
+                        self.option_ui.borrow_mut().fail(
+                            &request.request_id,
+                            "dynamic plugin options require wsd:plugin@0.2.0 (#11)",
+                        );
+                    }
+                },
+                Some(AppRole::User) => {
+                    let Some(network) = self.network.as_ref() else {
+                        self.option_ui
+                            .borrow_mut()
+                            .fail(&request.request_id, "network unavailable");
+                        continue;
+                    };
+                    let Some(host) = network.host_public_key().map(str::to_owned) else {
+                        self.option_ui
+                            .borrow_mut()
+                            .fail(&request.request_id, "host unavailable");
+                        continue;
+                    };
+                    if let Err(error) = network.send(
+                        &host,
+                        Message::OptionsRequest {
+                            request_id: request.request_id.clone(),
+                            target: request.target,
+                            settings: request.settings,
+                            query: request.query,
+                        },
+                    ) {
+                        self.option_ui.borrow_mut().fail(&request.request_id, error);
+                    }
+                }
+                Some(AppRole::Client) | None => self
+                    .option_ui
+                    .borrow_mut()
+                    .fail(&request.request_id, "this role cannot edit options"),
+            }
+        }
+    }
+
+    fn allow_option_request(&mut self, requester: &str) -> bool {
+        let now = Instant::now();
+        let recent = self
+            .option_rate_limits
+            .entry(requester.to_owned())
+            .or_default();
+        while recent
+            .front()
+            .is_some_and(|request| now.duration_since(*request) >= Duration::from_secs(1))
+        {
+            recent.pop_front();
+        }
+        if recent.len() >= 5 {
+            return false;
+        }
+        recent.push_back(now);
+        true
+    }
+
+    fn handle_host_options_request(
+        &mut self,
+        requester: String,
+        request_id: String,
+        target: OptionsTarget,
+        settings: serde_json::Value,
+        query: String,
+    ) {
+        let error = if self.network_peers.get(&requester) != Some(&Role::User) {
+            Some("only approved users can request options")
+        } else if !self.allow_option_request(&requester) {
+            Some("too many option requests")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            self.send_network_message(
+                &requester,
+                Message::OptionsResponse {
+                    request_id,
+                    choices: Vec::new(),
+                    error: Some(error.into()),
+                },
+            );
+            return;
+        }
+        match target {
+            OptionsTarget::Integration { source } => {
+                let Some(worker) = self.integration_worker.as_ref() else {
+                    self.send_network_message(
+                        &requester,
+                        Message::OptionsResponse {
+                            request_id,
+                            choices: Vec::new(),
+                            error: Some("integration worker unavailable".into()),
+                        },
+                    );
+                    return;
+                };
+                if let Err(error) = worker.list_options(OptionsJob {
+                    request_id: request_id.clone(),
+                    requester: requester.clone(),
+                    source,
+                    settings,
+                    query,
+                }) {
+                    self.send_network_message(
+                        &requester,
+                        Message::OptionsResponse {
+                            request_id,
+                            choices: Vec::new(),
+                            error: Some(error),
+                        },
+                    );
+                }
+            }
+            OptionsTarget::Plugin { .. } => self.send_network_message(
+                &requester,
+                Message::OptionsResponse {
+                    request_id,
+                    choices: Vec::new(),
+                    error: Some("dynamic plugin options require wsd:plugin@0.2.0 (#11)".into()),
+                },
+            ),
         }
     }
 
@@ -1985,6 +2162,15 @@ impl WirelessStreamDeckApp {
             }
             (
                 AppRole::Host,
+                Message::OptionsRequest {
+                    request_id,
+                    target,
+                    settings,
+                    query,
+                },
+            ) => self.handle_host_options_request(from, request_id, target, settings, query),
+            (
+                AppRole::Host,
                 Message::PermissionRequest {
                     request_id,
                     scope,
@@ -2156,6 +2342,17 @@ impl WirelessStreamDeckApp {
                     }
                 }
             }
+            (
+                AppRole::User,
+                Message::OptionsResponse {
+                    request_id,
+                    choices,
+                    error,
+                },
+            ) => self
+                .option_ui
+                .borrow_mut()
+                .finish(&request_id, choices, error),
             (
                 AppRole::Client | AppRole::User,
                 Message::Welcome {
@@ -2581,6 +2778,7 @@ impl WirelessStreamDeckApp {
     }
 
     fn process_background(&mut self, ctx: &egui::Context) {
+        self.process_option_requests();
         self.expire_permissions();
         let autostart_results = self.autostart_results.try_iter().collect::<Vec<_>>();
         for result in autostart_results {
@@ -3494,6 +3692,7 @@ struct ActionEditorContext<'a> {
     plugins: &'a [PluginDescriptor],
     profiles: &'a [(ProfileId, String)],
     pages: &'a [(PageId, String)],
+    options: &'a RefCell<options::OptionsUiState>,
     depth: usize,
 }
 
@@ -3850,6 +4049,7 @@ fn edit_action_inner(
         plugins,
         profiles,
         pages,
+        options,
         depth,
     } = context;
     let translate = |source: &'static str| text(locale, source);
@@ -4107,24 +4307,36 @@ fn edit_action_inner(
                 })
                 .changed();
         }
-        Action::Obs { operation }
-        | Action::Spotify { operation }
-        | Action::Twitch { operation }
-        | Action::Discord { operation } => {
-            changed |= widgets::text_field(
+        Action::Obs { operation } => {
+            changed |=
+                options::edit_integration(ui, IntegrationProvider::Obs, operation, locale, options)
+        }
+        Action::Spotify { operation } => {
+            changed |= options::edit_integration(
                 ui,
-                &translate("Operation"),
-                &mut operation.name,
-                "set_scene",
+                IntegrationProvider::Spotify,
+                operation,
+                locale,
+                options,
             )
-            .changed();
-            changed |= edit_json(
+        }
+        Action::Twitch { operation } => {
+            changed |= options::edit_integration(
                 ui,
-                "integration-parameters",
-                &translate("Parameters"),
-                &translate("JSON object, for example {\"scene\": \"Intro\"}"),
-                &mut operation.parameters,
-            );
+                IntegrationProvider::Twitch,
+                operation,
+                locale,
+                options,
+            )
+        }
+        Action::Discord { operation } => {
+            changed |= options::edit_integration(
+                ui,
+                IntegrationProvider::Discord,
+                operation,
+                locale,
+                options,
+            )
         }
         Action::Plugin {
             plugin_id,
@@ -4177,22 +4389,27 @@ fn edit_action_inner(
                         if !action.description.is_empty() {
                             ui.label(widgets::meta(ui, &action.description));
                         }
-                        ui.collapsing(translate("Settings schema"), |ui| {
-                            ui.label(widgets::mono(
-                                serde_json::to_string_pretty(&action.settings_schema)
-                                    .unwrap_or_else(|error| error.to_string()),
-                            ));
-                        });
+                        changed |= options::edit_plugin_settings(
+                            ui,
+                            plugin_id,
+                            action_id,
+                            &action.settings_schema,
+                            settings,
+                            locale,
+                            options,
+                        );
                     }
                 }
             }
-            changed |= edit_json(
-                ui,
-                "plugin-settings",
-                &translate("Settings"),
-                &translate("JSON value passed to the plugin"),
-                settings,
-            );
+            ui.collapsing(translate("Advanced"), |ui| {
+                changed |= edit_json(
+                    ui,
+                    "plugin-settings",
+                    &translate("Settings"),
+                    &translate("JSON value passed to the plugin"),
+                    settings,
+                );
+            });
         }
         Action::None => {}
     }
@@ -4657,6 +4874,17 @@ mod tests {
             update_receipt: None,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn option_requests_are_limited_to_five_per_second_per_user() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        for _ in 0..5 {
+            assert!(app.allow_option_request("user"));
+        }
+        assert!(!app.allow_option_request("user"));
+        assert!(app.allow_option_request("another-user"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Editor workspace (pages column, deck plate, inspector) and the virtual deck run mode.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -1538,11 +1539,13 @@ impl WirelessStreamDeckApp {
         let remove_image_label = self.t("Remove image");
         let current_value_label = self.t("Current value");
         let (plugins, profiles, pages) = self.editor_lists();
+        let option_ui = Rc::clone(&self.option_ui);
         let context = ActionEditorContext {
             locale,
             plugins: &plugins,
             profiles: &profiles,
             pages: &pages,
+            options: &option_ui,
             depth: 0,
         };
 
@@ -1694,11 +1697,13 @@ impl WirelessStreamDeckApp {
         let turn_right = self.t("Turn right");
         let press = self.t("Press");
         let (plugins, profiles, pages) = self.editor_lists();
+        let option_ui = Rc::clone(&self.option_ui);
         let context = ActionEditorContext {
             locale,
             plugins: &plugins,
             profiles: &profiles,
             pages: &pages,
+            options: &option_ui,
             depth: 0,
         };
         let mut changed = false;
@@ -1792,11 +1797,13 @@ impl WirelessStreamDeckApp {
         let tap = self.t("Tap");
         let add_segment = self.t("Add segment");
         let (plugins, profiles, pages) = self.editor_lists();
+        let option_ui = Rc::clone(&self.option_ui);
         let context = ActionEditorContext {
             locale,
             plugins: &plugins,
             profiles: &profiles,
             pages: &pages,
+            options: &option_ui,
             depth: 0,
         };
         let mut changed = false;

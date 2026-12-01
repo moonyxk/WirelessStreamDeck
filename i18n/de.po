@@ -1735,3 +1735,180 @@ msgstr "Fenster schließen lässt die App im Infobereich weiterlaufen"
 
 msgid "Notify about permission requests while the window is in the background"
 msgstr "Bei Freigabe-Anfragen benachrichtigen, wenn das Fenster im Hintergrund ist"
+
+msgid "Advanced"
+msgstr "Erweitert"
+
+msgid "Default"
+msgstr "Standard"
+
+msgid "On"
+msgstr "Ein"
+
+msgid "Off"
+msgstr "Aus"
+
+msgid "List unavailable"
+msgstr "Liste nicht verfügbar"
+
+msgid "Manual value"
+msgstr "Wert manuell eingeben"
+
+msgid "Enter an ID or name if the list cannot be loaded."
+msgstr "Gib eine ID oder einen Namen ein, wenn die Liste nicht geladen werden kann."
+
+msgid "Switch scene"
+msgstr "Szene wechseln"
+
+msgid "Show or hide source"
+msgstr "Quelle ein- oder ausblenden"
+
+msgid "Mute or unmute input"
+msgstr "Eingang stumm- oder lautschalten"
+
+msgid "Set input volume"
+msgstr "Eingangslautstärke setzen"
+
+msgid "Start or stop stream"
+msgstr "Stream starten oder stoppen"
+
+msgid "Start or stop recording"
+msgstr "Aufnahme starten oder stoppen"
+
+msgid "Start or stop replay buffer"
+msgstr "Wiederholungspuffer starten oder stoppen"
+
+msgid "Save replay"
+msgstr "Wiederholung speichern"
+
+msgid "Toggle studio mode"
+msgstr "Studiomodus umschalten"
+
+msgid "Save screenshot"
+msgstr "Screenshot speichern"
+
+msgid "Show status"
+msgstr "Status anzeigen"
+
+msgid "Scene"
+msgstr "Szene"
+
+msgid "Source"
+msgstr "Quelle"
+
+msgid "Visibility"
+msgstr "Sichtbarkeit"
+
+msgid "Input"
+msgstr "Eingang"
+
+msgid "Volume (dB)"
+msgstr "Lautstärke (dB)"
+
+msgid "File path"
+msgstr "Dateipfad"
+
+msgid "Like or unlike track"
+msgstr "Titel liken oder Like entfernen"
+
+msgid "Set volume"
+msgstr "Lautstärke setzen"
+
+msgid "Start playlist"
+msgstr "Wiedergabeliste starten"
+
+msgid "Playlist"
+msgstr "Wiedergabeliste"
+
+msgid "Device"
+msgstr "Gerät"
+
+msgid "Volume (%)"
+msgstr "Lautstärke (%)"
+
+msgid "Enabled"
+msgstr "Aktiviert"
+
+msgid "Shuffle"
+msgstr "Zufallswiedergabe"
+
+msgid "Repeat"
+msgstr "Wiederholung"
+
+msgid "Repeat mode"
+msgstr "Wiederholungsmodus"
+
+msgid "Playlist or album"
+msgstr "Wiedergabeliste oder Album"
+
+msgid "Track"
+msgstr "Titel"
+
+msgid "Create stream marker"
+msgstr "Stream-Markierung erstellen"
+
+msgid "Description"
+msgstr "Beschreibung"
+
+msgid "Create clip"
+msgstr "Clip erstellen"
+
+msgid "Include stream delay"
+msgstr "Stream-Verzögerung einbeziehen"
+
+msgid "Start ad break"
+msgstr "Werbepause starten"
+
+msgid "Length (seconds)"
+msgstr "Länge (Sekunden)"
+
+msgid "Send chat message"
+msgstr "Chat-Nachricht senden"
+
+msgid "Message"
+msgstr "Nachricht"
+
+msgid "Change stream title"
+msgstr "Stream-Titel ändern"
+
+msgid "Title"
+msgstr "Titel"
+
+msgid "Change category"
+msgstr "Kategorie ändern"
+
+msgid "Category"
+msgstr "Kategorie"
+
+msgid "Slow mode"
+msgstr "Langsamer Modus"
+
+msgid "Wait time (seconds)"
+msgstr "Wartezeit (Sekunden)"
+
+msgid "Emote-only chat"
+msgstr "Nur Emotes im Chat"
+
+msgid "Subscriber-only chat"
+msgstr "Nur Abonnenten im Chat"
+
+msgid "Muted"
+msgstr "Stummgeschaltet"
+
+msgid "Deafen"
+msgstr "Audio ausblenden"
+
+msgid "Deafened"
+msgstr "Audio ausgeblendet"
+
+msgid "Join voice channel"
+msgstr "Sprachkanal beitreten"
+
+msgid "Voice channel"
+msgstr "Sprachkanal"
+
+msgid "Leave voice channel"
+msgstr "Sprachkanal verlassen"
+
+msgid "Push-to-talk"
+msgstr "Push-to-talk"

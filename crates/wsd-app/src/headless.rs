@@ -3,6 +3,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
+use wsd_actions::integrations::OptionsJob;
 use wsd_actions::{
     ActionFinished, ActionJob, ActionOrigin, ActionOutcome, ActionWorker, IntegrationConfig,
     IntegrationEvent, IntegrationJob, IntegrationProvider, IntegrationVault, IntegrationWorker,
@@ -18,8 +19,8 @@ use wsd_core::{DeckModel, DeviceLayout};
 use wsd_deck::{DeckDevice, DeckEvent, DeckHotplugEvent, DeckRegistry, KeyMedia, Renderer};
 use wsd_net::DeviceIdentity;
 use wsd_net::{
-    ActionResultStatus, Message, PermissionDecision, SessionEvent, UserLevel, apply_config_changes,
-    sign_acl_entry,
+    ActionResultStatus, Message, OptionsTarget, PermissionDecision, SessionEvent, UserLevel,
+    apply_config_changes, sign_acl_entry,
 };
 
 use crate::network::{NetworkUpdate, NetworkWorker};
@@ -174,7 +175,9 @@ struct HeadlessState {
     show_menu: bool,
     render_dirty: bool,
     trusted_peers: BTreeSet<String>,
+    trusted_users: BTreeSet<String>,
     trusted_admins: BTreeSet<String>,
+    option_rate_limits: BTreeMap<String, VecDeque<Instant>>,
     pending_permissions: BTreeMap<String, HeadlessPendingPermission>,
     audit_log: VecDeque<String>,
     restart_requested: bool,
@@ -264,7 +267,9 @@ impl HeadlessState {
             show_menu: false,
             render_dirty: true,
             trusted_peers: BTreeSet::new(),
+            trusted_users: BTreeSet::new(),
             trusted_admins: BTreeSet::new(),
+            option_rate_limits: BTreeMap::new(),
             pending_permissions: BTreeMap::new(),
             audit_log: fs::read_to_string(paths.audit_file())
                 .ok()
@@ -413,6 +418,7 @@ pub fn run_headless(
                 update,
                 settings.role.unwrap_or_default(),
                 &action_worker,
+                integration_worker.as_ref(),
             );
             if settings.role == Some(AppRole::Host)
                 && !pair_code_requested
@@ -633,6 +639,7 @@ fn handle_network_update(
     update: NetworkUpdate,
     role: AppRole,
     action_worker: &ActionWorker,
+    integration_worker: Option<&IntegrationWorker>,
 ) {
     match update {
         NetworkUpdate::RoomReady(room) => {
@@ -669,6 +676,7 @@ fn handle_network_update(
                 from,
                 message,
                 role,
+                integration_worker,
             );
         }
         NetworkUpdate::Session(SessionEvent::Asset { sha256, bytes }) => {
@@ -694,6 +702,7 @@ fn handle_network_update(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_message(
     paths: &AppPaths,
     state: &mut HeadlessState,
@@ -702,6 +711,7 @@ fn handle_message(
     from: String,
     message: Message,
     role: AppRole,
+    integration_worker: Option<&IntegrationWorker>,
 ) {
     if role == AppRole::Host
         && !state.trusted_peers.contains(&from)
@@ -1092,6 +1102,9 @@ fn handle_message(
                 );
             } else {
                 state.trusted_peers.insert(from.clone());
+                if peer_role == wsd_net::Role::User {
+                    state.trusted_users.insert(from.clone());
+                }
                 let is_admin = peer_role == wsd_net::Role::User
                     && state
                         .config
@@ -1123,6 +1136,23 @@ fn handle_message(
             decision,
         } if role == AppRole::Host => {
             process_headless_decision(paths, state, network, &from, &request_id, decision);
+        }
+        Message::OptionsRequest {
+            request_id,
+            target,
+            settings,
+            query,
+        } if role == AppRole::Host => {
+            handle_headless_options_request(
+                state,
+                network,
+                integration_worker,
+                from,
+                request_id,
+                target,
+                settings,
+                query,
+            );
         }
         Message::ConfigSnapshotRequest if role == AppRole::Host => {
             send_message(
@@ -1677,7 +1707,113 @@ fn handle_integration_event(
                 );
             }
         }
+        IntegrationEvent::Options(finished) => {
+            if finished.requester == local_device_id {
+                log::warn!("headless host received an unexpected local option result");
+                return;
+            }
+            let (choices, error) = match finished.result {
+                Ok(choices) => (choices, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            send_message(
+                network,
+                &finished.requester,
+                Message::OptionsResponse {
+                    request_id: finished.request_id,
+                    choices,
+                    error,
+                },
+            );
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_headless_options_request(
+    state: &mut HeadlessState,
+    network: Option<&NetworkWorker>,
+    integration_worker: Option<&IntegrationWorker>,
+    requester: String,
+    request_id: String,
+    target: OptionsTarget,
+    settings: serde_json::Value,
+    query: String,
+) {
+    let error = if !state.trusted_users.contains(&requester) {
+        Some("only approved users can request options")
+    } else if !allow_headless_option_request(state, &requester) {
+        Some("too many option requests")
+    } else {
+        None
+    };
+    if let Some(error) = error {
+        send_message(
+            network,
+            &requester,
+            Message::OptionsResponse {
+                request_id,
+                choices: Vec::new(),
+                error: Some(error.into()),
+            },
+        );
+        return;
+    }
+    match target {
+        OptionsTarget::Integration { source } => {
+            let error = integration_worker
+                .ok_or_else(|| "integration worker unavailable".to_owned())
+                .and_then(|worker| {
+                    worker.list_options(OptionsJob {
+                        request_id: request_id.clone(),
+                        requester: requester.clone(),
+                        source,
+                        settings,
+                        query,
+                    })
+                })
+                .err();
+            if let Some(error) = error {
+                send_message(
+                    network,
+                    &requester,
+                    Message::OptionsResponse {
+                        request_id,
+                        choices: Vec::new(),
+                        error: Some(error),
+                    },
+                );
+            }
+        }
+        OptionsTarget::Plugin { .. } => send_message(
+            network,
+            &requester,
+            Message::OptionsResponse {
+                request_id,
+                choices: Vec::new(),
+                error: Some("dynamic plugin options require wsd:plugin@0.2.0 (#11)".into()),
+            },
+        ),
+    }
+}
+
+fn allow_headless_option_request(state: &mut HeadlessState, requester: &str) -> bool {
+    let now = Instant::now();
+    let recent = state
+        .option_rate_limits
+        .entry(requester.to_owned())
+        .or_default();
+    while recent
+        .front()
+        .is_some_and(|request| now.duration_since(*request) >= Duration::from_secs(1))
+    {
+        recent.pop_front();
+    }
+    if recent.len() >= 5 {
+        return false;
+    }
+    recent.push_back(now);
+    true
 }
 
 fn queue_headless_permission(
@@ -2838,6 +2974,18 @@ mod tests {
         for digit in 0..=9 {
             assert!(labels.contains(&digit.to_string()));
         }
+    }
+
+    #[test]
+    fn headless_option_requests_are_limited_per_user() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test(Dirs::inside(temp.path()));
+        let mut state = HeadlessState::load(&paths, AppRole::Host);
+        for _ in 0..5 {
+            assert!(allow_headless_option_request(&mut state, "user"));
+        }
+        assert!(!allow_headless_option_request(&mut state, "user"));
+        assert!(allow_headless_option_request(&mut state, "another-user"));
     }
 
     #[test]
