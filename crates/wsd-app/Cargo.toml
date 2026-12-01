@@ -36,6 +36,7 @@ gui = [
     "dep:sha2",
     "dep:url",
     "dep:wsd-actions",
+    "dep:wsd-plugin-format",
     "dep:zip",
 ]
 hardware = ["dep:wsd-deck"]
@@ -78,6 +79,7 @@ wsd-actions = { workspace = true, optional = true }
 wsd-core.workspace = true
 wsd-deck = { workspace = true, optional = true }
 wsd-net.workspace = true
+wsd-plugin-format = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 
 [build-dependencies]
@@ -103,6 +105,7 @@ assets = [
     ["../../licenses/*", "usr/share/doc/wireless-stream-deck/licenses/", "644"],
     ["../../packaging/linux/wireless-stream-deck.desktop", "usr/share/applications/wireless-stream-deck.desktop", "644"],
     ["../../packaging/linux/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", "usr/share/metainfo/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", "644"],
+    ["../../packaging/linux/io.github.moonyxk.WirelessStreamDeck.mime.xml", "usr/share/mime/packages/io.github.moonyxk.WirelessStreamDeck.xml", "644"],
     ["../../assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg", "644"],
     ["../../packaging/linux/70-streamdeck.rules", "lib/udev/rules.d/70-streamdeck.rules", "644"],
 ]
@@ -133,6 +136,7 @@ assets = [
     { source = "../../licenses/*", dest = "/usr/share/doc/wireless-stream-deck/licenses/", mode = "644", doc = true },
     { source = "../../packaging/linux/wireless-stream-deck.desktop", dest = "/usr/share/applications/wireless-stream-deck.desktop", mode = "644" },
     { source = "../../packaging/linux/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", dest = "/usr/share/metainfo/io.github.moonyxk.WirelessStreamDeck.metainfo.xml", mode = "644" },
+    { source = "../../packaging/linux/io.github.moonyxk.WirelessStreamDeck.mime.xml", dest = "/usr/share/mime/packages/io.github.moonyxk.WirelessStreamDeck.xml", mode = "644" },
     { source = "../../assets/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.moonyxk.WirelessStreamDeck.svg", mode = "644" },
     { source = "../../packaging/linux/70-streamdeck.rules", dest = "/usr/lib/udev/rules.d/70-streamdeck.rules", mode = "644" },
 ]

@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
-use serde::Deserialize;
 use serde_json::Value;
 use wasmtime::component::{Component, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+pub use wsd_plugin_format::{
+    PackageInfo, PluginAction, PluginManifest, SignatureStatus, VerifiedPackage,
+};
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -24,50 +26,6 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FUEL: u64 = 20_000_000;
 const MAX_RESULT_BYTES: usize = 64 * 1024;
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
-pub struct PluginManifest {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub component: String,
-    pub capabilities: Vec<String>,
-    pub actions: Vec<PluginAction>,
-}
-
-impl Default for PluginManifest {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            version: "0.0.0".into(),
-            component: "plugin.wasm".into(),
-            capabilities: Vec::new(),
-            actions: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
-pub struct PluginAction {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub settings_schema: Value,
-}
-
-impl Default for PluginAction {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            description: String::new(),
-            settings_schema: Value::Object(serde_json::Map::new()),
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginDescriptor {
@@ -192,7 +150,6 @@ impl PluginManager {
     pub fn install(source: &Path, directory: &Path) -> Result<PluginDescriptor, String> {
         let engine = plugin_engine()?;
         let plugin = load_plugin(&engine, source)?;
-        let descriptor = descriptor(&plugin.manifest);
         let canonical_source = fs::canonicalize(source)
             .map_err(|error| format!("could not resolve {}: {error}", source.display()))?;
         let component_path =
@@ -201,53 +158,68 @@ impl PluginManager {
             .map_err(|error| format!("could not read plugin manifest: {error}"))?;
         let component_bytes = fs::read(&component_path)
             .map_err(|error| format!("could not read plugin component: {error}"))?;
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-        let token = uuid::Uuid::new_v4();
-        let staging = directory.join(format!(".{}-install-{token}", descriptor.id));
-        let backup = directory.join(format!(".{}-backup-{token}", descriptor.id));
-        fs::create_dir_all(&staging).map_err(|error| format!("could not stage plugin: {error}"))?;
-        let install_result = (|| {
-            fs::write(staging.join("plugin.toml"), manifest_bytes)
-                .map_err(|error| format!("could not stage plugin manifest: {error}"))?;
-            let staged_component = staging.join(&plugin.manifest.component);
-            if let Some(parent) = staged_component.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("could not stage component directory: {error}"))?;
-            }
-            fs::write(&staged_component, component_bytes)
-                .map_err(|error| format!("could not stage plugin component: {error}"))?;
-            load_plugin(&engine, &staging)?;
-            let destination = directory.join(&descriptor.id);
-            let had_previous = destination.exists();
-            if had_previous {
-                fs::rename(&destination, &backup)
-                    .map_err(|error| format!("could not back up installed plugin: {error}"))?;
-            }
-            if let Err(error) = fs::rename(&staging, &destination) {
-                if had_previous && let Err(rollback) = fs::rename(&backup, &destination) {
-                    return Err(format!(
-                        "could not install plugin: {error}; rollback also failed: {rollback}"
-                    ));
-                }
-                return Err(format!("could not install plugin: {error}"));
-            }
-            if had_previous {
-                fs::remove_dir_all(&backup)
-                    .map_err(|error| format!("could not remove old plugin backup: {error}"))?;
-            }
-            Ok(())
-        })();
-        if let Err(install_error) = &install_result
-            && let Err(cleanup) = fs::remove_dir_all(&staging)
-            && staging.exists()
+        install_validated(
+            &engine,
+            directory,
+            &plugin.manifest,
+            &manifest_bytes,
+            &plugin.manifest.component,
+            &component_bytes,
+            None,
+        )
+    }
+
+    /// Verifies and atomically installs a `.wsd` package. Existing unpacked
+    /// plugin directories remain discoverable for backwards compatibility.
+    pub fn install_package(package: &Path, directory: &Path) -> Result<PluginDescriptor, String> {
+        Self::install_package_if_unchanged(package, directory, None)
+    }
+
+    /// Installs a `.wsd` only if it is still byte-for-byte identical to the
+    /// archive shown in the confirmation dialog.
+    pub fn install_package_if_unchanged(
+        package: &Path,
+        directory: &Path,
+        expected_archive_sha256: Option<&str>,
+    ) -> Result<PluginDescriptor, String> {
+        let engine = plugin_engine()?;
+        let verified =
+            wsd_plugin_format::verify_package(package, &[]).map_err(|error| error.to_string())?;
+        if expected_archive_sha256.is_some_and(|expected| verified.info.archive_sha256 != expected)
         {
-            return Err(format!(
-                "{install_error}; staging cleanup also failed: {cleanup}"
-            ));
+            return Err("plugin package changed after verification; review it again".into());
         }
-        install_result?;
-        Ok(descriptor)
+        validate_manifest(&verified.manifest, package)?;
+        install_validated(
+            &engine,
+            directory,
+            &verified.manifest,
+            &verified.plugin_toml,
+            &verified.manifest.component,
+            &verified.component,
+            verified.icon.as_deref(),
+        )
+    }
+
+    /// Reads a `.wsd` package for the installation confirmation without
+    /// changing the plugin directory.
+    pub fn inspect_package(package: &Path) -> Result<PackageInfo, String> {
+        Self::inspect_package_with_keys(package, &[])
+    }
+
+    /// Reads a `.wsd` package and classifies its signature using the configured
+    /// publisher key set.
+    pub fn inspect_package_with_keys(
+        package: &Path,
+        trusted_public_keys: &[ed25519_dalek::VerifyingKey],
+    ) -> Result<PackageInfo, String> {
+        let engine = plugin_engine()?;
+        let verified = wsd_plugin_format::verify_package(package, trusted_public_keys)
+            .map_err(|error| error.to_string())?;
+        validate_manifest(&verified.manifest, package)?;
+        Component::new(&engine, verified.component)
+            .map_err(|error| format!("invalid component in {}: {error}", package.display()))?;
+        Ok(verified.info)
     }
 
     #[must_use]
@@ -400,19 +372,76 @@ impl Drop for PluginWorker {
     }
 }
 
-fn validate_manifest(manifest: &PluginManifest, directory: &Path) -> Result<(), String> {
-    if manifest.id.is_empty()
-        || manifest.name.is_empty()
-        || !manifest
-            .id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+fn install_validated(
+    engine: &Engine,
+    directory: &Path,
+    manifest: &PluginManifest,
+    manifest_bytes: &[u8],
+    component_name: &str,
+    component_bytes: &[u8],
+    icon: Option<&[u8]>,
+) -> Result<PluginDescriptor, String> {
+    let descriptor = descriptor(manifest);
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+    let token = uuid::Uuid::new_v4();
+    let staging = directory.join(format!(".{}-install-{token}", descriptor.id));
+    let backup = directory.join(format!(".{}-backup-{token}", descriptor.id));
+    fs::create_dir_all(&staging).map_err(|error| format!("could not stage plugin: {error}"))?;
+    let install_result = (|| {
+        fs::write(staging.join("plugin.toml"), manifest_bytes)
+            .map_err(|error| format!("could not stage plugin manifest: {error}"))?;
+        let staged_component = safe_component_path(&staging, component_name)?;
+        if let Some(parent) = staged_component.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("could not stage component directory: {error}"))?;
+        }
+        fs::write(&staged_component, component_bytes)
+            .map_err(|error| format!("could not stage plugin component: {error}"))?;
+        if let Some(icon) = icon {
+            fs::write(staging.join("icon.png"), icon)
+                .map_err(|error| format!("could not stage plugin icon: {error}"))?;
+        }
+        load_plugin(engine, &staging)?;
+        let destination = directory.join(&descriptor.id);
+        let had_previous = destination.exists();
+        if had_previous {
+            fs::rename(&destination, &backup)
+                .map_err(|error| format!("could not back up installed plugin: {error}"))?;
+        }
+        if let Err(error) = fs::rename(&staging, &destination) {
+            if had_previous && let Err(rollback) = fs::rename(&backup, &destination) {
+                return Err(format!(
+                    "could not install plugin: {error}; rollback also failed: {rollback}"
+                ));
+            }
+            return Err(format!("could not install plugin: {error}"));
+        }
+        if had_previous {
+            fs::remove_dir_all(&backup)
+                .map_err(|error| format!("could not remove old plugin backup: {error}"))?;
+        }
+        Ok(())
+    })();
+    if let Err(install_error) = &install_result
+        && let Err(cleanup) = fs::remove_dir_all(&staging)
+        && staging.exists()
     {
         return Err(format!(
-            "plugin manifest {} has an invalid ID or name",
-            directory.display()
+            "{install_error}; staging cleanup also failed: {cleanup}"
         ));
     }
+    install_result?;
+    Ok(descriptor)
+}
+
+fn validate_manifest(manifest: &PluginManifest, directory: &Path) -> Result<(), String> {
+    wsd_plugin_format::validate_plugin_manifest(manifest).map_err(|error| {
+        format!(
+            "plugin manifest {} is invalid: {error}",
+            directory.display()
+        )
+    })?;
     let unsupported = manifest
         .capabilities
         .iter()
@@ -428,25 +457,6 @@ fn validate_manifest(manifest: &PluginManifest, directory: &Path) -> Result<(), 
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
-    }
-    let mut action_ids = manifest
-        .actions
-        .iter()
-        .map(|action| action.id.clone())
-        .collect::<Vec<_>>();
-    action_ids.sort();
-    if action_ids.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(format!("plugin {} has duplicate action IDs", manifest.id));
-    }
-    if manifest.actions.iter().any(|action| {
-        action.id.is_empty()
-            || action.name.is_empty()
-            || !action
-                .id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    }) {
-        return Err(format!("plugin {} has an invalid action", manifest.id));
     }
     Ok(())
 }
@@ -559,6 +569,26 @@ fn canonical_component_path(directory: &Path, component: &str) -> Result<PathBuf
 mod tests {
     use super::*;
 
+    fn sample_source() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("plugins")
+            .join("sample")
+    }
+
+    fn sample_package(directory: &Path) -> PathBuf {
+        let package = directory.join("sample-0.1.0.wsd");
+        wsd_plugin_format::package_directory(&sample_source(), &package, None).unwrap();
+        package
+    }
+
+    fn install_sample(directory: &Path) -> PluginManager {
+        let staging = tempfile::tempdir().unwrap();
+        let package = sample_package(staging.path());
+        PluginManager::install_package(&package, directory).unwrap();
+        PluginManager::discover(directory).unwrap()
+    }
+
     #[test]
     fn manifest_rejects_escape_and_undeclared_capabilities() {
         assert!(safe_component_path(Path::new("plugin"), "../secret.wasm").is_err());
@@ -587,10 +617,8 @@ mod tests {
 
     #[test]
     fn sample_component_executes_inside_the_sandbox() {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("plugins");
-        let manager = PluginManager::discover(&directory).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let manager = install_sample(directory.path());
         assert!(
             manager
                 .descriptors()
@@ -613,25 +641,21 @@ mod tests {
 
     #[test]
     fn sample_component_results_are_bounded() {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("plugins");
-        let manager = PluginManager::discover(&directory).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let manager = install_sample(directory.path());
         let settings = serde_json::json!({"text": "x".repeat(MAX_RESULT_BYTES)});
         let error = manager.execute("sample", "echo", &settings).unwrap_err();
         assert!(error.to_string().contains("exceeds 64 KiB"));
     }
 
     #[test]
-    fn installs_and_validates_a_plugin_atomically() {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("plugins")
-            .join("sample");
+    fn installs_and_validates_a_package_atomically() {
         let temporary = tempfile::tempdir().unwrap();
-        let installed = PluginManager::install(&source, temporary.path()).unwrap();
+        let package = sample_package(temporary.path());
+        let destination = tempfile::tempdir().unwrap();
+        let installed = PluginManager::install_package(&package, destination.path()).unwrap();
         assert_eq!(installed.id, "sample");
-        let manager = PluginManager::discover(temporary.path()).unwrap();
+        let manager = PluginManager::discover(destination.path()).unwrap();
         assert_eq!(
             manager
                 .execute("sample", "echo", &serde_json::json!({"installed": true}))
@@ -642,30 +666,26 @@ mod tests {
 
     #[test]
     fn invalid_replacement_keeps_the_installed_plugin_and_ignores_recovery_folders() {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("plugins")
-            .join("sample");
         let temporary = tempfile::tempdir().unwrap();
-        PluginManager::install(&source, temporary.path()).unwrap();
+        let package = sample_package(temporary.path());
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package(&package, destination.path()).unwrap();
 
         let invalid = tempfile::tempdir().unwrap();
-        fs::copy(
-            source.join("plugin.wasm"),
-            invalid.path().join("plugin.wasm"),
-        )
-        .unwrap();
         fs::write(
             invalid.path().join("plugin.toml"),
-            "id = \"sample\"\nname = \"Broken\"\nversion = \"0.1.1\"\ncomponent = \"missing.wasm\"\ncapabilities = []\n",
+            fs::read(sample_source().join("plugin.toml")).unwrap(),
         )
         .unwrap();
-        assert!(PluginManager::install(invalid.path(), temporary.path()).is_err());
+        fs::write(invalid.path().join("plugin.wasm"), b"not a component").unwrap();
+        let invalid_package = invalid.path().join("invalid.wsd");
+        wsd_plugin_format::package_directory(invalid.path(), &invalid_package, None).unwrap();
+        assert!(PluginManager::install_package(&invalid_package, destination.path()).is_err());
 
-        let recovery = temporary.path().join(".sample-install-interrupted");
+        let recovery = destination.path().join(".sample-install-interrupted");
         fs::create_dir(&recovery).unwrap();
         fs::write(recovery.join("plugin.toml"), "invalid").unwrap();
-        let manager = PluginManager::discover(temporary.path()).unwrap();
+        let manager = PluginManager::discover(destination.path()).unwrap();
         assert_eq!(manager.descriptors().len(), 1);
         assert_eq!(
             manager
@@ -677,13 +697,11 @@ mod tests {
 
     #[test]
     fn a_rejected_plugin_does_not_hide_the_valid_ones() {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("plugins")
-            .join("sample");
         let temporary = tempfile::tempdir().unwrap();
-        PluginManager::install(&source, temporary.path()).unwrap();
-        let broken = temporary.path().join("broken");
+        let package = sample_package(temporary.path());
+        let destination = tempfile::tempdir().unwrap();
+        PluginManager::install_package(&package, destination.path()).unwrap();
+        let broken = destination.path().join("broken");
         fs::create_dir(&broken).unwrap();
         fs::write(
             broken.join("plugin.toml"),
@@ -691,11 +709,48 @@ mod tests {
         )
         .unwrap();
 
-        let manager = PluginManager::discover(temporary.path()).unwrap();
+        let manager = PluginManager::discover(destination.path()).unwrap();
         let descriptors = manager.descriptors();
         assert_eq!(descriptors.len(), 1);
         assert_eq!(descriptors[0].id, "sample");
         assert_eq!(manager.rejected().len(), 1);
         assert!(manager.rejected()[0].contains("unsupported capabilities"));
+    }
+
+    #[test]
+    fn existing_directory_plugins_remain_loadable() {
+        let plugins = sample_source().parent().unwrap().to_path_buf();
+        let manager = PluginManager::discover(&plugins).unwrap();
+        assert!(
+            manager
+                .descriptors()
+                .iter()
+                .any(|plugin| plugin.id == "sample")
+        );
+    }
+
+    #[test]
+    fn confirmed_package_cannot_change_before_installation() {
+        let source = sample_source();
+        let fixture = tempfile::tempdir().unwrap();
+        let original = fixture.path().join("sample.wsd");
+        wsd_plugin_format::package_directory(&source, &original, None).unwrap();
+        let digest = PluginManager::inspect_package(&original)
+            .unwrap()
+            .archive_sha256;
+
+        let changed = fixture.path().join("changed");
+        fs::create_dir(&changed).unwrap();
+        fs::copy(source.join("plugin.toml"), changed.join("plugin.toml")).unwrap();
+        fs::copy(source.join("plugin.wasm"), changed.join("plugin.wasm")).unwrap();
+        let mut manifest = fs::read_to_string(changed.join("plugin.toml")).unwrap();
+        manifest = manifest.replace("version = \"0.1.0\"", "version = \"0.1.1\"");
+        fs::write(changed.join("plugin.toml"), manifest).unwrap();
+        wsd_plugin_format::package_directory(&changed, &original, None).unwrap();
+
+        let error =
+            PluginManager::install_package_if_unchanged(&original, fixture.path(), Some(&digest))
+                .unwrap_err();
+        assert!(error.contains("changed after verification"));
     }
 }

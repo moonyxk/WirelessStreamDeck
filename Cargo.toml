@@ -5,6 +5,8 @@ members = [
     "crates/wsd-core",
     "crates/wsd-deck",
     "crates/wsd-net",
+    "crates/wsd-plugin",
+    "crates/wsd-plugin-format",
     "xtask",
 ]
 resolver = "3"
@@ -56,6 +58,7 @@ ratatui = "0.29.0"
 resvg = { version = "0.50.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+semver = "1.0.27"
 sha2 = "0.11.2"
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "parsing", "serde"] }
@@ -73,3 +76,4 @@ wsd-actions = { path = "crates/wsd-actions" }
 wsd-core = { path = "crates/wsd-core" }
 wsd-deck = { path = "crates/wsd-deck" }
 wsd-net = { path = "crates/wsd-net" }
+wsd-plugin-format = { path = "crates/wsd-plugin-format" }

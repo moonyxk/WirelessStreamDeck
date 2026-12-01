@@ -21,7 +21,7 @@ pub use permissions::{
     permission_status, remove_expired, sensitive_scopes,
 };
 pub use plugins::{
-    PluginActionDescriptor, PluginDescriptor, PluginFinished, PluginJob, PluginManager,
-    PluginWorker,
+    PackageInfo, PluginActionDescriptor, PluginDescriptor, PluginFinished, PluginJob,
+    PluginManager, PluginWorker, SignatureStatus,
 };
 pub use worker::{ActionFinished, ActionJob, ActionOrigin, ActionWorker};

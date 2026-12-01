@@ -1,6 +1,6 @@
 wit_bindgen::generate!({
     world: "plugin",
-    path: "../../crates/wsd-actions/wit/plugin.wit",
+    path: "wit/plugin.wit",
 });
 
 struct SamplePlugin;

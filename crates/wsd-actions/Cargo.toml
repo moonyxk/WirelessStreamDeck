@@ -10,6 +10,7 @@ description = "Action execution, integrations, and plugins for Wireless Stream D
 
 [dependencies]
 base64.workspace = true
+ed25519-dalek.workspace = true
 enigo.workspace = true
 fastframe-file.workspace = true
 getrandom.workspace = true
@@ -29,6 +30,7 @@ url.workspace = true
 uuid.workspace = true
 wsd-core.workspace = true
 wsd-net.workspace = true
+wsd-plugin-format.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 

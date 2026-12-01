@@ -7779,6 +7779,7 @@ name = "wsd-actions"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "ed25519-dalek",
  "enigo",
  "fastframe-file",
  "futures-util",
@@ -7801,6 +7802,7 @@ dependencies = [
  "wasmtime-wasi",
  "wsd-core",
  "wsd-net",
+ "wsd-plugin-format",
 ]
 
 [[package]]
@@ -7845,6 +7847,7 @@ dependencies = [
  "wsd-core",
  "wsd-deck",
  "wsd-net",
+ "wsd-plugin-format",
  "zip",
 ]
 
@@ -7902,6 +7905,36 @@ dependencies = [
  "uuid",
  "wsd-core",
  "zeroize",
+]
+
+[[package]]
+name = "wsd-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "tempfile",
+ "toml",
+ "wsd-plugin-format",
+]
+
+[[package]]
+name = "wsd-plugin-format"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "zip",
 ]
 
 [[package]]
