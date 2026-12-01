@@ -12,7 +12,7 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 | 1 | #3 | Headless/Command Line for AnyDistro | [03-tui-client.md](03-tui-client.md) | Feature | Umgesetzt |
 | 2 | #4 | Only-LAN-Verbindung | [04-lan-mode.md](04-lan-mode.md) | Feature (Netzwerk) | Nicht gemacht |
 | 3 | #5 | TurboRepo? | [05-turborepo.md](05-turborepo.md) | Evaluierung | Umgesetzt |
-| 4 | #6 | Plugins als `.wsd` + Doppelklick-Installation | [06-wsd-plugin-package.md](06-wsd-plugin-package.md) | Feature (Plugins) | Nicht gemacht |
+| 4 | #6 | Plugins als `.wsd` + Doppelklick-Installation | [06-wsd-plugin-package.md](06-wsd-plugin-package.md) | Feature (Plugins) | Umgesetzt |
 | 5 | #7 | Nur am PC nutzen (Rolle „Lokal“) | [07-local-role.md](07-local-role.md) | Feature | Nicht gemacht |
 | 6 | #8 | Tray (mit Windows-Start) | [08-tray-autostart.md](08-tray-autostart.md) | Feature | Umgesetzt |
 | 7 | #9 | Ein Client, mehrere Hosts | [09-multi-host.md](09-multi-host.md) | Feature (Netzwerk) | Nicht gemacht |
@@ -91,7 +91,7 @@ graph LR
 |---|---|---|
 | 1 – Schnelle Gewinne | **#5** → **#10** → **#8** | #5 ist nur eine Entscheidung und legt die npm-Struktur fest. #10 schafft das Hilfe-Menü, das #15 braucht. #8 ist unabhängig und klein. |
 | 2 – Integrationen | **#17** → **#18** (schließt **#16**) | Behebt bestehende Schwächen. #18 braucht verbundene Integrationen aus #17. Plugin-Teil von #18 kann bis nach #11 warten. |
-| 3 – Plugin-Pipeline | **#6** → **#11** → **#13** → **#12** | `.wsd` + Signatur sind Basis für alles. #11 bringt Capabilities und das Repo `wsd-plugins`. Galerie (#13) vor PowerPoint, damit #12 direkt veröffentlicht wird – #12 kann auch parallel zu #13 laufen. |
+| 3 – Plugin-Pipeline | **#6 (umgesetzt)** → **#11** → **#13** → **#12** | `.wsd` + Signatur sind umgesetzt. #11 bringt nun Capabilities und das Repo `wsd-plugins`. Galerie (#13) vor PowerPoint, damit #12 direkt veröffentlicht wird – #12 kann auch parallel zu #13 laufen. |
 | 4 – Rollen + Netzwerk | **#7** → **#4** → **#25** → **#9** → **#3** | #7 vereinfacht die Startlogik, bevor #4 den Transport umbaut. #25 integriert physische und virtuelle Client-Decks. #9 baut danach die Switch-Taste pro Deck auf. Die TUI (#3) kommt zuletzt und übernimmt den stabilisierten Deck-/Multi-Host-Pfad. |
 | 5 – Web-Client | **#14/#19** | Nach #4 (ein `wsd-net`-Umbau statt zwei) und nach #18/#9 (stabiles Protokoll). |
 | 6 – Status + Diagnostik | **#23** → **#24** | #23 nutzt vorhandene Presence-/Hello-Daten. #24 baut auf dieser Oberfläche und der Diagnostikfläche auf. |

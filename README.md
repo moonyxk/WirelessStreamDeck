@@ -19,6 +19,24 @@ startet `npx wireless-stream-deck tui --pair-code 123456` den Kopplungsversuch
 direkt. Pfeiltasten wählen eine Taste, Enter/Leertaste drücken sie, `1`–`9`/`0`
 drücken direkt, Maus-Klicks werden ebenfalls angenommen und `l` zeigt das lokale Log.
 
+## Plugins
+
+Der Desktop-Host installiert signierte oder unsignierte Plugins als sichere
+`.wsd`-Pakete. Doppelklick, Drag&Drop oder **Einstellungen → Plugins** zeigen
+Name, Version, Signatur und Capabilities vor der Installation. Das Entwickler-Werkzeug
+wird ebenfalls über npm ausgeliefert:
+
+```powershell
+npx wsd-plugin new demo
+cd demo
+npx wsd-plugin build
+npx wsd-plugin pack
+npx wsd-plugin verify demo-0.1.0.wsd
+```
+
+Format, Schlüsselablage und Sandbox-Grenzen stehen in
+[`docs/plugin/plugin-api.md`](./docs/plugin/plugin-api.md).
+
 ## Fehler melden
 
 In der App unten in der Seitenleiste **Hilfe → Fehler melden** wählen (oder auf der

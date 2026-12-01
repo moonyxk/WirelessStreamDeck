@@ -69,6 +69,12 @@ fn sync_version(args: &[String]) -> Result<(), String> {
         check,
         replace_npm_versions,
     )?;
+    sync_required_text(
+        &root.join("npm/wsd-plugin/package.json"),
+        &version,
+        check,
+        replace_npm_versions,
+    )?;
     sync_optional_text(
         &root.join("packaging/windows/main.wxs"),
         &version,
@@ -251,7 +257,11 @@ fn sync_linux_metadata(root: &Path, version: &str, check: bool) -> Result<(), St
             )
         })?;
         let path = entry.path();
-        if path.extension() == Some(OsStr::new("xml")) {
+        if path.extension() == Some(OsStr::new("xml"))
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".metainfo.xml"))
+        {
             paths.push(path);
         }
     }
@@ -296,16 +306,24 @@ fn replace_json_version(contents: &str, version: &str) -> Result<String, String>
 
 fn replace_npm_versions(contents: &str, version: &str) -> Result<String, String> {
     let mut contents = replace_json_version(contents, version)?;
-    for package in [
-        "wireless-stream-deck-darwin-arm64",
-        "wireless-stream-deck-darwin-x64",
-        "wireless-stream-deck-linux-arm",
-        "wireless-stream-deck-linux-arm64",
-        "wireless-stream-deck-linux-x64",
-        "wireless-stream-deck-win32-arm64",
-        "wireless-stream-deck-win32-x64",
+    let package = if contents.contains("\"name\": \"wsd-plugin\"") {
+        "wsd-plugin"
+    } else if contents.contains("\"name\": \"wireless-stream-deck\"") {
+        "wireless-stream-deck"
+    } else {
+        return Err("npm manifest has no supported package name".into());
+    };
+    for platform in [
+        "darwin-arm64",
+        "darwin-x64",
+        "linux-arm",
+        "linux-arm64",
+        "linux-x64",
+        "win32-arm64",
+        "win32-x64",
     ] {
-        contents = replace_quoted_value_after(&contents, &format!("\"{package}\""), ':', version)?;
+        let key = format!("\"{package}-{platform}\"");
+        contents = replace_quoted_value_after(&contents, &key, ':', version)?;
     }
     Ok(contents)
 }
@@ -510,6 +528,7 @@ mod tests {
     #[test]
     fn replaces_npm_launcher_and_platform_versions() {
         let manifest = r#"{
+  "name": "wireless-stream-deck",
   "version": "9.9.9",
   "optionalDependencies": {
     "wireless-stream-deck-darwin-arm64": "9.9.9",
@@ -519,6 +538,26 @@ mod tests {
     "wireless-stream-deck-linux-x64": "9.9.9",
     "wireless-stream-deck-win32-arm64": "9.9.9",
     "wireless-stream-deck-win32-x64": "9.9.9"
+  }
+}"#;
+        let updated = replace_npm_versions(manifest, "0.1.0").unwrap();
+        assert!(!updated.contains("9.9.9"));
+        assert_eq!(updated.matches("\"0.1.0\"").count(), 8);
+    }
+
+    #[test]
+    fn replaces_plugin_npm_launcher_and_platform_versions() {
+        let manifest = r#"{
+  "name": "wsd-plugin",
+  "version": "9.9.9",
+  "optionalDependencies": {
+    "wsd-plugin-darwin-arm64": "9.9.9",
+    "wsd-plugin-darwin-x64": "9.9.9",
+    "wsd-plugin-linux-arm": "9.9.9",
+    "wsd-plugin-linux-arm64": "9.9.9",
+    "wsd-plugin-linux-x64": "9.9.9",
+    "wsd-plugin-win32-arm64": "9.9.9",
+    "wsd-plugin-win32-x64": "9.9.9"
   }
 }"#;
         let updated = replace_npm_versions(manifest, "0.1.0").unwrap();

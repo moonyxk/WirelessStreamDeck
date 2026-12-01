@@ -1,0 +1,37 @@
+{
+  "name": "wsd-plugin",
+  "version": "0.1.0",
+  "description": "Build, package and verify Wireless Stream Deck plugins",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moonyxk/WirelessStreamDeck.git"
+  },
+  "license": "MIT OR Apache-2.0",
+  "bin": {
+    "wsd-plugin": "bin/wsd-plugin.js"
+  },
+  "files": [
+    "bin",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "licenses"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "wsd-plugin-darwin-arm64": "0.1.0",
+    "wsd-plugin-darwin-x64": "0.1.0",
+    "wsd-plugin-linux-arm": "0.1.0",
+    "wsd-plugin-linux-arm64": "0.1.0",
+    "wsd-plugin-linux-x64": "0.1.0",
+    "wsd-plugin-win32-arm64": "0.1.0",
+    "wsd-plugin-win32-x64": "0.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       build_tui:
-        description: Build and package the TUI binaries
+        description: Build and package the TUI and plugin CLI binaries
         required: true
         default: false
         type: boolean
@@ -27,7 +27,7 @@ on:
         type: boolean
         default: false
       build_tui:
-        description: Build and package the TUI binaries
+        description: Build and package the TUI and plugin CLI binaries
         required: false
         type: boolean
         default: false
@@ -44,6 +44,7 @@ env:
   WSD_API_BASE: ${{ vars.WSD_API_BASE || secrets.WSD_API_BASE || '' }}
   WSD_UPDATE_PUBLIC_KEY: ${{ vars.WSD_UPDATE_PUBLIC_KEY || '' }}
   WSD_ADMIN_PUBKEY: ${{ vars.WSD_ADMIN_PUBKEY || secrets.WSD_ADMIN_PUBKEY || '' }}
+  WSD_PLUGIN_PUBKEY: ${{ vars.WSD_PLUGIN_PUBKEY || '' }}
   WSD_AUTH_URL: ${{ vars.WSD_AUTH_URL || secrets.WSD_AUTH_URL || '' }}
 
 jobs:
@@ -151,13 +152,15 @@ jobs:
           cargo test --package wsd-app --no-default-features --features tui,hardware tui::
 
       - name: Test npm launcher
-        run: npm test --prefix npm/wireless-stream-deck
+        run: |
+          npm test --prefix npm/wireless-stream-deck
+          npm test --prefix npm/wsd-plugin
 
       - name: Verify version synchronization
         run: cargo xtask sync-version --check
 
   tui:
-    name: TUI ${{ matrix.name }}
+    name: CLI ${{ matrix.name }}
     needs: check
     if: inputs.build_tui == true
     runs-on: ${{ matrix.os }}
@@ -226,8 +229,19 @@ jobs:
         if: ${{ !matrix.use_cross }}
         run: cargo build --release --locked --target ${{ matrix.target }} --package wsd-app --no-default-features --features ${{ matrix.features }}
 
+      - name: Build plugin CLI with cross
+        if: matrix.use_cross
+        run: cross build --release --locked --target ${{ matrix.target }} --package wsd-plugin
+
+      - name: Build plugin CLI
+        if: ${{ !matrix.use_cross }}
+        run: cargo build --release --locked --target ${{ matrix.target }} --package wsd-plugin
+
       - name: Stage npm platform package
         run: node npm/stage-platform.mjs --target ${{ matrix.target }} --output npm-stage
+
+      - name: Stage plugin CLI npm platform package
+        run: node npm/stage-platform.mjs --package wsd-plugin --target ${{ matrix.target }} --output npm-plugin-stage
 
       - name: Archive Unix TUI binary
         if: runner.os != 'Windows'
@@ -256,6 +270,31 @@ jobs:
             -DestinationPath "dist/wsd-v$version-${{ matrix.target }}.zip" `
             -Force
 
+      - name: Archive Unix plugin CLI
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < version.txt)"
+          tar \
+            -czf "dist/wsd-plugin-v${version}-${{ matrix.target }}.tar.gz" \
+            -C "target/${{ matrix.target }}/release" wsd-plugin \
+            -C "$GITHUB_WORKSPACE" LICENSE-MIT LICENSE-APACHE licenses
+
+      - name: Archive Windows plugin CLI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Get-Content version.txt -Raw).Trim()
+          Compress-Archive `
+            -Path `
+              "target/${{ matrix.target }}/release/wsd-plugin.exe", `
+              "LICENSE-MIT", `
+              "LICENSE-APACHE", `
+              "licenses" `
+            -DestinationPath "dist/wsd-plugin-v$version-${{ matrix.target }}.zip" `
+            -Force
+
       - name: Upload TUI release artifact
         uses: actions/upload-artifact@v7
         with:
@@ -269,6 +308,14 @@ jobs:
         with:
           name: tui-npm-${{ matrix.target }}
           path: npm-stage/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload plugin CLI npm platform package
+        uses: actions/upload-artifact@v7
+        with:
+          name: wsd-plugin-npm-${{ matrix.target }}
+          path: npm-plugin-stage/*
           if-no-files-found: error
           retention-days: 14
 

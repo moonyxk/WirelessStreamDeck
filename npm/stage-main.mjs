@@ -8,17 +8,25 @@ const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
 );
-const output = path.resolve(process.argv[2] ?? "npm-main");
-const destination = path.join(output, "wireless-stream-deck");
+const product = argument("--package") ?? "wireless-stream-deck";
+const positionalOutput =
+  process.argv[2]?.startsWith("--") === false ? process.argv[2] : undefined;
+const output = path.resolve(
+  argument("--output") ?? positionalOutput ?? "npm-main",
+);
+const destination = path.join(output, product);
 
 await rm(destination, { force: true, recursive: true });
 await mkdir(destination, { recursive: true });
 await cp(
-  path.join(repository, "npm", "wireless-stream-deck"),
+  path.join(repository, "npm", product),
   destination,
   { recursive: true },
 );
-await chmod(path.join(destination, "bin", "wsd.js"), 0o755);
+await chmod(
+  path.join(destination, "bin", product === "wsd-plugin" ? "wsd-plugin.js" : "wsd.js"),
+  0o755,
+);
 await cp(
   path.join(repository, "LICENSE-MIT"),
   path.join(destination, "LICENSE-MIT"),
@@ -33,3 +41,8 @@ await cp(
   { recursive: true },
 );
 console.log(destination);
+
+function argument(name) {
+  const index = process.argv.indexOf(name);
+  return index < 0 ? undefined : process.argv[index + 1];
+}

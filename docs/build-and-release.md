@@ -8,6 +8,8 @@
   - `web/package.json` → `version`
   - `npm/wireless-stream-deck/package.json` → Hauptversion und alle
     `optionalDependencies`
+  - `npm/wsd-plugin/package.json` → Hauptversion und alle
+    `optionalDependencies`
   - `packaging/linux/*.metainfo.xml` (Flatpak/AppStream `<release>`)
   - `packaging/macos/Info.plist`, `packaging/windows/main.wxs`
 - `cargo xtask sync-version --check` schlägt in der CI fehl, wenn eine Datei nicht passt.
@@ -29,12 +31,15 @@
   1. `check` (ubuntu): Rust-Format/Clippy/Tests, zusätzlicher
      `tui,hardware`-Build ohne GUI-Abhängigkeiten, npm-Launcher-Tests und
      Versionsabgleich
-  2. `tui` (bei `build_tui: true`): musl-/Windows-/macOS-Binaries und npm
-     Plattformpakete
+  2. `tui` (bei `build_tui: true`): TUI- und `wsd-plugin`-Binaries für
+     musl/Windows/macOS und npm-Plattformpakete beider CLIs
   3. `build` (Matrix, siehe unten): Desktop-Pakete
   4. `web` (ubuntu): `npm ci`, Typecheck, Tests und Build in `web/`, unabhängig von `check`
 - Cache: `Swatinem/rust-cache`
-- Secrets und Variablen für den Build: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `WSD_API_BASE`, `WSD_ADMIN_PUBKEY` (Repository-Variable oder -Secret; `build.yml` reicht sie als `WSD_SUPABASE_URL`, `WSD_SUPABASE_ANON_KEY`, … weiter, die App bettet sie zur Compile-Zeit per `option_env!` ein)
+- Secrets und Variablen für den Build: `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
+  `WSD_API_BASE`, `WSD_ADMIN_PUBKEY`, `WSD_PLUGIN_PUBKEY` (Repository-Variable
+  bzw. passende bestehende Secrets; `build.yml` reicht sie zur Compile-Zeit
+  per `option_env!` weiter)
 - Debug-Modus (F8): Repository-Variable `WSD_ADMIN_PUBKEY` (Standard-Base64,
   32-Byte-Ed25519-Public-Key) und optional `WSD_AUTH_URL` (Standard
   `https://wsd.service-runner.org/auth`). Ohne `WSD_ADMIN_PUBKEY` meldet F8
@@ -42,9 +47,13 @@
   erzeugt `cargo xtask admin-keygen`; der private Teil gehört als
   `ADMIN_SIGNING_KEY` nur in Vercel (siehe [security.md](./security.md)).
   Lokal (`cargo run -p wsd-app`) liest `crates/wsd-app/build.rs` diese Werte
-  sowie `WSD_API_BASE`, `WSD_SUPABASE_URL` und `WSD_SUPABASE_ANON_KEY`
+  sowie `WSD_API_BASE`, `WSD_SUPABASE_URL`, `WSD_SUPABASE_ANON_KEY` und
+  `WSD_PLUGIN_PUBKEY`
   auch aus der `.env` im Repo-Root (Anführungszeichen erlaubt); eine gesetzte
-  Umgebungsvariable hat Vorrang.
+  Umgebungsvariable hat Vorrang. `WSD_PLUGIN_PUBKEY` darf mehrere Base64-
+  oder Hex-Ed25519-Public-Keys enthalten (Leerzeichen/Komma/Semikolon
+  getrennt). Leer bedeutet bewusst: gültige Signaturen werden als unbekannt
+  statt offiziell eingestuft.
 
 ### `.github/workflows/release.yml`
 - **Trigger:** `push` auf `main` mit `paths: [version.txt]`, dazu `workflow_dispatch`
@@ -52,8 +61,8 @@
   1. `prepare`: Version lesen, SemVer prüfen, sicherstellen, dass der Tag `v<version>` noch **nicht** existiert (sonst Abbruch), ggf. sync-version + Commit
   2. `build`: `uses: ./.github/workflows/build.yml` → alle Paket-Artefakte, ohne Web-Job
   3. `release`: Artefakte laden, `SHA256SUMS.txt` erzeugen, Tag `v<version>` setzen, GitHub-Release (`softprops/action-gh-release`) mit allen Dateien, Release-Notes automatisch aus den Commits seit dem letzten Tag
-  4. `publish-npm`: Plattformpakete zuerst, danach `wireless-stream-deck`
-     veröffentlichen; echte Releases mit npm-Provenance
+  4. `publish-npm`: Plattformpakete zuerst, danach `wireless-stream-deck` und
+     `wsd-plugin` veröffentlichen; echte Releases mit npm-Provenance
 - Berechtigungen: `contents: write` für Releases, zusätzlich `id-token: write`
   im npm-Job. Das GitHub-Actions-Secret `NPM_TOKEN` wird nur dort eingelesen.
 
@@ -96,6 +105,10 @@ Ubuntu 22.04 wird wegen der älteren glibc genutzt (bessere Kompatibilität mit 
 | `x86_64-apple-darwin` | `macos-latest` | `.tar.gz`, `wireless-stream-deck-darwin-x64` |
 | `aarch64-apple-darwin` | `macos-latest` | `.tar.gz`, `wireless-stream-deck-darwin-arm64` |
 
+Jedes TUI-Ziel erzeugt außerdem
+`wsd-plugin-v<version>-<target>.tar.gz` bzw. `.zip` und das passende
+`wsd-plugin-<os>-<arch>`-npm-Paket.
+
 ## Dateinamen der Release-Anhänge
 Die für `fastframe-update` selbst aktualisierbaren Kopien folgen direkt dem
 Target-Namen aus Rust:
@@ -109,6 +122,8 @@ Target-Namen aus Rust:
 - `wireless-stream-deck-v1.0.1-macos-arm64.dmg`
 - `wireless-stream-deck-1.0.1-x86_64.AppImage`
 - `wsd-v1.0.1-<rust-target>.tar.gz` bzw. `.zip` für die sieben TUI-Targets
+- `wsd-plugin-v1.0.1-<rust-target>.tar.gz` bzw. `.zip` für dieselben sieben
+  Targets
 
 Die übrigen Paketmanager-Artefakte behalten ihre etablierte Benennung:
 - `wireless-stream-deck_1.0.1_amd64.deb`, `…_arm64.deb`, `…_armhf.deb`
@@ -117,7 +132,11 @@ Die übrigen Paketmanager-Artefakte behalten ihre etablierte Benennung:
 - `checksums.txt`, optional `checksums.txt.sig`, sowie `SHA256SUMS.txt`
 
 ## Paket-Details
-- **Linux-Pakete** enthalten: Binary, `.desktop`, Icons, AppStream-Metainfo, udev-Regel. Die **Pi-.debs** enthalten zusätzlich `wireless-stream-deck.service` (deaktiviert installiert; Aktivierung mit `sudo systemctl enable --now wireless-stream-deck`).
+- **Linux-Pakete** enthalten: Binary, `.desktop`, Icons, AppStream-Metainfo,
+  shared-mime-info-XML für `application/x-wireless-stream-deck-plugin` (`.wsd`)
+  und udev-Regel. Die **Pi-.debs** enthalten zusätzlich
+  `wireless-stream-deck.service` (deaktiviert installiert; Aktivierung mit
+  `sudo systemctl enable --now wireless-stream-deck`).
 - Alle Pakete enthalten außerdem die benötigten Fastframe-, Inter-,
   Lucide-/Feather- und elgato-streamdeck-Lizenztexte aus `/licenses`.
 - **AppImage / tar.gz:** Die udev-Regel muss manuell installiert werden: `sudo cp 70-streamdeck.rules /etc/udev/rules.d/ && sudo udevadm control --reload`.
@@ -125,10 +144,14 @@ Die übrigen Paketmanager-Artefakte behalten ihre etablierte Benennung:
   `wireless-stream-deck-portable.txt`; er identifiziert nur diese portable
   Installation und ermöglicht die Selbstaktualisierung.
 - **Flatpak:** Manifest `packaging/linux/io.github.moonyxk.WirelessStreamDeck.yml`. Für den HID-Zugriff ist `--device=all` nötig.
-- **Windows MSI:** Wird pro Benutzer installiert; die `INSTALLFOLDER`-Variable
+- **Windows MSI:** Wird pro Benutzer installiert, registriert `.wsd` über
+  WiX-`ProgId`/`Extension` und startet bei Doppelklick die bestehende
+  Einzelinstanz-App. Die `INSTALLFOLDER`-Variable
   und der Marker `wireless-stream-deck-installer.txt` erlauben dem
   Updater-Helfer einen stillen, rollback-fähigen Austausch.
-- **macOS:** Das Bundle enthält den LaunchAgent
+- **macOS:** `Info.plist` exportiert den UTI
+  `io.github.moonyxk.WirelessStreamDeck.plugin` und das `.wsd`-Dokument. Das
+  Bundle enthält den LaunchAgent
   `io.github.moonyxk.WirelessStreamDeck.autostart.plist` für versteckten
   Login-Start.
 - **Code-Signierung:** macOS und Windows bleiben zurzeit unsigniert.
@@ -173,6 +196,9 @@ cargo run -p wsd-app                 # GUI
 cargo run -p wsd-app -- --headless   # headless
 cargo run -p wsd-app -- --headless --pair-code 123456
 cargo run -p wsd-app --no-default-features --features tui,hardware -- tui
+cargo run -p wsd-plugin -- new demo
+cargo run -p wsd-plugin -- build demo
+cargo run -p wsd-plugin -- pack demo
 cargo xtask package deb              # einzelnes Paket lokal
 ```
 
@@ -189,6 +215,17 @@ oder einen Release-Tag anzulegen. Der reguläre Release bleibt an die Änderung 
 Der npm-Job verwendet denselben Dry-Run-Schalter: Plattformpakete und Launcher
 werden mit `npm publish --dry-run` erzeugt, ohne einen Registry-Schreibzugriff.
 Ein echter Release benötigt das npm-Automation-Token `NPM_TOKEN`.
+
+Lokale Launcher-Tests (`npm test --prefix npm/wireless-stream-deck` und
+`npm test --prefix npm/wsd-plugin`) benötigen kein Token oder anderes Secret.
+
+**Owner-Aufgaben (#6/#11):** `WSD_PLUGIN_PUBKEY` als öffentliche
+GitHub-Variable setzen und bei Rotation mehrere Keys vorübergehend parallel
+einbetten. `WSD_PLUGIN_SIGNING_KEY` gehört ausschließlich als Secret in
+`moonyxk/wsd-plugins`; der Wert darf niemals in diesen Checkout, in Build-Logs
+oder in eine Repository-Variable gelangen. Für einen echten Release der beiden
+npm-Launcher ist zusätzlich `NPM_TOKEN` als GitHub-Secret erforderlich. Diese
+Werte sind für Dry-Runs nicht nötig.
 
 Der App-Build kompiliert die PO-Kataloge aus `/i18n` über
 `fastframe-i18n` direkt in `$OUT_DIR`; weder ein installiertes GNU Gettext

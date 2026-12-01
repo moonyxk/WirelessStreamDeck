@@ -1,7 +1,7 @@
 # Plan: Plugins als `.wsd` paketieren und per Doppelklick installieren (#6)
 
 - Issue: [#6](https://github.com/moonyxk/WirelessStreamDeck/issues/6)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: umgesetzt (2026-12-01)
 
 ## Ziel
 Plugins werden zu einer `.wsd`-Datei gebaut. Ein Doppelklick öffnet Wireless Stream Deck und installiert das Plugin.
@@ -59,3 +59,23 @@ Prüfreihenfolge: ZIP-Größe ≤ 20 MiB → keine Pfade außerhalb/Symlinks →
 ## Abhängigkeiten
 - Grundlage für #13 (Galerie) und #11/#12 (offizielle Plugins).
 - Capability-Anzeige im Installationsdialog kommt mit #11.
+
+## Umsetzung 2026-12-01
+- `wsd-plugin-format` prüft die 20-MiB-Grenze, flache Einträge, Symlinks,
+  Zip Slip, Hashes, Manifest, WASI-Komponente, Ed25519-Signatur und
+  Schlüsselrotation.
+- `wsd-plugin` stellt `new`, `build`, `pack`, `sign`, `verify` und `keygen`
+  bereit; `new` enthält das Template aus `plugins/sample`.
+- Die App leitet `.wsd` über die bestehende Einzelinstanz weiter, zeigt den
+  Dialog in `admin.rs`, unterstützt Drag&Drop und installiert atomar nur nach
+  erneuter Prüfung. Das normale UI bietet keine Ordnerinstallation mehr.
+- Die Rollenprüfung erlaubt jetzt ausschließlich Host. Die spätere Rolle Lokal
+  aus #7 erhält dieselbe Erweiterungsstelle; WIT/Capabilities 0.2 aus #11 sind
+  nicht enthalten.
+- Windows/Linux/macOS- und Flatpak-Zuordnungen sowie Release-/npm-Pakete sind
+  ergänzt. Lokale Tests brauchen kein `NPM_TOKEN`.
+- Es wird kein offizielles Testpaket und kein privater Schlüssel erzeugt oder
+  committed. **Owner-Aufgaben:** `WSD_PLUGIN_PUBKEY` als GitHub-Variable
+  (mehrere Public Keys zur Rotation erlaubt) setzen, privaten
+  `WSD_PLUGIN_SIGNING_KEY` ausschließlich in `moonyxk/wsd-plugins` ablegen und
+  `NPM_TOKEN` für einen echten npm-Release setzen.

@@ -18,6 +18,7 @@ const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
 );
+const product = optionalArgument("--package") ?? "wireless-stream-deck";
 const target = argument("--target");
 const output = path.resolve(argument("--output") ?? "npm-stage");
 const platform = targets[target];
@@ -26,10 +27,10 @@ if (!platform) {
 }
 
 const [os, cpu] = platform;
-const packageName = `wireless-stream-deck-${os}-${cpu}`;
+const packageName = `${product}-${os}-${cpu}`;
 const version = (await readFile(path.join(repository, "version.txt"), "utf8")).trim();
 const extension = os === "win32" ? ".exe" : "";
-const executable = `wireless-stream-deck${extension}`;
+const executable = `${product}${extension}`;
 const binary = path.join(
   repository,
   "target",
@@ -47,7 +48,10 @@ if (os !== "win32") {
 const manifest = {
   name: packageName,
   version,
-  description: `Wireless Stream Deck TUI binary for ${os}/${cpu}`,
+  description:
+    product === "wsd-plugin"
+      ? `Wireless Stream Deck plugin CLI binary for ${os}/${cpu}`
+      : `Wireless Stream Deck TUI binary for ${os}/${cpu}`,
   repository: {
     type: "git",
     url: "git+https://github.com/moonyxk/WirelessStreamDeck.git",
@@ -84,4 +88,9 @@ function argument(name) {
     throw new Error(`missing ${name}`);
   }
   return process.argv[index + 1];
+}
+
+function optionalArgument(name) {
+  const index = process.argv.indexOf(name);
+  return index < 0 ? undefined : process.argv[index + 1];
 }

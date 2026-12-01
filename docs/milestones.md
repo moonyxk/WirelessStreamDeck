@@ -18,6 +18,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M7 | Plugins, Auto-Update, Autostart | ✅ fertig |
 | M8 | UI-Redesign „Modern Control Center“ | ✅ fertig |
 | M9 | TUI-Client + npm-Distribution | ✅ umgesetzt |
+| M10 | Plugin-Pakete `.wsd` + `wsd-plugin` | ✅ umgesetzt |
 
 ## Abhängigkeiten
 ```
@@ -216,3 +217,19 @@ in `final.md` konkret benannt. `cargo fmt`, Clippy mit `-D warnings`,
 npm-Launcher-Tests und versionssynchronisierte Plattformpakete sind grün.
 Die externe Zwei-Geräte-Abnahme gegen einen bereitgestellten Desktop-Host bleibt
 als Betriebsprüfung dokumentiert.
+
+## M10 – Plugin-Pakete `.wsd` + `wsd-plugin`
+**Umsetzung**
+- Sicheres ZIP-Format mit Manifest, SHA-256, optionaler Ed25519-Signatur und
+  rotierbaren Publisher-Keys (`wsd-plugin-format`).
+- Eigenständige CLI `wsd-plugin` zum Erstellen, Bauen, Packen, Signieren,
+  Prüfen und Erzeugen von Schlüsseln.
+- Host-Bestätigungsdialog für Doppelklick und Drag&Drop; normale Installation
+  akzeptiert ausschließlich `.wsd`, während bestehende Verzeichnisse weiter
+  ladbar bleiben.
+- Dateizuordnungen, sieben Plattform-Builds und npm-Plattformpakete.
+
+**Abnahme:** Fixture-Tests prüfen ein gültiges Paket, geänderte Hashes,
+falsche Signatur, Zip Slip, Symlink und die 20-MiB-Grenze. Ein offizielles
+Plugin und die privaten Signing-Secrets bleiben Owner-Aufgaben; WIT 0.2 und
+Capabilities aus #11 folgen separat.
