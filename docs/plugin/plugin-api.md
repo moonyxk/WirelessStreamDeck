@@ -185,6 +185,59 @@ zugehörigen öffentlichen Schlüssel stehen in `WSD_PLUGIN_PUBKEY` bzw. in der
 lokalen `.env`; niemals den privaten Wert in diesem Repository oder als
 öffentliche Variable ablegen.
 
+## Offizielle Galerie und Veröffentlichung
+
+`moonyxk/wsd-plugins` ist die Quelle für offizielle Paketmetadaten. Jeder
+unveränderliche Release verwendet den Tag `<id>-v<version>`, die Assets
+`<id>-<version>.wsd`, `index.json` und optional `<id>-<version>.png`. Die
+GitHub-Release-Beschreibung und `index.json` enthalten den Eintrag:
+
+```json
+{
+  "id": "sample",
+  "name": "Sample Plugin",
+  "version": "1.0.0",
+  "description": "Beschreibung",
+  "capabilities": [],
+  "size": 123456,
+  "sha256": "<64 Zeichen lowercase Hex>",
+  "signature_key": "<Base64 Ed25519 Public Key>",
+  "download_url": "https://github.com/moonyxk/wsd-plugins/releases/download/sample-v1.0.0/sample-1.0.0.wsd",
+  "icon_url": null
+}
+```
+
+`GET /api/plugins` kombiniert den Root-Index und Release-Metadaten. Repository,
+URL, Tag, SemVer, Größe, Hash, Key, Capabilities und Asset-Namen werden gegen
+`GITHUB_PLUGINS_REPO` validiert. Fehlende oder unvollständige GitHub-Daten
+liefern einen sichtbaren Fehler bzw. verifizierte Teildaten, niemals erfundene
+Plugins. `index.json = []` ist ein absichtlich erfolgreicher, leerer Zustand.
+
+Administratoren laden über `/plugins/upload` höchstens 4 MiB hoch. Der
+Node.js-Server reproduziert die `.wsd`-Prüfung ohne clientseitige
+Vertrauensentscheidung: begrenzter ZIP-Reader, ausschließlich flache bekannte
+Dateien, keine Traversal/Symlinks/Duplikate, CRC, Größen-/ZIP-Bomb-Grenzen,
+TOML, interne SHA-256-Werte, WASM-Header und Ed25519-Signatur gegen
+`WSD_PLUGIN_PUBKEY`. Fehlt dieser öffentliche offizielle Key, ist „offiziell“
+nicht erkennbar und automatisches Veröffentlichen bleibt mit `503` gesperrt.
+Uploads größer als 4 MiB gehören ausschließlich in die geprüfte CI von
+`wsd-plugins`.
+
+Der Vercel-Handler erzeugt zunächst einen Draft-Release, lädt die Assets hoch
+und veröffentlicht erst nach bestätigten Größen und Hashes. Vor der
+Veröffentlichung wird der Draft im Fehlerfall gelöscht. Ist die Veröffentlichung
+selbst möglicherweise begonnen oder der Rollback fehlgeschlagen, weist die
+Antwort ausdrücklich auf eine manuelle GitHub-Prüfung hin. `GITHUB_PLUGINS_TOKEN`
+darf nur `contents:write` für dieses Repository besitzen.
+
+Die Desktop-App behandelt Website-Metadaten immer als untrusted. Sie lädt
+höchstens 20 MiB in eine neue temporäre Datei, begrenzt den Stream, prüft
+angegebenen und tatsächlichen SHA-256, verifiziert Paket und offizielle
+Signatur erneut mit eingebettetem `WSD_PLUGIN_PUBKEY` und zeigt erst dann den
+normalen Bestätigungsdialog mit Capabilities. Ein Klick bedeutet „laden +
+selbst prüfen + bestätigen“, nie automatische Installation. SemVer bestimmt
+nur „Update verfügbar“; Updates werden nicht automatisch installiert.
+
 ## Capabilities und Grenzen
 
 Unterstützt werden exakt `input`, `storage`, `net:<host>` und

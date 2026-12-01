@@ -1,7 +1,7 @@
 # Plan: Plugin-Galerie `web/plugins` (#13)
 
 - Issue: [#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: **Umgesetzt** (2026-12-01)
 
 ## Ziel
 Offizielle Plugins auf der Website ansehen und herunterladen; ein Admin lädt neue Plugins hoch. Die App zeigt die Galerie und installiert mit einem Klick.
@@ -38,7 +38,38 @@ Index-Eintrag: `{ id, name, version, description, capabilities, size, sha256, si
 8. **verify** – Vitest: Index-Bau mit gemockter GitHub-API, Upload-Prüfung (gültig, falsche Signatur, zu groß, kein Admin → 401). Rust: Galerie-Download mit lokalem Testserver. `npm run typecheck; npm test; npm run build`.
 
 ## Abnahme
-- `/plugins` zeigt das PowerPoint-Plugin; die App installiert es mit einem Klick; ein Admin lädt ein signiertes `.wsd` hoch und es erscheint nach Revalidate.
+- Der aktuell gültige leere `index.json = []` wird als echte leere Galerie
+  gezeigt; kein PowerPoint-Stub wird erzeugt.
+- Ein von #12 später veröffentlichtes PowerPoint-Release erscheint automatisch
+  nach dem nächsten 10-Minuten-Revalidate; die App kann es nach Download-,
+  Hash-, Paket- und Signaturprüfung bestätigen.
+- Ein Admin kann ein offiziell signiertes Paket bis 4 MiB hochladen; größere
+  Pakete bleiben im CI-Pfad von `wsd-plugins`.
+
+## Umsetzung
+- `web/lib/plugins.ts`: Root-Index und Releases, strikte GitHub-/SemVer-/Asset-
+  Prüfung, 10-Minuten-Revalidate, leerer Zustand und explizite Fehler.
+- Website: deutsche Galerie, Detail-/Versionsseiten, Admin-Upload und Links.
+- `web/app/api/plugins`: GET für die App; POST mit Admin-Session, begrenztem
+  Multipart-Stream, eigenständigem Node-`.wsd`-Verifier und atomarem Draft-
+  Release-Flow.
+- App: Tabs **Galerie**/**Installiert**, aktualisierbare Versionen, 20-MiB-
+  Streamgrenze, SHA-256/`.wsd`/Offizial-Signaturprüfung und bestehender
+  Sicherheitsdialog.
+- Vitest mockt GitHub, Releases, Upload, ungültige Signatur/Hashes, 4-MiB-Limit
+  und 401; Rust verwendet einen lokalen HTTP-Testserver.
+
+## Grenzen und Owner-Aufgaben
+- `WSD_PLUGIN_PUBKEY` muss in der App und als Vercel-Variable gesetzt sein.
+  Ohne Key bleibt die Signatur eines normal signierten Pakets unbekannt; Galerie-
+  Installation und automatisierter offizieller Upload sind blockiert.
+- `GITHUB_PLUGINS_TOKEN` auf Vercel benötigt ausschließlich `contents:write`
+  für `moonyxk/wsd-plugins`.
+- `#12 PowerPoint` wurde bewusst nicht implementiert. Die Galerie ist bereits
+  korrekt leer und benötigt keine weitere Codeänderung, wenn #12 publiziert.
+- Nach Beginn eines GitHub-Release-Publish-Schritts kann ein verlorenes Netzwerk-
+  Ergebnis nicht sicher zurückgerollt werden; der Handler meldet dann eine
+  notwendige manuelle Prüfung. Vor diesem Schritt löscht er den Draft.
 
 ## Risiken / Hinweise
 - Token mit Schreibrecht liegt auf Vercel → minimal berechtigen, nur dieses Repo.

@@ -33,6 +33,22 @@ Corrupt archives, wrong hashes and invalid signatures are rejected. Archives
 are limited to 20 MiB and accept only known flat entries; traversal and
 symlinks are blocked.
 
+## Official gallery
+
+The website exposes metadata from the public `moonyxk/wsd-plugins` repository
+under `/plugins`. A currently empty index is valid and intentionally shows no
+placeholder plugin. New official releases appear after the ten-minute refresh.
+
+On the Host, **Plugins → Gallery** shows the same entries. Install downloads at
+most 20 MiB to a new temporary file, verifies hash, package and official
+signature, then opens the normal capability approval dialog. The website is
+never a trust source. Semantic versions identify installed and updateable
+versions; updates are never automatic.
+
+Local package installation remains under **Plugins → Installed**. Without an
+embedded `WSD_PLUGIN_PUBKEY`, signed packages remain unknown; gallery
+installation and automated official admin uploads are blocked.
+
 ## Develop plugins
 
 ```powershell
@@ -58,7 +74,7 @@ path. Do not store it in the project or repository. See the
 [plugin API](../../plugin/plugin-api.md) for the technical format.
 
 WIT 0.2 also supports dynamic option lists (`options`) and live status for
-visible plugin actions. Older WIT 0.1 plugins remain loadable. The gallery and
-concrete official plugins are separate follow-up work in
-[#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) and
+visible plugin actions. Older WIT 0.1 plugins remain loadable. The gallery was
+implemented in [#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13).
+Concrete official plugins such as PowerPoint follow separately in
 [#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12).

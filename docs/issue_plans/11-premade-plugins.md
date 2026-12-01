@@ -1,8 +1,8 @@
 # Plan: Pre-Made Plugins (#11)
 
 - Issue: [#11](https://github.com/moonyxk/WirelessStreamDeck/issues/11) – Sammel-Issue, Sub-Issue: [#12 PowerPoint](12-powerpoint-plugin.md)
-- Status: Grundlage umgesetzt (2026-12-01); #12 PowerPoint und #13 Galerie
-  bleiben separate Folge-Issues
+- Status: Grundlage umgesetzt (2026-12-01); #13 Galerie ist umgesetzt, #12
+  PowerPoint bleibt ein separates Folge-Issue
 
 ## Ziel
 Offizielle, von uns gebaute Plugins. Dafür bekommt das Plugin-System echte, freigabepflichtige Host-Zugriffe (Capabilities),
@@ -66,7 +66,7 @@ status_interval_ms = 1000   # optional, ≥ 500
 - Capability-Parsing, Installationsdialog, persistente Freigaben, Optionen,
   Status-Polling, SDK und CLI-Template sind umgesetzt und getestet.
 - `BridgeRegistry` ist bewusst leer: konkrete Bridges wie PowerPoint kommen erst
-  mit #12. Galerie und Releaseindex-Verbrauch kommen erst mit #13.
+  mit #12. Galerie und Releaseindex-Verbrauch sind mit #13 umgesetzt.
 - Das offizielle, separat veröffentlichte Repository
   [`moonyxk/wsd-plugins`](https://github.com/moonyxk/wsd-plugins) enthält
   Workspace, Lizenz und CI/Release-Skelett, aber keinen Plugin-Inhalt.

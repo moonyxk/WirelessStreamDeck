@@ -34,6 +34,24 @@ installiert werden. Beschädigte Pakete, falsche Hashes oder ungültige
 Signaturen werden abgelehnt. Das Archiv darf höchstens 20 MiB groß sein und
 enthält nur flache, bekannte Dateien; Pfad-Traversal und Symlinks sind gesperrt.
 
+## Offizielle Galerie
+
+Die Website zeigt unter `/plugins` ausschließlich Metadaten aus dem
+öffentlichen Repository `moonyxk/wsd-plugins`. Ein aktuell leerer Index ist
+gültig und zeigt bewusst keinen Ersatzinhalt. Neue Releases erscheinen nach
+dem 10-Minuten-Index-Intervall automatisch.
+
+Im Host gibt es unter **Plugins → Galerie** dieselben Einträge. „Installieren“
+lädt höchstens 20 MiB in eine temporäre Datei, prüft Hash, Paket und offizielle
+Signatur selbst und öffnet danach den normalen Freigabedialog. Website und
+Galerie sind keine Vertrauensquelle. Installierte und aktualisierbare Versionen
+werden per SemVer markiert; nichts wird automatisch aktualisiert.
+
+Die lokale Paketinstallation bleibt unter **Plugins → Installiert** verfügbar.
+Ohne eingebetteten `WSD_PLUGIN_PUBKEY` bleiben signierte Pakete unbekannt;
+Galerie-Installationen und automatisierte offizielle Admin-Uploads sind dann
+blockiert.
+
 ## Plugins entwickeln
 
 ```powershell
@@ -60,6 +78,7 @@ Details stehen in [Plugin-API](../../plugin/plugin-api.md).
 
 WIT 0.2 unterstützt außerdem dynamische Listen (`options`) und Live-Status
 für sichtbare Plugin-Aktionen. Ältere WIT-0.1-Plugins bleiben weiterhin
-ladbar. Galerie und konkrete offizielle Plugins sind separate Folgearbeiten
-aus [#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) und
+ladbar. Die Galerie ist mit
+[#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) umgesetzt.
+Konkrete offizielle Plugins wie PowerPoint folgen separat in
 [#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12).

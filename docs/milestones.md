@@ -19,6 +19,7 @@ Jeder Meilenstein endet mit grüner CI (`build.yml`) und aktualisierten Docs. In
 | M8 | UI-Redesign „Modern Control Center“ | ✅ fertig |
 | M9 | TUI-Client + npm-Distribution | ✅ umgesetzt |
 | M10 | Plugin-Pakete `.wsd` + `wsd-plugin` | ✅ umgesetzt |
+| M11 | Offizielle Plugin-Galerie + Admin-Upload | ✅ umgesetzt |
 
 ## Abhängigkeiten
 ```
@@ -235,3 +236,18 @@ falsche Signatur, Zip Slip, Symlink und die 20-MiB-Grenze. #11 ergänzt WIT
 0.2, Capability-Freigaben, persistente Grants, Host-Imports, Optionen,
 Status-Polling sowie SDK/CLI-Skelett. Ein konkretes offizielles Plugin (#12)
 und die privaten Signing-Secrets bleiben Owner-Aufgaben.
+
+## M11 – Offizielle Plugin-Galerie + Admin-Upload
+**Umsetzung**
+- Next.js-Galerie, Plugin-Details, Release-Verlauf und Admin-Upload aus dem
+  öffentlichen `moonyxk/wsd-plugins`-Index bzw. dessen Releases.
+- Strikte GitHub-Metadatenprüfung und eigenständiger Node.js-`.wsd`-Verifier
+  für den auf 4 MiB begrenzten Vercel-Upload.
+- Desktop-Galerie mit SemVer-Updatehinweis, 20-MiB-Downloadgrenze und erneuter
+  Prüfung von Hash, Archiv, Komponentenformat und offizieller Signatur.
+- Leerer Index ist ein erfolgreicher Zustand; kein PowerPoint-Platzhalter.
+
+**Abnahme:** Web-Typecheck, Vitest, Web-Build, Rust-Fmt/Clippy und
+App-/Format-Tests sind grün. App- und Vercel-Konfiguration von
+`WSD_PLUGIN_PUBKEY` sowie `GITHUB_PLUGINS_TOKEN` bleiben Owner-Aufgaben.
+#12 kann das erste Plugin veröffentlichen, ohne die Galerie zu ändern.
