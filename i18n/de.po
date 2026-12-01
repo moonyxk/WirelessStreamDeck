@@ -821,6 +821,9 @@ msgstr "Steuert Medienwiedergabe und Lautstärke."
 msgid "Runs several actions one after another."
 msgstr "Führt mehrere Aktionen nacheinander aus."
 
+msgid "Plugin and integration actions cannot be used inside a Multi action. Configure them as separate top-level actions."
+msgstr "Plugin- und Integrationsaktionen können nicht in einer Multi-Action verwendet werden. Richte sie als separate Hauptaktionen ein."
+
 msgid "Shows another page of this profile."
 msgstr "Zeigt eine andere Seite dieses Profils."
 

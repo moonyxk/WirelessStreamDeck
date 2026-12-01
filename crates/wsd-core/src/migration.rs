@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-use crate::Config;
+use crate::{ActionValidationError, Config};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -11,6 +11,7 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub enum ConfigFormatError {
     InvalidSchema(Value),
     UnsupportedSchema(u32),
+    InvalidAction(ActionValidationError),
     Json(serde_json::Error),
 }
 
@@ -25,6 +26,7 @@ impl fmt::Display for ConfigFormatError {
                 formatter,
                 "config schema {version} is not the supported schema {CURRENT_SCHEMA_VERSION}"
             ),
+            Self::InvalidAction(error) => write!(formatter, "invalid config action: {error}"),
             Self::Json(error) => write!(formatter, "invalid config JSON: {error}"),
         }
     }
@@ -32,10 +34,10 @@ impl fmt::Display for ConfigFormatError {
 
 impl Error for ConfigFormatError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        if let Self::Json(error) = self {
-            Some(error)
-        } else {
-            None
+        match self {
+            Self::InvalidAction(error) => Some(error),
+            Self::Json(error) => Some(error),
+            Self::InvalidSchema(_) | Self::UnsupportedSchema(_) => None,
         }
     }
 }
@@ -52,6 +54,9 @@ impl Config {
         let schema = schema_version(&value)?;
         migrate_to_current(&mut value, schema)?;
         let config: Self = serde_json::from_value(value)?;
+        config
+            .validate_actions()
+            .map_err(ConfigFormatError::InvalidAction)?;
         debug_assert_eq!(config.schema, CURRENT_SCHEMA_VERSION);
         Ok(config)
     }
@@ -60,6 +65,8 @@ impl Config {
         if self.schema != CURRENT_SCHEMA_VERSION {
             return Err(ConfigFormatError::UnsupportedSchema(self.schema));
         }
+        self.validate_actions()
+            .map_err(ConfigFormatError::InvalidAction)?;
         let mut bytes = serde_json::to_vec_pretty(self)?;
         bytes.push(b'\n');
         Ok(bytes)
@@ -177,6 +184,53 @@ mod tests {
 
         assert_eq!(decoded, config);
         assert!(String::from_utf8(encoded).unwrap().ends_with('\n'));
+    }
+
+    #[test]
+    fn config_format_rejects_deferred_actions_inside_multi_actions() {
+        let mut config = Config::new("Streaming", DeviceId::from("device-a"));
+        config.active_profile_mut().unwrap().pages[0].keys.insert(
+            0,
+            Key {
+                action: Action::Multi {
+                    steps: vec![crate::ActionStep {
+                        action: Action::Plugin {
+                            plugin_id: "sample".into(),
+                            action_id: "run".into(),
+                            settings: json!({}),
+                        },
+                        delay_after_ms: 0,
+                    }],
+                },
+                ..Key::default()
+            },
+        );
+
+        assert!(matches!(
+            config.to_json(),
+            Err(ConfigFormatError::InvalidAction(_))
+        ));
+
+        config.active_profile_mut().unwrap().pages[0]
+            .keys
+            .get_mut(&0)
+            .unwrap()
+            .action = Action::None;
+        let mut encoded = serde_json::to_value(config).unwrap();
+        encoded["profiles"][0]["pages"][0]["keys"]["0"]["action"] = json!({
+            "type": "multi",
+            "steps": [{
+                "action": {
+                    "type": "plugin",
+                    "plugin_id": "sample",
+                    "action_id": "run",
+                    "settings": {}
+                },
+                "delay_after_ms": 0
+            }]
+        });
+        let error = Config::from_json(&serde_json::to_vec(&encoded).unwrap()).unwrap_err();
+        assert!(error.to_string().contains("multi-action"));
     }
 
     #[test]

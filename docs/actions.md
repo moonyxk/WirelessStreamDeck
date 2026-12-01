@@ -20,6 +20,13 @@ Ziel ist eine **möglichst große Auswahl** an Tastenbelegungen. Alle Aktionen l
 | System | Audio-Ausgabegerät wechseln, App-Lautstärke, Mikro-Mute, Fenster fokussieren/minimieren, Deck-Helligkeit | plattformspezifisch |
 | Anzeige | Uhrzeit/Datum, Stoppuhr, Timer und Zähler | intern (Live-Status, hostlokaler Laufzeitstand) |
 
+Plugin- und Integrationsaktionen werden in separaten Workern als verzögerte
+Schritte ausgeführt. Deshalb sind sie nicht innerhalb einer Multi-Action
+erlaubt, auch nicht verschachtelt. UI, Konfigurationsprüfung und Executor lehnen
+eine solche Multi-Action vor dem ersten Schritt ab. Die Aktionen bleiben als
+eigenständige Top-Level-Aktionen gültig und müssen dafür getrennt ausgelöst
+werden.
+
 ## Integrationen (M6)
 | Integration | Aktionen | Status auf der Taste |
 |---|---|---|

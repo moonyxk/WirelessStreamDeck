@@ -1291,8 +1291,17 @@ impl WirelessStreamDeckApp {
         let scopes = match sensitive_scopes(&action) {
             Ok(scopes) => scopes,
             Err(error) => {
-                self.notify(Tone::Danger, error.to_string());
-                self.record_audit(format!("invalid action scope from {from}: {error}"));
+                let message = error.to_string();
+                self.notify(Tone::Danger, message.clone());
+                self.record_audit(format!("invalid action scope from {from}: {message}"));
+                self.send_network_message(
+                    from,
+                    Message::ActionResult {
+                        request_id,
+                        status: ActionResultStatus::Error,
+                        message: Some(message),
+                    },
+                );
                 return false;
             }
         };
@@ -3176,14 +3185,16 @@ impl WirelessStreamDeckApp {
     }
 
     fn queue_config_save(&mut self) {
-        self.sync_network_config();
         match self.config.to_json() {
-            Ok(bytes) => self.queue_write(
-                "configuration",
-                self.config_store.path().to_owned(),
-                bytes,
-                Access::Default,
-            ),
+            Ok(bytes) => {
+                self.sync_network_config();
+                self.queue_write(
+                    "configuration",
+                    self.config_store.path().to_owned(),
+                    bytes,
+                    Access::Default,
+                );
+            }
             Err(error) => {
                 self.save_error = Some(error.to_string());
                 log::error!("configuration save rejected: {error}");
@@ -4311,6 +4322,18 @@ const ACTION_KINDS: [ActionKind; 19] = [
     ActionKind::Plugin,
 ];
 
+fn action_kind_allowed_at_depth(kind: ActionKind, depth: usize) -> bool {
+    depth == 0
+        || !matches!(
+            kind,
+            ActionKind::Obs
+                | ActionKind::Spotify
+                | ActionKind::Twitch
+                | ActionKind::Discord
+                | ActionKind::Plugin
+        )
+}
+
 fn action_kind_name(kind: ActionKind) -> &'static str {
     match kind {
         ActionKind::None => "None",
@@ -4628,6 +4651,7 @@ fn edit_action_inner(
     let mut kind = action_kind(action);
     let kinds = ACTION_KINDS
         .iter()
+        .filter(|kind| action_kind_allowed_at_depth(**kind, depth))
         .map(|kind| (*kind, translate(action_kind_name(*kind))))
         .collect::<Vec<_>>();
     Field::new(&translate("Type"))
@@ -4982,6 +5006,16 @@ fn edit_action_inner(
             });
         }
         Action::None => {}
+    }
+
+    if action.validate().is_err() {
+        widgets::inline_error(
+            ui,
+            &translate(
+                "Plugin and integration actions cannot be used inside a Multi action. \
+                 Configure them as separate top-level actions.",
+            ),
+        );
     }
 
     if depth == 0 && sensitive_scopes(action).is_ok_and(|scopes| !scopes.is_empty()) {
@@ -5533,6 +5567,22 @@ mod tests {
     }
 
     #[test]
+    fn multi_editor_excludes_deferred_action_kinds() {
+        for kind in [
+            ActionKind::Obs,
+            ActionKind::Spotify,
+            ActionKind::Twitch,
+            ActionKind::Discord,
+            ActionKind::Plugin,
+        ] {
+            assert!(action_kind_allowed_at_depth(kind, 0));
+            assert!(!action_kind_allowed_at_depth(kind, 1));
+        }
+        assert!(action_kind_allowed_at_depth(ActionKind::Hotkey, 1));
+        assert!(action_kind_allowed_at_depth(ActionKind::Multi, 1));
+    }
+
+    #[test]
     fn json_field_keeps_an_invalid_draft_without_changing_the_value() {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
@@ -5955,6 +6005,54 @@ mod tests {
             app.audit_log
                 .iter()
                 .any(|line| line.contains("applied configuration"))
+        );
+    }
+
+    #[test]
+    fn invalid_deferred_multi_config_patch_is_rejected_before_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = editor(&temp);
+        let user = "user-key";
+        app.network_peers.insert(user.into(), Role::User);
+        let profile_id = app.config.active_profile;
+        let page_id = app.config.active_profile().unwrap().home;
+
+        app.handle_network_message(
+            user.into(),
+            Message::ConfigPatch {
+                changes: vec![wsd_net::ConfigChange::Key {
+                    profile_id,
+                    page_id,
+                    index: 0,
+                    key: Key {
+                        action: Action::Multi {
+                            steps: vec![ActionStep {
+                                action: Action::Plugin {
+                                    plugin_id: "sample".into(),
+                                    action_id: "run".into(),
+                                    settings: serde_json::json!({}),
+                                },
+                                delay_after_ms: 0,
+                            }],
+                        },
+                        rev: Rev::new(2, OffsetDateTime::now_utc(), DeviceId::from(user)),
+                        ..Key::default()
+                    },
+                }],
+                revision: 1,
+            },
+        );
+
+        assert!(app.pending_permissions.is_empty());
+        assert!(
+            !app.config.active_profile().unwrap().pages[0]
+                .keys
+                .contains_key(&0)
+        );
+        assert!(
+            app.audit_log
+                .iter()
+                .any(|line| line.contains("invalid config permission scope"))
         );
     }
 

@@ -139,6 +139,9 @@ where
         action: &Action,
         cancelled: &AtomicBool,
     ) -> Result<ActionReport, ActionError> {
+        action
+            .validate()
+            .map_err(|error| ActionError::Invalid(error.to_string()))?;
         if cancelled.load(Ordering::Relaxed) {
             return Err(ActionError::Cancelled);
         }
@@ -447,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_actions_preserve_effects_and_future_integrations_fail_explicitly() {
+    fn multi_actions_preserve_host_and_navigation_outcomes() {
         let mut executor = ActionExecutor::new(Recorder::default());
         let page = uuid::Uuid::new_v4();
         let report = executor
@@ -480,6 +483,127 @@ mod tests {
                 .outcomes[0],
             ActionOutcome::Integration {
                 provider: IntegrationProvider::Obs,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn multi_rejects_deferred_actions_before_running_any_host_step() {
+        let deferred = [
+            Action::Plugin {
+                plugin_id: "sample".into(),
+                action_id: "run".into(),
+                settings: serde_json::json!({}),
+            },
+            Action::Obs {
+                operation: IntegrationOperation {
+                    name: "scene".into(),
+                    parameters: BTreeMap::new(),
+                },
+            },
+            Action::Spotify {
+                operation: IntegrationOperation {
+                    name: "play_pause".into(),
+                    parameters: BTreeMap::new(),
+                },
+            },
+            Action::Twitch {
+                operation: IntegrationOperation {
+                    name: "marker".into(),
+                    parameters: BTreeMap::new(),
+                },
+            },
+            Action::Discord {
+                operation: IntegrationOperation {
+                    name: "toggle_mute".into(),
+                    parameters: BTreeMap::new(),
+                },
+            },
+        ];
+        for action in deferred {
+            let mut executor = ActionExecutor::new(Recorder::default());
+            let error = executor
+                .execute(&Action::Multi {
+                    steps: vec![
+                        wsd_core::ActionStep {
+                            action,
+                            delay_after_ms: 0,
+                        },
+                        wsd_core::ActionStep {
+                            action: Action::Hotkey {
+                                keys: vec!["CTRL".into(), "S".into()],
+                                hold: false,
+                            },
+                            delay_after_ms: 0,
+                        },
+                    ],
+                })
+                .unwrap_err();
+            assert!(matches!(error, ActionError::Invalid(_)));
+            assert!(executor.backend.calls.is_empty());
+        }
+    }
+
+    #[test]
+    fn multi_validates_nested_deferred_actions_before_earlier_steps() {
+        let mut executor = ActionExecutor::new(Recorder::default());
+        let error = executor
+            .execute(&Action::Multi {
+                steps: vec![
+                    wsd_core::ActionStep {
+                        action: Action::Hotkey {
+                            keys: vec!["CTRL".into(), "A".into()],
+                            hold: false,
+                        },
+                        delay_after_ms: 0,
+                    },
+                    wsd_core::ActionStep {
+                        action: Action::Multi {
+                            steps: vec![wsd_core::ActionStep {
+                                action: Action::Plugin {
+                                    plugin_id: "sample".into(),
+                                    action_id: "run".into(),
+                                    settings: serde_json::json!({}),
+                                },
+                                delay_after_ms: 0,
+                            }],
+                        },
+                        delay_after_ms: 0,
+                    },
+                ],
+            })
+            .unwrap_err();
+        assert!(matches!(error, ActionError::Invalid(_)));
+        assert!(executor.backend.calls.is_empty());
+    }
+
+    #[test]
+    fn top_level_deferred_actions_remain_valid() {
+        let mut executor = ActionExecutor::new(Recorder::default());
+        assert!(matches!(
+            executor
+                .execute(&Action::Plugin {
+                    plugin_id: "sample".into(),
+                    action_id: "run".into(),
+                    settings: serde_json::json!({}),
+                })
+                .unwrap()
+                .outcomes[0],
+            ActionOutcome::Plugin { .. }
+        ));
+        assert!(matches!(
+            executor
+                .execute(&Action::Discord {
+                    operation: IntegrationOperation {
+                        name: "toggle_mute".into(),
+                        parameters: BTreeMap::new(),
+                    },
+                })
+                .unwrap()
+                .outcomes[0],
+            ActionOutcome::Integration {
+                provider: IntegrationProvider::Discord,
                 ..
             }
         ));

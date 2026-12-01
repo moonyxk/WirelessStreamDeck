@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -116,6 +116,10 @@ impl Config {
             .iter_mut()
             .find(|profile| profile.id == active_profile)
     }
+
+    pub fn validate_actions(&self) -> Result<(), ActionValidationError> {
+        self.profiles.iter().try_for_each(Profile::validate_actions)
+    }
 }
 
 impl Default for Config {
@@ -162,6 +166,10 @@ impl Profile {
     #[must_use]
     pub fn page_mut(&mut self, page_id: PageId) -> Option<&mut Page> {
         self.pages.iter_mut().find(|page| page.id == page_id)
+    }
+
+    pub fn validate_actions(&self) -> Result<(), ActionValidationError> {
+        self.pages.iter().try_for_each(Page::validate_actions)
     }
 }
 
@@ -226,6 +234,19 @@ impl Page {
             rev: Rev::new(1, OffsetDateTime::now_utc(), updated_by),
         }
     }
+
+    pub fn validate_actions(&self) -> Result<(), ActionValidationError> {
+        for key in self.keys.values() {
+            key.validate_actions()?;
+        }
+        for dial in self.dials.values() {
+            dial.validate_actions()?;
+        }
+        if let Some(touchstrip) = self.touchstrip.as_ref() {
+            touchstrip.validate_actions()?;
+        }
+        Ok(())
+    }
 }
 
 impl Default for Page {
@@ -261,6 +282,15 @@ impl Default for Key {
     }
 }
 
+impl Key {
+    pub fn validate_actions(&self) -> Result<(), ActionValidationError> {
+        self.action.validate()?;
+        self.states
+            .iter()
+            .try_for_each(|state| state.action.validate())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dial {
@@ -271,6 +301,15 @@ pub struct Dial {
     pub rev: Rev,
 }
 
+impl Dial {
+    pub fn validate_actions(&self) -> Result<(), ActionValidationError> {
+        [&self.turn_left, &self.turn_right, &self.press]
+            .into_iter()
+            .flatten()
+            .try_for_each(Action::validate)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Touchstrip {
@@ -278,6 +317,19 @@ pub struct Touchstrip {
     pub swipe_left: Option<Action>,
     pub swipe_right: Option<Action>,
     pub rev: Rev,
+}
+
+impl Touchstrip {
+    pub fn validate_actions(&self) -> Result<(), ActionValidationError> {
+        [&self.swipe_left, &self.swipe_right]
+            .into_iter()
+            .flatten()
+            .try_for_each(Action::validate)?;
+        self.segments
+            .iter()
+            .filter_map(|segment| segment.tap.as_ref())
+            .try_for_each(Action::validate)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,7 +471,11 @@ pub enum Action {
         command: MediaCommand,
     },
     Multi {
-        #[serde(default)]
+        #[serde(
+            default,
+            deserialize_with = "deserialize_multi_steps",
+            serialize_with = "serialize_multi_steps"
+        )]
         steps: Vec<ActionStep>,
     },
     OpenPage {
@@ -467,6 +523,63 @@ pub enum Action {
         #[serde(default)]
         settings: serde_json::Value,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionValidationError;
+
+impl std::fmt::Display for ActionValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "multi-action cannot contain deferred plugin or integration actions; \
+             configure each as a separate top-level action",
+        )
+    }
+}
+
+impl std::error::Error for ActionValidationError {}
+
+impl Action {
+    pub fn validate(&self) -> Result<(), ActionValidationError> {
+        match self {
+            Self::Multi { steps } => validate_multi_steps(steps),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn validate_multi_steps(steps: &[ActionStep]) -> Result<(), ActionValidationError> {
+    for step in steps {
+        if matches!(
+            step.action,
+            Action::Obs { .. }
+                | Action::Spotify { .. }
+                | Action::Twitch { .. }
+                | Action::Discord { .. }
+                | Action::Plugin { .. }
+        ) {
+            return Err(ActionValidationError);
+        }
+        step.action.validate()?;
+    }
+    Ok(())
+}
+
+fn deserialize_multi_steps<'de, D>(deserializer: D) -> Result<Vec<ActionStep>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let steps = Vec::<ActionStep>::deserialize(deserializer)?;
+    validate_multi_steps(&steps).map_err(de::Error::custom)?;
+    Ok(steps)
+}
+
+fn serialize_multi_steps<S>(steps: &[ActionStep], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    validate_multi_steps(steps).map_err(serde::ser::Error::custom)?;
+    steps.serialize(serializer)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -678,5 +791,51 @@ mod tests {
         assert_eq!(plus.dial_count, 4);
         assert!(plus.has_touchstrip);
         assert_eq!(plus.image_size, None);
+    }
+
+    #[test]
+    fn multi_validation_rejects_deferred_plugin_and_integration_steps() {
+        for action in [
+            Action::Plugin {
+                plugin_id: "sample".into(),
+                action_id: "run".into(),
+                settings: serde_json::json!({}),
+            },
+            Action::Obs {
+                operation: IntegrationOperation {
+                    name: "scene".into(),
+                    parameters: BTreeMap::new(),
+                },
+            },
+        ] {
+            let multi = Action::Multi {
+                steps: vec![ActionStep {
+                    action,
+                    delay_after_ms: 0,
+                }],
+            };
+            assert!(multi.validate().is_err());
+            assert!(serde_json::to_vec(&multi).is_err());
+        }
+
+        assert!(
+            Action::Plugin {
+                plugin_id: "sample".into(),
+                action_id: "run".into(),
+                settings: serde_json::json!({}),
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            Action::Discord {
+                operation: IntegrationOperation {
+                    name: "toggle_mute".into(),
+                    parameters: BTreeMap::new(),
+                },
+            }
+            .validate()
+            .is_ok()
+        );
     }
 }

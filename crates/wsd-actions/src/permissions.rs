@@ -22,6 +22,8 @@ pub enum PermissionStatus {
 pub enum PermissionError {
     #[error("action scope could not be serialized: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error("invalid action configuration: {0}")]
+    InvalidAction(#[from] wsd_core::ActionValidationError),
 }
 
 pub fn action_risk(action: &Action) -> ActionRisk {
@@ -49,6 +51,7 @@ pub fn action_risk(action: &Action) -> ActionRisk {
 }
 
 pub fn sensitive_scopes(action: &Action) -> Result<Vec<String>, PermissionError> {
+    action.validate()?;
     match action {
         Action::Launch { .. } => Ok(vec![hash_scope("launch", action)?]),
         Action::Shell { .. } => Ok(vec![hash_scope("shell", action)?]),
@@ -313,6 +316,25 @@ mod tests {
                 action_risk(&action) == ActionRisk::Normal
             );
         }
+    }
+
+    #[test]
+    fn permission_scopes_reject_deferred_multi_steps() {
+        let action = Action::Multi {
+            steps: vec![wsd_core::ActionStep {
+                action: Action::Plugin {
+                    plugin_id: "sample".into(),
+                    action_id: "run".into(),
+                    settings: serde_json::json!({}),
+                },
+                delay_after_ms: 0,
+            }],
+        };
+
+        assert!(matches!(
+            sensitive_scopes(&action),
+            Err(PermissionError::InvalidAction(_))
+        ));
     }
 
     #[test]

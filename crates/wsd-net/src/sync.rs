@@ -311,6 +311,10 @@ pub fn apply_config_changes(
     config: &mut Config,
     changes: impl IntoIterator<Item = ConfigChange>,
 ) -> NetResult<MergeReport> {
+    let changes = changes.into_iter().collect::<Vec<_>>();
+    for change in &changes {
+        validate_config_change(change)?;
+    }
     let mut report = MergeReport::default();
     for change in changes {
         match change {
@@ -376,6 +380,17 @@ pub fn apply_config_changes(
         }
     }
     Ok(report)
+}
+
+fn validate_config_change(change: &ConfigChange) -> NetResult<()> {
+    let result = match change {
+        ConfigChange::Profile(profile) => profile.validate_actions(),
+        ConfigChange::Page { page, .. } => page.validate_actions(),
+        ConfigChange::Key { key, .. } => key.validate_actions(),
+        ConfigChange::Dial { dial, .. } => dial.validate_actions(),
+        ConfigChange::Touchstrip { touchstrip, .. } => touchstrip.validate_actions(),
+    };
+    result.map_err(|error| NetError::invalid(error.to_string()))
 }
 
 fn merge_profile(local: &mut Profile, incoming: &Profile, report: &mut MergeReport) {
@@ -559,6 +574,47 @@ mod tests {
         .unwrap();
 
         assert_eq!(config.active_profile().unwrap().pages[0].keys[&0], newer);
+    }
+
+    #[test]
+    fn config_patches_reject_deferred_multi_steps_atomically() {
+        let mut config = Config::new("Studio", DeviceId::from("host"));
+        let original = config.clone();
+        let profile_id = config.active_profile;
+        let page_id = config.active_profile().unwrap().home;
+        let mut invalid = key("Invalid", revision(20, 2, "user"));
+        invalid.action = wsd_core::Action::Multi {
+            steps: vec![wsd_core::ActionStep {
+                action: wsd_core::Action::Plugin {
+                    plugin_id: "sample".into(),
+                    action_id: "run".into(),
+                    settings: serde_json::json!({}),
+                },
+                delay_after_ms: 0,
+            }],
+        };
+
+        let error = apply_config_changes(
+            &mut config,
+            [
+                ConfigChange::Key {
+                    profile_id,
+                    page_id,
+                    index: 0,
+                    key: key("Valid", revision(20, 1, "user")),
+                },
+                ConfigChange::Key {
+                    profile_id,
+                    page_id,
+                    index: 1,
+                    key: invalid,
+                },
+            ],
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("multi-action"));
+        assert_eq!(config, original);
     }
 
     #[test]

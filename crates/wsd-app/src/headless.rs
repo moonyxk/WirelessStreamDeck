@@ -957,7 +957,17 @@ fn handle_message(
             let scopes = match sensitive_scopes(&action) {
                 Ok(scopes) => scopes,
                 Err(error) => {
-                    record_headless_audit(paths, state, format!("invalid action scope: {error}"));
+                    let message = error.to_string();
+                    record_headless_audit(paths, state, format!("invalid action scope: {message}"));
+                    send_message(
+                        network,
+                        &from,
+                        Message::ActionResult {
+                            request_id,
+                            status: ActionResultStatus::Error,
+                            message: Some(message),
+                        },
+                    );
                     return;
                 }
             };
@@ -1322,7 +1332,19 @@ fn dispatch_headless_host_action(
     let scopes = match sensitive_scopes(&action) {
         Ok(scopes) => scopes,
         Err(error) => {
-            record_headless_audit(paths, state, format!("invalid action scope: {error}"));
+            let message = error.to_string();
+            record_headless_audit(paths, state, format!("invalid action scope: {message}"));
+            if enforce_permissions {
+                send_message(
+                    network,
+                    &requester,
+                    Message::ActionResult {
+                        request_id,
+                        status: ActionResultStatus::Error,
+                        message: Some(message),
+                    },
+                );
+            }
             return false;
         }
     };
