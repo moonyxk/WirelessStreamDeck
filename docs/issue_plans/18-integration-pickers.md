@@ -1,7 +1,8 @@
 # Plan: Auswahlfelder statt JSON für Integrationen und Plugins (#18)
 
 - Issue: [#18](https://github.com/moonyxk/WirelessStreamDeck/issues/18) – Sub-Issue von [#16](16-fix-change.md)
-- Status: teilweise umgesetzt (2026-12-01); Integrationen, Protokoll und statische Plugin-Schemata fertig. Dynamische Plugin-Optionen folgen mit WIT `wsd:plugin@0.2.0` in #11.
+- Status: umgesetzt (2026-12-01), einschließlich dynamischer Plugin-Optionen
+  über WIT `wsd:plugin@0.2.0` aus #11
 
 ## Ziel
 Statt `Operation` als Text und Parameter als JSON wählt man z. B. „OBS › Szene wechseln › Szene: [Intro ▾]“ aus echten Listen.
@@ -50,9 +51,10 @@ Protokoll: OptionsRequest { request_id, target: Integration{source} | Plugin{plu
   statischer Plugin-Formular-Renderer (`string`/`number`/`boolean`/`enum`),
   `OptionsRequest`/`OptionsResponse` für User-Geräte, Freigabe nur für
   User/Admin, Limit 5/s pro Gerät, GUI- und Headless-Host.
-- Offen: dynamische Plugin-Funktion `options()` und Abnahme mit echtem
-  OBS-/Spotify-/Twitch-/Discord-Konto. Das Plugin-Target antwortet bis #11 mit
-  einem klaren Fehler und fällt im Editor auf manuelle Eingabe zurück.
+- Fertig: dynamische Plugin-Funktion `options()` im WIT-0.2-Worker, GUI- und
+  Headless-Routing, gleiche Größen- und Rate-Limits sowie Test-Plugin-Abnahme.
+- Die separate Live-Abnahme mit echten externen Provider-Konten ist eine
+  Betreiberprüfung und verhindert keine weitere Umsetzung des Issues.
 
 ## Risiken / Hinweise
 - Protokolländerung → Host und User brauchen dieselbe Version (exakter `app_version`-Abgleich).

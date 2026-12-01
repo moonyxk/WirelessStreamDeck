@@ -84,9 +84,11 @@ OBS-Szenen. `target` ist eines von:
   Geräte-ID auf fünf Anfragen pro Sekunde. Provider-Listen werden 30 Sekunden
   im Host gecacht. `settings` wird nur zur Abhängigkeit einer Liste verwendet
   (z. B. die Szene), in Antworten stehen ausschließlich IDs/Namen.
-- Dynamische Plugin-Listen (`OptionsTarget::Plugin`) sind protokollseitig
-  vorbereitet, liefern bis `wsd:plugin@0.2.0` aber einen klaren Fehler.
-  Statische Plugin-Enums funktionieren bereits als Auswahlfelder.
+- Dynamische Plugin-Listen (`OptionsTarget::Plugin`) werden beim Host als
+  `options(action_id, field, settings_json, query)` in der WIT-0.2-Komponente
+  aufgerufen. GUI- und Headless-Host verwenden denselben Resultatpfad;
+  WIT-0.1-Komponenten melden dafür „requires wsd:plugin@0.2.0“.
+  Statische Plugin-Enums funktionieren weiterhin als Auswahlfelder.
 
 ## Live-Sync / Last-Write-Wins
 - Jede Taste, jeder Drehregler, jede Seite und jedes Profil trägt `Rev { rev, updated_at, updated_by }`.

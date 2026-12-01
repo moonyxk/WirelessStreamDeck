@@ -159,10 +159,11 @@ Projektinhaber-Abnahme mit den erforderlichen App-IDs.
 - Plugin-API in `docs/plugin-api.md`
 
 **Umsetzung:** Der Wasmtime-Host validiert Manifest, Pfad, Component-Größe,
-Capabilities, Speicher und Fuel. `plugins/sample` wird real gebaut,
+WIT-Version, Capabilities, Speicher und Fuel. `plugins/sample` wird real gebaut,
 installiert und innerhalb der Tests ausgeführt. GUI und Headless senden
-Plugin-Ergebnisse erst nach dem Gastaufruf. Das Editor-Modell liest
-Plugin-Aktionen und JSON-Schemata aus den installierten Deskriptoren.
+Plugin-Ergebnisse, dynamische Optionen und sichtbare Live-Statuswerte erst nach
+dem Gastaufruf. Das Editor-Modell liest Plugin-Aktionen und JSON-Schemata aus
+den installierten Deskriptoren. WIT 0.1 bleibt separat lauffähig.
 
 `fastframe-update` 0.18.0 prüft GitHub-Releases, lädt über einen eigenen
 Reqwest-Transport herunter, hält verifizierte Pakete bereit und übergibt sie
@@ -230,6 +231,7 @@ als Betriebsprüfung dokumentiert.
 - Dateizuordnungen, sieben Plattform-Builds und npm-Plattformpakete.
 
 **Abnahme:** Fixture-Tests prüfen ein gültiges Paket, geänderte Hashes,
-falsche Signatur, Zip Slip, Symlink und die 20-MiB-Grenze. Ein offizielles
-Plugin und die privaten Signing-Secrets bleiben Owner-Aufgaben; WIT 0.2 und
-Capabilities aus #11 folgen separat.
+falsche Signatur, Zip Slip, Symlink und die 20-MiB-Grenze. #11 ergänzt WIT
+0.2, Capability-Freigaben, persistente Grants, Host-Imports, Optionen,
+Status-Polling sowie SDK/CLI-Skelett. Ein konkretes offizielles Plugin (#12)
+und die privaten Signing-Secrets bleiben Owner-Aufgaben.

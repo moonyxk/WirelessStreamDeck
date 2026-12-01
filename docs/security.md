@@ -60,14 +60,28 @@ Auf dem Pi (wenig RAM) wird der abgeleitete Schlüssel nach der ersten Berechnun
   Bilder ausschließlich über diese geprüfte Wurzel `assets/`; ein
   hostgelieferter Dateiname kann damit keine andere lokale Datei überschreiben.
   Der vorhandene Chunk-Assembler prüft zusätzlich den SHA-256 des Inhalts.
-- Plugins laufen als WASM-Sandbox. M7 erlaubt keine Host-Capabilities und
-  stellt keinen Dateisystem-, Netzwerk-, Prozess- oder Eingabezugriff bereit.
-  Komponenten sind auf 16 MiB, Store-Speicher auf 32 MiB und Ausführung auf
+- Plugins laufen als WASM-Sandbox. `wsd:plugin@0.2.0` erlaubt ausschließlich
+  ausdrücklich freigegebene `input`, `storage`, `net:<host>`- und
+  `app-bridge:<name>`-Imports. Jede Host-Funktion prüft die Capability erneut
+  zur Laufzeit; Wildcards, Ports in `net:<host>`, Prozess-/FS-Imports und
+  unbekannte Capabilities werden abgelehnt. Komponenten der alten WIT 0.1
+  laufen weiter, erhalten aber keine Host-Imports.
+- Netzwerkzugriffe folgen keinem Redirect, enthalten weder URL-Credentials
+  noch explizite Ports und sind auf den exakt freigegebenen Host, 30 s und
+  1 MiB begrenzt. Plugin-Speicher ist pro ID auf 64 KiB beschränkt. Eingaben
+  laufen bewusst über den vorhandenen Action-Worker/`enigo` und erfordern
+  deshalb die deutliche `input`-Freigabe beim Installieren.
+- Die Installation speichert eine hostlokale Freigabe für Plugin-ID, Version
+  und Capability-Hash. Geänderte Capabilities erzwingen erneut den
+  Bestätigungsdialog. Die Zustimmung selbst enthält keine Tokens und wird
+  nicht synchronisiert.
+- Komponenten sind auf 16 MiB, Store-Speicher auf 32 MiB und Ausführung auf
   20 Mio. Fuel-Einheiten begrenzt. Manifest-IDs und die Component-Referenz
-  werden validiert; Symlinks dürfen die Plugin-Wurzel nicht verlassen.
+  werden validiert; Symlinks dürfen die Plugin-Wurzel nicht verlassen. Die
+  WASI-Umgebung enthält weiterhin keine Preopens oder Integrationstokens.
 - Plugin-Aktionen gelten automatisch als sensibel. Der Host-ACL-Gate läuft
-  vor dem Plugin-Worker, und dessen leere WASI-Umgebung enthält keine
-  Preopens oder Tokens aus Integrations-Vaults.
+  vor dem Plugin-Worker. Dynamische Plugin-Optionen bleiben auf zugelassene
+  User/Admins sowie 5 Anfragen/s begrenzt; Clients dürfen sie nicht anfordern.
 - Raum-Passwort wechseln („Raum neu verschlüsseln“) erzwingt ein erneutes Pairing aller Geräte.
 - ACL-Einträge für sensible Aktionen sind einzeln hostsigniert. Ein
   kompromittierter oder manipuliert gespeicherter Client-Snapshot kann deshalb

@@ -15,6 +15,12 @@ Nur die Host-Rolle darf Plugins installieren. Vorher installierte
 Plugin-Verzeichnisse bleiben weiterhin ladbar, lassen sich aber nicht mehr im
 normalen UI als Ordner installieren.
 
+Der Dialog übersetzt Host-Fähigkeiten verständlich: Tastatureingaben,
+maximal 64 KiB Plugin-Speicher, genau einen Netzwerk-Host oder eine benannte
+App-Bridge. Die Bestätigung gilt nur für Plugin-ID, Version und den Hash dieser
+Capability-Liste; nach einer Änderung wird erneut gefragt. Unbekannte,
+Wildcard-, Prozess- und Dateisystem-Capabilities werden abgelehnt.
+
 ## Signaturstatus
 
 - **Offiziell:** gültige Ed25519-Signatur eines im App-Build eingebetteten
@@ -40,7 +46,8 @@ wsd-plugin verify mein-plugin-0.1.0.wsd
 
 `build` erzeugt eine WASI-Preview-2-Komponente mit
 `cargo build --release --target wasm32-wasip2`. `pack` erzeugt daraus das
-`.wsd`-Paket. Signieren ist optional:
+`.wsd`-Paket. Neue Projekte verwenden `wsd-plugin-sdk` und WIT
+`wsd:plugin@0.2.0`. Signieren ist optional:
 
 ```powershell
 wsd-plugin keygen --output C:\secure\wsd-plugin-signing.key
@@ -51,7 +58,8 @@ Der private Key wird nie ausgegeben; der Befehl schreibt ihn nur an den
 angegebenen Pfad. Er gehört nicht ins Projekt oder Repository. Technische
 Details stehen in [Plugin-API](../../plugin/plugin-api.md).
 
-Die Capability-Freigaben, Galerie und offiziellen Plugins aus
-[#11](https://github.com/moonyxk/WirelessStreamDeck/issues/11) /
-[#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) sind noch nicht
-Teil dieser Version.
+WIT 0.2 unterstützt außerdem dynamische Listen (`options`) und Live-Status
+für sichtbare Plugin-Aktionen. Ältere WIT-0.1-Plugins bleiben weiterhin
+ladbar. Galerie und konkrete offizielle Plugins sind separate Folgearbeiten
+aus [#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) und
+[#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12).

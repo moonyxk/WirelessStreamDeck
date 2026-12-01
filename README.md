@@ -23,8 +23,11 @@ drücken direkt, Maus-Klicks werden ebenfalls angenommen und `l` zeigt das lokal
 
 Der Desktop-Host installiert signierte oder unsignierte Plugins als sichere
 `.wsd`-Pakete. Doppelklick, Drag&Drop oder **Einstellungen → Plugins** zeigen
-Name, Version, Signatur und Capabilities vor der Installation. Das Entwickler-Werkzeug
-wird ebenfalls über npm ausgeliefert:
+Name, Version, Signatur und verständlich beschriebene Capabilities vor der
+Installation. WIT 0.2 ermöglicht freigabepflichtige Eingabe-, Speicher-,
+Netzwerk- und App-Bridge-Zugriffe sowie dynamische Optionen und Live-Status;
+WIT-0.1-Komponenten bleiben kompatibel. Das Entwickler-Werkzeug und
+`wsd-plugin-sdk` liefern dafür ein direkt baubares Rust-Template:
 
 ```powershell
 npx wsd-plugin new demo

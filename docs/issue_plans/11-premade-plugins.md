@@ -1,7 +1,8 @@
 # Plan: Pre-Made Plugins (#11)
 
 - Issue: [#11](https://github.com/moonyxk/WirelessStreamDeck/issues/11) – Sammel-Issue, Sub-Issue: [#12 PowerPoint](12-powerpoint-plugin.md)
-- Status: geplant (2026-11-30), Umsetzung offen
+- Status: Grundlage umgesetzt (2026-12-01); #12 PowerPoint und #13 Galerie
+  bleiben separate Folge-Issues
 
 ## Ziel
 Offizielle, von uns gebaute Plugins. Dafür bekommt das Plugin-System echte, freigabepflichtige Host-Zugriffe (Capabilities),
@@ -58,6 +59,19 @@ status_interval_ms = 1000   # optional, ≥ 500
 7. **sdk** – Rust-Hilfscrate `wsd-plugin-sdk` (Typen + Makros), `wsd-plugin new` (#6) nutzt es.
 8. **docs** – `docs/plugin/plugin-api.md` (WIT 0.2, Capabilities, Grenzen), `docs/security.md`, `docs/decisions.md` (neue Capability-Entscheidung), Wiki (#15).
 9. **verify** – Tests: Capability abgelehnt/erlaubt, `net` blockiert fremde Hosts, `storage`-Limit, 0.1-Plugin läuft weiter, Status-Polling erzeugt `RenderHint`.
+
+## Umsetzungsstand
+
+- WIT 0.2 mit vier prüfenden Host-Imports sowie separater 0.1-Linkerpfad ist umgesetzt.
+- Capability-Parsing, Installationsdialog, persistente Freigaben, Optionen,
+  Status-Polling, SDK und CLI-Template sind umgesetzt und getestet.
+- `BridgeRegistry` ist bewusst leer: konkrete Bridges wie PowerPoint kommen erst
+  mit #12. Galerie und Releaseindex-Verbrauch kommen erst mit #13.
+- Das offizielle, separat veröffentlichte Repository
+  [`moonyxk/wsd-plugins`](https://github.com/moonyxk/wsd-plugins) enthält
+  Workspace, Lizenz und CI/Release-Skelett, aber keinen Plugin-Inhalt.
+- Offene Betreiberaufgabe: `WSD_PLUGIN_SIGNING_KEY` dort als Secret setzen und
+  den dazugehörigen offiziellen Public Key in `WSD_PLUGIN_PUBKEY` hinterlegen.
 
 ## Schritte (Repo `moonyxk/wsd-plugins`)
 1. **repo** – Cargo-Workspace `plugins/<id>/`, Lizenz MIT OR Apache-2.0, README.

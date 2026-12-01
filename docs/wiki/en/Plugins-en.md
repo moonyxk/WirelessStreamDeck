@@ -15,6 +15,12 @@ Only the Host role may install plugins. Existing unpacked plugin directories
 remain loadable, but directory installation is no longer available in the
 normal UI.
 
+The dialog explains host capabilities in human terms: keyboard input, up to
+64 KiB of per-plugin storage, one exact network host, or a named app bridge.
+Approval is bound to the plugin ID, version, and capability-set hash; changing
+any of them asks again. Unknown, wildcard, process and filesystem capabilities
+are rejected.
+
 ## Signature status
 
 - **Official:** a valid Ed25519 signature from a publisher key embedded in
@@ -39,7 +45,8 @@ wsd-plugin verify my-plugin-0.1.0.wsd
 
 `build` creates a WASI Preview 2 component with
 `cargo build --release --target wasm32-wasip2`; `pack` creates the `.wsd`.
-Signing is optional:
+New projects use `wsd-plugin-sdk` and WIT `wsd:plugin@0.2.0`. Signing is
+optional:
 
 ```powershell
 wsd-plugin keygen --output C:\secure\wsd-plugin-signing.key
@@ -50,7 +57,8 @@ The private key is never printed; the command only writes it to the requested
 path. Do not store it in the project or repository. See the
 [plugin API](../../plugin/plugin-api.md) for the technical format.
 
-Capability approval, the gallery and official plugins from
-[#11](https://github.com/moonyxk/WirelessStreamDeck/issues/11) /
-[#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) are not part of
-this version.
+WIT 0.2 also supports dynamic option lists (`options`) and live status for
+visible plugin actions. Older WIT 0.1 plugins remain loadable. The gallery and
+concrete official plugins are separate follow-up work in
+[#13](https://github.com/moonyxk/WirelessStreamDeck/issues/13) and
+[#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12).

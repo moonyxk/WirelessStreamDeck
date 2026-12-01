@@ -7,20 +7,57 @@ fehlerhaftes Plugin weder egui noch das Deck-I/O.
 ## WIT
 
 ```wit
-package wsd:plugin;
+package wsd:plugin@0.2.0;
+
+interface host-net {
+    record request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<string>,
+    }
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: string,
+    }
+    fetch: func(req: request) -> result<response, string>;
+}
+
+interface host-input {
+    send-keys: func(combo: string) -> result<_, string>;
+    type-text: func(text: string) -> result<_, string>;
+}
+
+interface host-storage {
+    get: func(key: string) -> option<string>;
+    set: func(key: string, value: string) -> result<_, string>;
+}
+
+interface host-bridge {
+    call: func(bridge: string, method: string, args-json: string) -> result<string, string>;
+}
 
 world plugin {
+    import host-net;
+    import host-input;
+    import host-storage;
+    import host-bridge;
     export execute: func(action-id: string, settings-json: string) -> result<string, string>;
-    export status: func() -> string;
+    export status: func(action-id: string, settings-json: string) -> result<string, string>;
+    export options: func(action-id: string, field: string, settings-json: string, query: string)
+        -> result<list<tuple<string, string>>, string>;
 }
 ```
 
 `execute` erhält die ID der ausgewählten Aktion und die im Editor
 konfigurierten Einstellungen als JSON-Text. `Ok(message)` wird als
 `ActionResult`-Text und `RenderHint` verwendet; `Err(message)` beendet die
-Aktion als Fehler. `status` ist für spätere Live-Abfragen reserviert; die
-aktuelle App nutzt während der Installation den Manifest-Status und ruft
-WASM-Aktionen nur über `execute` auf.
+Aktion als Fehler. `status` liefert Live-Text für derzeit sichtbare Aktionen,
+`options` die dynamischen `Choice(value, label)`-Listen eines mit
+`"x-wsd-options": "dynamic"` markierten Schemafelds. Komponenten der früheren
+WIT-0.1-Welt (`status() -> string`, keine Imports) bleiben über einen eigenen
+Linker ladbar und ausführbar; 0.1 kennt keine dynamischen Optionen.
 
 ## Plugin-Manifest
 
@@ -30,6 +67,7 @@ name = "Sample Plugin"
 version = "0.1.0"
 component = "plugin.wasm"
 capabilities = []
+status_interval_ms = 1000
 
 [[actions]]
 id = "echo"
@@ -51,7 +89,9 @@ Plugin- bzw. Aktions-IDs werden abgelehnt. `settings_schema` ist ein
 JSON-Schema und wird im Aktionseditor als einfaches Formular angezeigt
 (`string`, `number`, `integer`, `boolean`, `enum`); unbekannte Teile bleiben
 im JSON-Editor unter **Erweitert**. Die Guest-Implementierung muss alle
-Eingaben zusätzlich validieren.
+Eingaben zusätzlich validieren. `status_interval_ms` ist optional und muss
+mindestens `500` betragen. Es steuert Abfragen nur für Plugin-Aktionen auf der
+aktuell sichtbaren Seite; ausgeblendete Aktionen werden nicht abgefragt.
 
 ## `.wsd`-Paketformat
 
@@ -123,8 +163,8 @@ wsd-plugin keygen --output C:\secure\wsd-plugin-signing.key
 wsd-plugin sign demo-0.1.0.wsd --key C:\secure\wsd-plugin-signing.key
 ```
 
-- `new` verwendet das eingebettete `plugins/sample`-Template und erzeugt ein
-  eigenständiges Rust-Projekt mit der unveränderten WIT 0.1.
+- `new` verwendet das eingebettete WIT-0.2-Template und das
+  `wsd-plugin-sdk`-Crate. Das erzeugte Projekt baut für `wasm32-wasip2`.
 - `build` ruft
   `cargo build --release --target wasm32-wasip2` auf und kopiert das erzeugte
   Component-Binary als `plugin.wasm` in das Projekt.
@@ -147,11 +187,28 @@ lokalen `.env`; niemals den privaten Wert in diesem Repository oder als
 
 ## Capabilities und Grenzen
 
-Die aktuelle WIT- und Host-Version akzeptiert ausschließlich
-`capabilities = []` beziehungsweise den reservierten Eintrag `"none"`.
-Netzwerk-, Prozess-, Dateisystem- und Eingabe-Capabilities aus #11 sind noch
-nicht Teil dieser Implementierung. Wasmtime erhält einen leeren WASI-Kontext
-ohne Preopened-Dateiverzeichnisse, Netzwerk- oder Prozesszugriff.
+Unterstützt werden exakt `input`, `storage`, `net:<host>` und
+`app-bridge:<name>`. Ein `net`-Eintrag bezeichnet **einen** ausgeschriebenen,
+kleingeschriebenen Host ohne Schema, Port, Pfad oder Wildcard, z. B.
+`net:api.example.com`; `net:*` und `net:*.example.com` sind ungültig. Bridges
+sind kleingeschriebene ASCII-Identifier. `process`, `fs-*`, unbekannte
+Capabilities sowie `"none"` zusammen mit anderen Einträgen werden abgelehnt.
+Leeres Array und allein `"none"` sind identisch.
+
+- Jeder Import prüft die manifestierten Capabilities zur Laufzeit.
+- `host-net.fetch` erlaubt nur HTTP(S) zum freigegebenen Host, keine
+  URL-Credentials oder expliziten Ports. Redirects sind aus. Der Client hat
+  30 s Timeout und begrenzt Anfrage- und Antwortkörper auf je 1 MiB.
+- `host-input` läuft über denselben `ActionWorker`/`enigo`-Pfad wie normale
+  Tastaturaktionen. Abkürzung und Text sind auf je 64 KiB begrenzt.
+- `host-storage` liegt pro Plugin in `plugins/<id>/storage.json`, wird als
+  begrenztes JSON-Objekt atomar geschrieben und überlebt Plugin-Updates.
+  Dateigröße inklusive JSON höchstens 64 KiB.
+- `host-bridge.call` prüft `app-bridge:<name>` und leitet an die
+  `BridgeRegistry` weiter. Nicht registrierte Bridges antworten als
+  `unsupported`; #11 registriert selbst noch keine plattformspezifische App.
+- Wasmtime erhält weiterhin keine WASI-Preopens. Prozess- und eigener
+  Dateisystemzugriff bleiben unmöglich.
 
 | Grenze | Wert |
 |---|---:|
@@ -164,6 +221,11 @@ ohne Preopened-Dateiverzeichnisse, Netzwerk- oder Prozesszugriff.
 | Rechenbudget pro Instanz | 20 Mio. Fuel-Einheiten |
 | Instanzen / Memories / Tabellen | 4 / 4 / 16 |
 | Erfolgs-/Fehlertext | 64 KiB |
+| Netzwerk-Anfrage / -Antwort | 1 MiB |
+| Plugin-Speicher | 64 KiB pro Plugin |
+| Tastaturtext / Shortcut | 64 KiB |
+| Statusintervall | mindestens 500 ms |
+| Dynamische Optionen | 200 Einträge / 24 KiB, gleiche Protokollgrenze |
 
 Plugin-Aktionen sind automatisch sensible Aktionen. Remote-Geräte benötigen
 dafür die vorhandene, hostsignierte Freigabe; Tokens oder Host-Credentials
@@ -179,13 +241,20 @@ Bestätigung wird die Installation durchgeführt. Die App erlaubt dies nur in
 der Host-Rolle; die spätere Rolle Lokal aus #7 wird über denselben Rollen-Check
 ergänzt.
 
-Bereits installierte Plugin-Verzeichnisse bleiben beim Laden kompatibel.
+Bei einem Paket mit Host-Capabilities speichert der Host nach
+Bestätigung eine Freigabe für Plugin-ID, Version und SHA-256 über die
+kanonische Capability-Menge. Andere Version oder geänderte Capabilities
+erzwingen erneut den Dialog und eine Freigabe. Bestehende Plugin-Verzeichnisse
+mit Host-Capabilities, deren Manifest keine passende Freigabe hat, werden beim
+Laden als unbestätigt abgelehnt. Bereits installierte isolierte
+Plugin-Verzeichnisse bleiben beim Laden kompatibel.
 Die frühere Ordnerinstallation ist im normalen UI entfernt; Entwickler können
 die bestehende `PluginManager::install`-API weiterhin verwenden.
 
 ## Beispiel
 
-[`plugins/sample`](../../plugins/sample) implementiert `echo` und `status`:
+[`plugins/sample`](../../plugins/sample) verwendet `wsd-plugin-sdk`,
+implementiert `echo`, `status()` und dynamische `options()`:
 
 ```powershell
 cargo run -p wsd-plugin -- build plugins\sample
