@@ -156,7 +156,9 @@ Einträge werden hinzugefügt; Lösch-Tombstones sind noch nicht Teil dieses Sch
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; das MSI schreibt
   denselben Wert (Property `AUTOSTART`, Standard `1`), sodass es keine
   doppelten Einträge gibt. Nach der Rollenwahl fragt die App einmal, ob sie mit
-  dem System starten soll (`autostart_asked` in `settings.json`).
+  dem System starten soll (`autostart_asked` in `settings.json`). Das MSI hat
+  bewusst keine sichtbare Checkbox; Administratoren können denselben Wert beim
+  Installieren mit `msiexec ... AUTOSTART=0` abschalten.
 - Tray (`app/tray.rs`): Schließen (X) versteckt das Fenster, wenn ein Tray
   existiert und `close_to_tray` an ist (Standard); beim ersten Mal erklärt ein
   Dialog das (`tray_hint_shown`). Ohne Tray oder über „Beenden“ im Tray-Menü

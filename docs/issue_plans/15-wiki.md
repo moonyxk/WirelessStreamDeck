@@ -2,7 +2,8 @@
 
 - Issue: [#15](https://github.com/moonyxk/WirelessStreamDeck/issues/15)
 - Status: Grundgerüst umgesetzt (2026-11-30); Inhalte werden pro Phase nachgezogen
-- Offen: „?“-Knöpfe in den Seiten-Kopfzeilen (es gibt keine gemeinsame Kopfzeilen-Funktion; `HelpTopic` ist vorbereitet), Screenshots, Inhalte zu #3, #4, #7–#9, #14/#19; #13 ist dokumentiert
+- Offen: „?“-Knöpfe in den Seiten-Kopfzeilen (es gibt keine gemeinsame Kopfzeilen-Funktion; `HelpTopic` ist vorbereitet), Screenshots und Inhalte zu #3, #4, #7–#9, #14/#19, #23/#25
+- Aktualisiert: Inhalte zu #6, #8, #10–#13, #17 und #18 sind in den DE/EN-Wiki-Quellen vorhanden
 
 ## Ziel
 Hilfeseiten für Nutzer (nicht Entwickler-Doku) mit Verweisen direkt aus dem Programm.

@@ -18,7 +18,7 @@ Gilt für jede Person und jede KI. Pläne liegen in `docs/issue_plans/`, sind de
 
 ## Dateiname
 - `<NN>-<kurzer-slug>.md`, Nummer zweistellig mit führender Null, Slug englisch, klein, Bindestriche.
-  Beispiele: `07-local-role.md`, `17-integration-credentials.md`.
+  Beispiele: `07-local-role.md`, `25-client-physical-decks.md`.
 - Mehrere Issues in einem Plan: `<NN>-<MM>-<slug>.md`.
 
 ## Aufbau eines Plans
@@ -70,5 +70,14 @@ deren Reihenfolge (Beispiel: `16-fix-change.md`).
 - **Kurz:** Stichpunkte, keine Füllsätze. Ein Plan passt typischerweise auf 50–100 Zeilen.
 
 ## Nach der Umsetzung
-- `Status:` auf `umgesetzt (JJJJ-MM-TT)` setzen, Abweichungen vom Plan unter „Entscheidungen“ ergänzen.
-- README-Übersicht aktualisieren; Issue mit Verweis auf die Commits schließen.
+- Jeden Schritt, jede Abnahme und jede bekannte Abweichung gegen Code, Tests,
+  Doku und CI prüfen; manuelle/Owner-Aufgaben als solche kennzeichnen.
+- Vor dem Löschen der Einzeldatei in `README.md` unter „Abgeschlossen und geprüft“
+  eine dauerhafte Zeile mit Ergebnis, Nachweislinks und Restpunkten eintragen.
+  Offene Eltern-/Sammelpläne müssen deren erledigte Unterissues und verbleibende
+  Sub-Issues weiterhin benennen.
+- Nur wenn das GitHub-Issue geschlossen und kein offener Einzelplan mehr nötig
+  ist: die exakte `<NN>-<slug>.md` entfernen. `README.md`, `HOWTO.md`, offene
+  Pläne und Pläne mit ausstehender manueller Abschlussabnahme bleiben.
+- Das Issue mit Verweis auf Commits, CI und dokumentierte manuelle/Owner-Restpunkte
+  schließen.
