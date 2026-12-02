@@ -884,10 +884,15 @@ fn validate_slide(slide: u32, total: u32) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Duration;
+
     use super::{
         RETRY_DELAYS_MS, ScreenMode, Variant, iid_null_ptr, is_dispatch_variant, retry_delay,
         screen_state_value,
     };
+    use crate::AppBridge;
+    use crate::bridges::powerpoint::PowerPointBridge;
     use windows::Win32::System::Variant::{VT_DISPATCH, VT_I4, VT_UNKNOWN};
 
     #[test]
@@ -931,9 +936,6 @@ mod tests {
     #[test]
     #[ignore = "requires a running Microsoft PowerPoint presentation"]
     fn powerpoint_live_state_probe() {
-        use crate::AppBridge;
-        use crate::bridges::powerpoint::PowerPointBridge;
-
         let bridge = PowerPointBridge::new().unwrap();
         let state = bridge
             .call("state", "{}")
@@ -950,5 +952,100 @@ mod tests {
         assert!(value.get("slide").is_some());
         assert!(value.get("total").is_some());
         assert_eq!(value.as_object().unwrap().len(), 3);
+    }
+
+    #[test]
+    #[ignore = "requires a running PowerPoint presentation with at least 5 slides"]
+    fn powerpoint_live_workflow() {
+        let bridge = PowerPointBridge::new().unwrap();
+        let mut state = live_state(&bridge);
+        println!("PowerPoint workflow initial state: {state}");
+        assert!(live_object(&state).contains_key("running"));
+        if state["running"] == true {
+            live_success(&bridge, "end", "{}");
+            settle_office();
+            state = live_state(&bridge);
+            assert_eq!(
+                state,
+                serde_json::json!({"running": false, "slide": 0, "total": 0})
+            );
+        }
+
+        live_success(&bridge, "start", r#"{"from":2}"#);
+        settle_office();
+        assert_live_state(&bridge, true, 2, 5);
+
+        live_success(&bridge, "next", "{}");
+        settle_office();
+        assert_live_state(&bridge, true, 3, 5);
+
+        live_success(&bridge, "previous", "{}");
+        settle_office();
+        assert_live_state(&bridge, true, 2, 5);
+
+        live_success(&bridge, "goto", r#"{"n":4}"#);
+        settle_office();
+        assert_live_state(&bridge, true, 4, 5);
+
+        for mode in ["black", "white", "normal"] {
+            let arguments = serde_json::json!({"mode": mode});
+            live_success(&bridge, "screen", &arguments.to_string());
+            settle_office();
+            assert_live_state(&bridge, true, 4, 5);
+        }
+
+        for mode in ["pen", "laser", "arrow"] {
+            let arguments = serde_json::json!({"mode": mode});
+            live_success(&bridge, "pointer", &arguments.to_string());
+            settle_office();
+            assert_live_state(&bridge, true, 4, 5);
+        }
+
+        live_success(&bridge, "end", "{}");
+        settle_office();
+        let final_state = live_state(&bridge);
+        assert_eq!(
+            final_state,
+            serde_json::json!({"running": false, "slide": 0, "total": 0})
+        );
+        println!("PowerPoint workflow final state: {final_state}");
+    }
+
+    fn live_success(bridge: &impl AppBridge, method: &str, arguments: &str) {
+        let result = bridge
+            .call(method, arguments)
+            .unwrap_or_else(|error| panic!("{method} failed: {error}"));
+        assert_eq!(result, r#"{"ok":true}"#, "{method} returned {result}");
+        println!("PowerPoint workflow {method} {arguments}: {result}");
+    }
+
+    fn assert_live_state(bridge: &impl AppBridge, running: bool, slide: u32, minimum_total: u32) {
+        let state = live_state(bridge);
+        let value = live_object(&state);
+        assert_eq!(value["running"].as_bool(), Some(running));
+        assert_eq!(value["slide"].as_u64(), Some(u64::from(slide)));
+        assert!(
+            value["total"].as_u64().unwrap_or(0) >= u64::from(minimum_total),
+            "PowerPoint total slides are too low: {state}"
+        );
+        assert_eq!(value.len(), 3);
+        println!("PowerPoint workflow state: {state}");
+    }
+
+    fn live_state(bridge: &impl AppBridge) -> serde_json::Value {
+        let state = bridge
+            .call("state", "{}")
+            .expect("PowerPoint state query failed");
+        serde_json::from_str(&state).expect("PowerPoint state was not JSON")
+    }
+
+    fn live_object(state: &serde_json::Value) -> &serde_json::Map<String, serde_json::Value> {
+        state
+            .as_object()
+            .expect("PowerPoint state was not a JSON object")
+    }
+
+    fn settle_office() {
+        thread::sleep(Duration::from_millis(100));
     }
 }

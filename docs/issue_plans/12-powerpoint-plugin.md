@@ -69,6 +69,11 @@ wsd-plugins  plugins/powerpoint/   WASM, capabilities = ["app-bridge:powerpoint"
 - Automatische Tests verwenden einen reinen Mock und echte Adapter-Parser.
   Ignorierter Read-only-Live-Probe:
   `cargo test -p wsd-actions powerpoint_live_state_probe -- --ignored`.
+- Ignorierter Read-only/Control-Workflow für eine vorbereitete Präsentation mit
+  mindestens fünf Folien prüft Start ab Folie 2, vor/zurück, Goto, Schwarz/Weiß,
+  Pen/Laser/Arrow und Ende:
+  `cargo test -p wsd-actions powerpoint_live_workflow -- --ignored --nocapture`.
+  Der Test verändert weder Inhalte noch Dateispeicher.
 - PowerPoint muss auf dem **Host** laufen; Remote-Auslösung braucht die übliche Plugin-Freigabe.
 
 ## Abhängigkeiten
