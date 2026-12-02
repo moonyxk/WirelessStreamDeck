@@ -17,8 +17,8 @@ Anleitung: [HOWTO.md](HOWTO.md). Kurzform: Issue lesen → Code analysieren → 
 | 6 | #8 | Tray (mit Windows-Start) | [08-tray-autostart.md](08-tray-autostart.md) | Feature | Umgesetzt |
 | 7 | #9 | Ein Client, mehrere Hosts | [09-multi-host.md](09-multi-host.md) | Feature (Netzwerk) | Nicht gemacht |
 | 8 | #10 | Link zum Bugs-Melden | [10-bug-report-link.md](10-bug-report-link.md) | Feature + Workflow | Umgesetzt |
-| 9 | #11 | Pre-Made Plugins (Sammel-Issue) | [11-premade-plugins.md](11-premade-plugins.md) | Feature (Plugins) | Grundlage umgesetzt |
-| 10 | #12 | PowerPoint (Sub-Issue von #11) | [12-powerpoint-plugin.md](12-powerpoint-plugin.md) | Plugin | Umgesetzt; Live-Abnahme offen |
+| 9 | #11 | Pre-Made Plugins (Sammel-Issue) | [11-premade-plugins.md](11-premade-plugins.md) | Feature (Plugins) | Umgesetzt |
+| 10 | #12 | PowerPoint (Sub-Issue von #11) | [12-powerpoint-plugin.md](12-powerpoint-plugin.md) | Plugin | Umgesetzt; Windows live geprüft |
 | 11 | #13 | web/plugins (Galerie) | [13-plugin-gallery.md](13-plugin-gallery.md) | Web + App | Umgesetzt |
 | 12 | #14 + #19 | Web-Client + WebHID | [14-19-web-client.md](14-19-web-client.md) | Feature (bestehender Plan) | Nicht gemacht |
 | 13 | #15 | Wiki (Hilfeseiten) | [15-wiki.md](15-wiki.md) | Doku | Teilweise (Grundgerüst) |
@@ -91,7 +91,7 @@ graph LR
 |---|---|---|
 | 1 – Schnelle Gewinne | **#5** → **#10** → **#8** | #5 ist nur eine Entscheidung und legt die npm-Struktur fest. #10 schafft das Hilfe-Menü, das #15 braucht. #8 ist unabhängig und klein. |
 | 2 – Integrationen | **#17** → **#18** (schließt **#16**) | Behebt bestehende Schwächen. #18 braucht verbundene Integrationen aus #17. Plugin-Teil von #18 kann bis nach #11 warten. |
-| 3 – Plugin-Pipeline | **#6 (umgesetzt)** → **#11 (Grundlage umgesetzt)** → **#13 (umgesetzt)** → **#12 (umgesetzt; Live-Abnahme offen)** | `.wsd`, Signatur, Galerie und die #11-Capability-Grundlage sind umgesetzt. Der Host und das externe PowerPoint-Plugin sind fertig; Windows/macOS-Live-Abnahme bleibt offen. |
+| 3 – Plugin-Pipeline | **#6** → **#11** → **#13** → **#12** | `.wsd`, Signaturen, Capabilities, offizielles Plugin-Repo, Galerie und das PowerPoint-Plugin sind umgesetzt. Windows-PowerPoint wurde live geprüft; macOS bleibt Betreiberprüfung. |
 | 4 – Rollen + Netzwerk | **#7** → **#4** → **#25** → **#9** → **#3** | #7 vereinfacht die Startlogik, bevor #4 den Transport umbaut. #25 integriert physische und virtuelle Client-Decks. #9 baut danach die Switch-Taste pro Deck auf. Die TUI (#3) kommt zuletzt und übernimmt den stabilisierten Deck-/Multi-Host-Pfad. |
 | 5 – Web-Client | **#14/#19** | Nach #4 (ein `wsd-net`-Umbau statt zwei) und nach #18/#9 (stabiles Protokoll). |
 | 6 – Status + Diagnostik | **#23** → **#24** | #23 nutzt vorhandene Presence-/Hello-Daten. #24 baut auf dieser Oberfläche und der Diagnostikfläche auf. |

@@ -1,8 +1,8 @@
 # Plan: PowerPoint-Plugin (#12)
 
 - Issue: [#12](https://github.com/moonyxk/WirelessStreamDeck/issues/12) – Sub-Issue von [#11](11-premade-plugins.md)
-- Status: Host-Bridge und externes Plugin umgesetzt (2026-12-01); Live-Abnahme
-  Windows/macOS noch offen
+- Status: umgesetzt (2026-12-02); Windows-Live-Abnahme gegen PowerPoint 365
+  vollständig; macOS-Laufzeitabnahme bleibt Betreiberprüfung
 
 ## Ziel
 Präsentationen in PowerPoint vom Stream Deck steuern, mit Folien-Nr. und Timer live auf der Taste.
@@ -74,6 +74,13 @@ wsd-plugins  plugins/powerpoint/   WASM, capabilities = ["app-bridge:powerpoint"
   Pen/Laser/Arrow und Ende:
   `cargo test -p wsd-actions powerpoint_live_workflow -- --ignored --nocapture`.
   Der Test verändert weder Inhalte noch Dateispeicher.
+- Windows-Live-Abnahme am 2026-12-02 mit PowerPoint 365 und fünf Folien: Start
+  ab Folie 2, vor/zurück, Sprung zu Folie 4, Schwarz/Weiß/Normal sowie
+  Stift/Laser/Pfeil und Ende jeweils erfolgreich. State meldete 5 Folien und
+  wechselte am Ende auf `running: false`.
+- macOS wurde im CI kompiliert und die Skripte wurden unit-getestet; die
+  Laufzeit gegen eine reale Microsoft-PowerPoint-App bleibt eine manuelle
+  Betreiberprüfung einschließlich Automation-Freigabe.
 - PowerPoint muss auf dem **Host** laufen; Remote-Auslösung braucht die übliche Plugin-Freigabe.
 
 ## Abhängigkeiten

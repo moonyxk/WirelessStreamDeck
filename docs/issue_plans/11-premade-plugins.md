@@ -1,8 +1,8 @@
 # Plan: Pre-Made Plugins (#11)
 
 - Issue: [#11](https://github.com/moonyxk/WirelessStreamDeck/issues/11) – Sammel-Issue, Sub-Issue: [#12 PowerPoint](12-powerpoint-plugin.md)
-- Status: Grundlage umgesetzt (2026-12-01); #13 Galerie ist umgesetzt, #12
-  PowerPoint bleibt ein separates Folge-Issue
+- Status: umgesetzt (2026-12-02); WIT 0.2/Capabilities/SDK/`options()`/Status,
+  offizielles Plugin-Repo, Galerie und #12 PowerPoint sind fertig
 
 ## Ziel
 Offizielle, von uns gebaute Plugins. Dafür bekommt das Plugin-System echte, freigabepflichtige Host-Zugriffe (Capabilities),
