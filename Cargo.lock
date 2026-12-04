@@ -2684,7 +2684,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.61.3",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -8692,7 +8692,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "windows 0.101.0",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
  "wsd-core",
  "wsd-net",
  "wsd-plugin-format",
