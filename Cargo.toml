@@ -75,7 +75,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 wasmtime = { version = "51.0.0", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "wat"] }
 wasmtime-wasi = "51.0.0"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant"] }
-windows-core = "0.62.2"
+windows-core = "0.101.0"
 wsd-actions = { path = "crates/wsd-actions" }
 wsd-core = { path = "crates/wsd-core" }
 wsd-deck = { path = "crates/wsd-deck" }
