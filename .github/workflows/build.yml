@@ -114,7 +114,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v6
         with:
           node-version: 22
 
@@ -211,7 +211,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v6
         with:
           node-version: 22
 
@@ -515,7 +515,7 @@ jobs:
 
       - name: Set up Node.js
         if: steps.detect.outputs.present == 'true'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
