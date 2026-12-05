@@ -82,6 +82,24 @@
   des Copilot Coding Agent; ein unbekannter Name lässt die Zuweisung scheitern.
 - Berechtigungen: `permissions: {}`; der Job nutzt nur das PAT.
 
+### `.travis.yml`
+- Travis CI ergänzt die kompatiblen Prüfungen auf Ubuntu 22.04: Rust-Format,
+  Clippy, Workspace- und TUI-Tests, npm-Launcher-Tests,
+  Versionsabgleich sowie Web-Typecheck, Tests und Build.
+- Zusätzlich werden native Linux-x64-Binaries für App, TUI und Plugin-CLI
+  sowie `.deb`, `.rpm`, AppImage, Flatpak und `.tar.gz` gebaut. Die
+  Travis-Konfiguration lädt diese Artefakte nicht hoch und veröffentlicht sie
+  nicht.
+- Travis führt alle hier definierten Schritte aus; der GitHub-Workflow
+  `paths-filter` mit selektiven Builds sowie `workflow_call` und
+  `workflow_dispatch` mit ihren Eingaben haben dort keine direkte Entsprechung.
+- Ebenfalls GitHub-spezifisch bleiben das Actions-Artefakt-Handoff zwischen
+  Jobs, GitHub-Releases samt Release-Notes und GitHub-OIDC-Provenance für npm,
+  die Issue-Event-Zuweisung an den Copilot Coding Agent und die
+  Wiki-Synchronisierung. GitHub-Secrets und -Variablen werden nicht automatisch
+  nach Travis übertragen; benötigte Build-Variablen müssen dort separat
+  konfiguriert werden.
+
 ## Build-Matrix
 | Target | Runner | Pakete |
 |---|---|---|
