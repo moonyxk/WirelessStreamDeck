@@ -86,10 +86,9 @@
 - Travis CI ergänzt die kompatiblen Prüfungen auf Ubuntu 22.04: Rust-Format,
   Clippy, Workspace- und TUI-Tests, npm-Launcher-Tests,
   Versionsabgleich sowie Web-Typecheck, Tests und Build.
-- Zusätzlich werden native Linux-x64-Binaries für App, TUI und Plugin-CLI
-  sowie `.deb`, `.rpm`, AppImage, Flatpak und `.tar.gz` gebaut. Die
-  Travis-Konfiguration lädt diese Artefakte nicht hoch und veröffentlicht sie
-  nicht.
+- Release-Binaries und Linux-Pakete baut bereits der GitHub-Workflow
+  `build.yml`; Travis wiederholt diese zeitaufwendigen Builds nicht und lädt
+  keine Artefakte hoch.
 - Travis führt alle hier definierten Schritte aus; der GitHub-Workflow
   `paths-filter` mit selektiven Builds sowie `workflow_call` und
   `workflow_dispatch` mit ihren Eingaben haben dort keine direkte Entsprechung.

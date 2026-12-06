@@ -15,8 +15,6 @@ cache:
 addons:
   apt:
     packages:
-      - flatpak
-      - flatpak-builder
       - libasound2-dev
       - libayatana-appindicator3-dev
       - libgtk-3-dev
@@ -68,26 +66,4 @@ script:
         npm test
         npm run build
       )
-    )
-  - cargo build --release --locked --target x86_64-unknown-linux-gnu --package wsd-app
-  - cargo build --release --locked --target x86_64-unknown-linux-gnu --package wsd-app --no-default-features --features tui
-  - cargo build --release --locked --target x86_64-unknown-linux-gnu --package wsd-plugin
-  - |
-    (
-      set -euo pipefail
-      cargo install cargo-deb --version 3.8.0 --locked
-      cargo install cargo-generate-rpm --version 0.21.1 --locked
-
-      appimagetool="$HOME/appimagetool.AppImage"
-      curl --fail --location --output "$appimagetool" \
-        https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-      chmod +x "$appimagetool"
-      export APPIMAGETOOL="$appimagetool"
-
-      flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-      cargo xtask package deb --target x86_64-unknown-linux-gnu
-      cargo xtask package rpm --target x86_64-unknown-linux-gnu
-      cargo xtask package appimage --target x86_64-unknown-linux-gnu
-      cargo xtask package flatpak --target x86_64-unknown-linux-gnu
-      cargo xtask package tar-gz --target x86_64-unknown-linux-gnu
     )
