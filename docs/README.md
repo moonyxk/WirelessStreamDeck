@@ -25,3 +25,4 @@ eintragen.
 | [DESIGN-PLAN.md](./DESIGN-PLAN.md) | KI-ausführbarer Plan für den vollständigen GUI-/UX-Neuentwurf |
 | [build-and-release.md](./build-and-release.md) | `version.txt`, CI-Workflows, Plattformen, Pakete |
 | [ai-workflow.md](./ai-workflow.md) | Regeln für die (KI-)Entwicklung: Commits, Docs, Vorgehen |
+| [ai-todo-execution.md](./ai-todo-execution.md) | Interne Copilot-Arbeitsanleitung für lokale TODO-Umsetzung und Abnahmen |
