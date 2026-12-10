@@ -24,6 +24,16 @@
 - **Clients** und **User** bekommen den Konfigurations-Snapshot vom Host und danach Deltas.
 - **Supabase** sieht nur verschlüsselte Nutzdaten (siehe [security.md](./security.md)).
 
+## Transportstrategie: Cloud-Relay und direkter LAN-Modus
+
+**Status: Architekturidee, noch keine Umsetzungsentscheidung.**
+
+- Supabase Realtime bleibt der Cloud-Relay für Geräte über verschiedene Netzwerke. Vercel bleibt für Website, Downloads, Plugin-Galerie und Bootstrap-APIs zuständig; es führt keine Stream-Deck-Aktionen aus.
+- Für Geräte im selben LAN soll es optional eine direkte Client-zu-Host-Verbindung geben: Host-Suche per mDNS, lokaler WebSocket und lokales Pairing. Die bestehende Ende-zu-Ende-Verschlüsselung und der Nachrichtenumschlag bleiben gleich. Damit kann der LAN-Betrieb ohne Supabase- oder Vercel-Verbindung funktionieren.
+- „P2P“ bedeutet hier direkte Verbindung Client ↔ Host, kein Vollmesh: Der Host bleibt maßgeblich für Konfiguration, Rechte und Aktionsausführung.
+- Ein vollständiger Ersatz des Cloud-Relays durch Internet-P2P ist zunächst nicht vorgesehen. NAT und Firewalls erschweren direkte Verbindungen; Signalisierung und ein TURN-/Relay-Fallback würden zusätzliche Infrastruktur und Komplexität erfordern.
+- Der konkrete LAN-Modus ist in [04-lan-mode.md](./issue_plans/04-lan-mode.md) geplant. Die Idee ist, Cloud und LAN als explizite Transportmodi anzubieten und den vorhandenen Nachrichtenvertrag wiederzuverwenden.
+
 ## Repo-Struktur
 ```
 version.txt                  # einzige Versionsquelle
